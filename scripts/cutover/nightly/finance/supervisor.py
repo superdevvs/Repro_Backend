@@ -445,6 +445,16 @@ def remove_stage(root: Path, mountinfo: Path = Path("/proc/self/mountinfo")):
     info = stage.lstat()
     need(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o700
          and info.st_dev == root.stat().st_dev, "unrecognized-finance-stage")
+    for entry in stage.iterdir():
+        child = entry.lstat()
+        mode = stat.S_IMODE(child.st_mode)
+        known = (
+            entry.name == "input" and stat.S_ISDIR(child.st_mode) and child.st_uid == 0 and mode in (0o700, 0o550)
+            or entry.name == "work" and stat.S_ISDIR(child.st_mode) and child.st_uid in (0, FIXTURE_UID) and mode == 0o700
+            or entry.name == "worker.stdout" and stat.S_ISREG(child.st_mode) and child.st_uid == 0
+            and child.st_nlink == 1 and mode == 0o600
+        )
+        need(known, "unknown-finance-stage-content")
     # Refuse every descendant mount, including same-device bind mounts. Mountinfo encodes spaces and backslashes.
     entries = mountinfo.read_text().splitlines()
     need(bool(entries), "missing-mount-inventory")

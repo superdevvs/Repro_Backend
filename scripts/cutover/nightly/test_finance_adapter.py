@@ -144,7 +144,8 @@ class InterruptedFinanceTest(unittest.TestCase):
             try:
                 with s.exclusive_sandbox(lock):
                     stage = s.reserve_stage(self.root)
-                    (stage / "synthetic-snapshot").write_bytes(b"synthetic")
+                    (stage / "input").mkdir(mode=0o700)
+                    (stage / "input" / "snapshot.sqlite").write_bytes(b"synthetic")
                     os.kill(os.getpid(), signal.SIGKILL)
             finally:
                 os._exit(90)
@@ -156,7 +157,7 @@ class InterruptedFinanceTest(unittest.TestCase):
             self.absent.return_value = False
             with self.assertRaisesRegex(s.Refused, "still-present"):
                 s.remove_stage(self.root)
-            self.assertTrue((self.root / s.STAGE_NAME / "synthetic-snapshot").exists())
+            self.assertTrue((self.root / s.STAGE_NAME / "input" / "snapshot.sqlite").exists())
             self.absent.return_value = True
             s.remove_stage(self.root)
             self.assertTrue(s.reserve_stage(self.root).is_dir())
@@ -180,7 +181,13 @@ class InterruptedFinanceTest(unittest.TestCase):
             s.reserve_stage(self.root)
         unknown.unlink()
         slot = s.reserve_stage(self.root)
-        (slot / "work").symlink_to(outside, target_is_directory=True)
+        unknown = slot / "unrelated"
+        unknown.touch()
+        with self.assertRaisesRegex(s.Refused, "unknown-finance-stage-content"):
+            s.remove_stage(self.root)
+        unknown.unlink()
+        (slot / "work").mkdir(mode=0o700)
+        (slot / "work" / "nested-link").symlink_to(outside, target_is_directory=True)
         mounts = self.base / "mountinfo"
         mounts.write_text(f"1 2 3:4 / {slot}/child rw - ext4 /dev/mock rw\n")
         with self.assertRaisesRegex(s.Refused, "mounted"):
