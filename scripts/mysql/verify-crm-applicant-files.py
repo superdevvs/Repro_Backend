@@ -78,7 +78,7 @@ def directories(start, components):
                  "applicant-file-directory-changed")
 
 
-def verified_digest(root, parts, expected_size):
+def verified_digest(root, parts, expected_size, distinct_root=None):
     with directories(root, parts[:-1]) as folder:
         name = parts[-1]
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -86,6 +86,10 @@ def verified_digest(root, parts, expected_size):
             entry = os.fstat(stream.fileno())
             need(stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1 and entry.st_mode & 0o007 == 0,
                  "applicant-file-must-be-private-regular-and-single-link")
+            if distinct_root is not None:
+                with directories(distinct_root, parts[:-1]) as original:
+                    source = os.stat(name, dir_fd=original, follow_symlinks=False)
+                    need(not os.path.samestat(entry, source), "applicant-file-copy-shares-source-inode")
             need(entry.st_size == expected_size, "applicant-file-size-differs")
             digest = hashlib.sha256()
             remaining = expected_size
@@ -99,19 +103,26 @@ def verified_digest(root, parts, expected_size):
             return digest.hexdigest()
 
 
-def audit(snapshot, snapshot_sha256, private_root, key):
+def audit(snapshot, snapshot_sha256, private_root, key, distinct_from=None):
     need(os.open in os.supports_dir_fd and os.stat in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW"),
          "relative-no-follow-file-checks-unavailable")
     need(private_root.is_absolute() and private_root.anchor == "/" and private_root.resolve(strict=True) == private_root,
          "canonical-private-disk-root-required")
     schema_drift.checked_file(snapshot, snapshot_sha256)
     manifest = hmac.new(key, b"repro.crm.applicant-files.manifest.v1\n", hashlib.sha256)
+    content = hmac.new(key, b"repro.crm.applicant-files.download.v1\n", hashlib.sha256)
     counts = {"files": 0, "bytes_verified": 0, "intake_checksums_verified": 0, "manual_files_hashed": 0}
     anchor = os.open(private_root.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     with ExitStack() as stack:
         stack.callback(os.close, anchor)
         root = stack.enter_context(directories(anchor, private_root.parts[1:]))
         need(os.fstat(root).st_mode & 0o007 == 0, "private-disk-root-access-must-be-restricted")
+        distinct_root = None
+        if distinct_from is not None:
+            need(distinct_from.is_absolute() and distinct_from.anchor == "/" and
+                 distinct_from.resolve(strict=True) == distinct_from, "canonical-private-disk-root-required")
+            distinct_root = stack.enter_context(directories(anchor, distinct_from.parts[1:]))
+            need(not os.path.samestat(os.fstat(root), os.fstat(distinct_root)), "applicant-files-require-separate-roots")
         db = stack.enter_context(closing(sqlite3.connect(snapshot.as_uri() + "?mode=ro&immutable=1", uri=True)))
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
@@ -123,17 +134,18 @@ def audit(snapshot, snapshot_sha256, private_root, key):
             need(type(row_id) is int and row_id > previous_id and type(size) is int and size >= 0,
                  "invalid-applicant-file-metadata")
             previous_id = row_id
-            actual = verified_digest(root, path_components(applicant, kind, relative, stored), size)
+            actual = verified_digest(root, path_components(applicant, kind, relative, stored), size, distinct_root)
             if stored is not None:
                 need(hmac.compare_digest(stored, actual), "applicant-file-checksum-differs")
             record = hmac.new(key, b"repro.crm.applicant-file.record.v1\n", hashlib.sha256)
             crm_audit.add_digest(record, (row_id, applicant, kind, relative, size, stored, actual))
             manifest.update(record.digest())
+            content.update(f"{row_id}:{size}:{actual}\n".encode("ascii"))
             counts["files"] += 1
             counts["bytes_verified"] += size
             counts["manual_files_hashed" if stored is None else "intake_checksums_verified"] += 1
     schema_drift.checked_file(snapshot, snapshot_sha256)
-    return counts | {"manifest_hmac_sha256": manifest.hexdigest()}
+    return counts | {"manifest_hmac_sha256": manifest.hexdigest(), "content_hmac_sha256": content.hexdigest()}
 
 
 def main():
@@ -143,15 +155,18 @@ def main():
     parser.add_argument("--private-root", required=True, type=Path, help="staged root of the Laravel local disk")
     parser.add_argument("--key-file", required=True, type=Path)
     parser.add_argument("--expected-manifest-hmac-sha256")
+    parser.add_argument("--distinct-from-root", type=Path, help="original private root for a separate staged-copy check")
     args = parser.parse_args()
     try:
         expected = args.expected_manifest_hmac_sha256
         need(expected is None or SHA256.fullmatch(expected) is not None, "invalid-expected-manifest-hmac")
-        result = audit(args.snapshot, args.snapshot_sha256, args.private_root, crm_audit.read_key(args.key_file))
+        result = audit(args.snapshot, args.snapshot_sha256, args.private_root, crm_audit.read_key(args.key_file),
+                       args.distinct_from_root)
         if expected is not None:
             need(hmac.compare_digest(result["manifest_hmac_sha256"], expected), "applicant-file-manifest-differs")
         report = {"schema": REPORT_SCHEMA, "result": "verified", "disk": "local", "snapshot_sha256": args.snapshot_sha256,
-                  "expected_manifest_verified": expected is not None, **result}
+                  "expected_manifest_verified": expected is not None, "distinct_copy_checked": args.distinct_from_root is not None,
+                  **result}
     except schema_drift.Refusal as error:
         report = {"schema": REPORT_SCHEMA, "result": "refused", "reason": str(error)}
     except (OSError, RuntimeError, sqlite3.Error, UnicodeError):
