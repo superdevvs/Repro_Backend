@@ -2,9 +2,11 @@
 
 from contextlib import closing
 import hashlib
+import hmac
 import importlib.util
 import json
 import os
+import shutil
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -65,11 +67,13 @@ class ApplicantFileAuditTests(unittest.TestCase):
             ])
         self.snapshot.chmod(0o600)
 
-    def run_audit(self, expected=None, root=None):
+    def run_audit(self, expected=None, root=None, distinct_from=None):
         cmd = [sys.executable, "-B", audit.__file__, "--snapshot", str(self.snapshot), "--snapshot-sha256",
                audit.schema_drift.file_hash(self.snapshot), "--private-root", str(root or self.root), "--key-file", str(self.key)]
         if expected is not None:
             cmd.extend(["--expected-manifest-hmac-sha256", expected])
+        if distinct_from is not None:
+            cmd.extend(["--distinct-from-root", str(distinct_from)])
         result = subprocess.run(cmd, capture_output=True, check=False, text=True)
         self.assertEqual("", result.stderr)
         report = json.loads(result.stdout)
@@ -89,6 +93,19 @@ class ApplicantFileAuditTests(unittest.TestCase):
         self.assertEqual("applicant-file-manifest-differs", self.run_audit(digest)[1]["reason"])
         self.intake.write_bytes(b"i" * len(INTAKE_BYTES))
         self.assertEqual("applicant-file-checksum-differs", self.run_audit()[1]["reason"])
+
+    def test_separate_copy_and_download_fingerprint(self):
+        copy = self.root.parent / "staged"
+        shutil.copytree(self.root, copy)
+        source = self.run_audit()[1]
+        code, compared = self.run_audit(source["manifest_hmac_sha256"], copy, self.root)
+        self.assertEqual(0, code, compared)
+        expected = hmac.new(self.key.read_bytes(), b"repro.crm.applicant-files.download.v1\n", hashlib.sha256)
+        for row_id, data in [(500001, MANUAL_BYTES), (500002, INTAKE_BYTES)]:
+            expected.update(f"{row_id}:{len(data)}:{hashlib.sha256(data).hexdigest()}\n".encode("ascii"))
+        self.assertTrue(compared["distinct_copy_checked"] and compared["expected_manifest_verified"])
+        self.assertEqual(expected.hexdigest(), compared["content_hmac_sha256"])
+        self.assertEqual("applicant-files-require-separate-roots", self.run_audit(distinct_from=self.root)[1]["reason"])
 
     def test_refuses_size_mismatch_missing_file_links_and_public_root(self):
         self.manual.write_bytes(b"too-short")

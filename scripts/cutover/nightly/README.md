@@ -20,7 +20,7 @@ The runner works in `<state-dir>/<YYYY-MM-DD>/`, a private directory (mode 0700)
 | `import_and_verify` | `migrate.py import-empty` (import and checksum verification), then the independent PHP reader. Timed against the budget. | `forward-import-result.json`, `forward-fields-private.jsonl` |
 | `reverse` | Optional reviewed trigger helper, export back to SQLite, PHP verification of the export and the CRM relationship audit. The disposable MySQL is then stopped. | `reverse-export-result.json`, `reverse-fields-private.jsonl`, `crm-audit-private.json` |
 | `finance` | The configured finance step, after the reverse step. Its receipt is checked like the reviewed finance verifier. | `finance-proof.json` |
-| `applicant_files` | `verify-crm-applicant-files.py` against the configured private disk. Only an empty inventory counts as applicant-file parity: with files present the runner has no target-side comparison or permitted and denied access checks, so `crm_applicant_file_parity_verified` stays false. | `applicant-files.json` |
+| `applicant_files` | For a source-only review, verify private files and record an empty inventory if applicable. For populated parity, configure the separate staged disk and two viewers below. The runner verifies the disks and the MySQL application route while the target is still sealed, then binds that evidence to the night. | `applicant-files.json` or `applicant-target.json` |
 | `crm_review` | Draft CRM review and its evidence index. | `crm-review.json`, `crm-parity-evidence.json` |
 | `report` | Draft nightly report and manifest entry, checked with `verify_nightly_capture` and the per-night gate. | `night.json`, `manifest-entry.json` |
 
@@ -149,7 +149,29 @@ python3 -B -m scripts.cutover.nightly.runner check-config --config scripts/cutov
 | `reverse_triggers` | `null` | The reviewed trigger helper is not committed yet. Pin its path and digest here. |
 | `finance` | `null` | The finance rehearsal needs an administrator sandbox. Until a step is configured, `invoice_and_payout_parity_verified` is false and the night cannot qualify. |
 | `applicant_files_root` | `null` | Set to the private disk root to read applicant files read-only. |
+| `applicant_target` | Optional | Supply a separately staged copy of the private disk and positive and negative document viewer IDs to verify a populated inventory. |
 | `retain_snapshots` | `null` | Keep every snapshot. A number keeps only that many of the newest runner snapshots; receipts are always kept. |
+
+### Populated applicant documents
+
+Prepare two private, stable file trees for this snapshot. Mount them read-only in the approved rehearsal namespace with only its loopback interface. Install the candidate's locked PHP dependencies on its isolated checkout. Keep its environment file separate. Configure the actual signed-in users to exercise on the copy. Both users need access to the CRM and recruiting. One needs document permission and the other must lack it. Example IDs below are placeholders.
+
+```json
+{
+  "applicant_files_root": "/private/night/source-disk",
+  "applicant_target": {
+    "private_root": "/private/night/staged-disk",
+    "allow_user_id": 101,
+    "deny_user_id": 102
+  }
+}
+```
+
+The source audit checks each intake checksum and hashes manual uploads. A zero-file result must agree with the CRM auditor's table count. The staged audit independently reads the reverse-exported metadata and checks the same keyed manifest on its own files. It rejects a reused directory or file inode.
+
+On the sealed socket-only MySQL target, the candidate application exercises every download under both configured users. It checks the specific document-permission denial, private cache policy and the keyed digest of the complete downloaded bytes. Laravel receives the signed-in principal directly, so login and token issuance require their own application checks. If authorization tries to seed or rewrite a role map, the read-only database rejects the operation and the night stops for review.
+
+Keep the receipt private with the other nightly results. It contains counts, target identity and keyed fingerprints. The two local copies establish applicant-file parity for this night. Independent off-site restore remains a separate gate.
 
 ## Re-pin the reviewed layout
 

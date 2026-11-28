@@ -27,7 +27,7 @@ CANDIDATE = "a" * 40  # equals the readiness fixture's frozen release
 SCHEMA_SHA = "7" * 64
 UUID = "0b5a4d1e-3c2f-4a6b-9d8e-7f6a5b4c3d2e"
 CRM_MIGRATIONS = [f"2026_11_24_1{index}0000_create_crm_part_{index}" for index in range(9)]
-CRM_TABLES = ["crm_contacts", *(f"crm_part_{index:02d}" for index in range(35)), "email_suppressions"]
+CRM_TABLES = ["crm_contacts", "recruit_applicant_files", *(f"crm_part_{index:02d}" for index in range(34)), "email_suppressions"]
 OTHER_TABLES = [*summarize_nightly_parity.SHARED_CRM_TABLES, "migrations", "invoices"]
 ALL_TABLES = sorted({*CRM_TABLES, *OTHER_TABLES})
 ROWS_PER_TABLE = 3
@@ -106,6 +106,7 @@ class FakeHost:
         self.clock = 0.0
         self.calls = []
         self.events = []
+        self.applicant_count = 0
         self.release = LIVE_RELEASE
         self.release_after_capture = None
         self.candidate = (CANDIDATE, True)
@@ -180,7 +181,8 @@ class FakeHost:
         "backup-sqlite.php": "on_backup", "scope-audit.py": "on_scope", "migrate.py": "on_migrate",
         "build-sqlite-template.py": "on_template", "report_week_boundaries.py": "on_census",
         "verify-fields.php": "on_verify", "export-sqlite.py": "on_export", "crm-snapshot-audit.py": "on_crm_audit",
-        "verify-crm-applicant-files.py": "on_applicants", "apply-reviewed-reverse-triggers.py": "on_triggers",
+        "verify-crm-applicant-files.py": "on_applicants", "verify-crm-applicant-access.php": "on_access",
+        "apply-reviewed-reverse-triggers.py": "on_triggers",
         "finance-step.py": "on_finance", "mysqld": "on_mysqld", "mysql": "on_mysql",
     }
 
@@ -276,7 +278,8 @@ class FakeHost:
         record = {"schema": "repro.crm-snapshot-audit.v1", "result": "verified",
                   "snapshot_sha256": option(argv, "--snapshot-sha256"),
                   "comparison_snapshot_sha256": option(argv, "--compare-snapshot-sha256"),
-                  "table_counts": {name: 1 for name in CRM_TABLES}, "migrations": {"count": 9},
+                  "table_counts": {**dict.fromkeys(CRM_TABLES, 1), "recruit_applicant_files": self.applicant_count},
+                  "migrations": {"count": 9},
                   "references": {"crm_contacts.client_user_id->users.id": {"null": 0, "linked": 1, "missing": 0}},
                   "parity": {"table_counts": True, "migrations": True, "references": True}}
         return nightly.Completed(0, json.dumps(record) + "\n", "")
@@ -284,6 +287,11 @@ class FakeHost:
     def on_applicants(self, argv, timeout_s, _input):
         return nightly.Completed(0, json.dumps({"result": "verified", "files": 0, "bytes_verified": 0,
                                                 "snapshot_sha256": option(argv, "--snapshot-sha256")}) + "\n", "")
+
+    def on_access(self, argv, timeout_s, _input):
+        record = {"server_uuid": UUID, "result": "applicant-downloads-verified", "files": 1,
+                  "allowed": 1, "denied": 1, "bytes_verified": 10, "content_hmac_sha256": "a" * 64}
+        return nightly.Completed(0, json.dumps(record) + "\n", "")
 
     def on_finance(self, argv, timeout_s, _input):
         snapshot_sha = option(argv, "--snapshot-sha256")
@@ -530,7 +538,7 @@ class NightlyRunnerTests(unittest.TestCase):
     def test_applicant_files_on_disk_alone_do_not_prove_parity(self):
         # The verifier checks the snapshot against the private disk. The proof also
         # needs a target-side comparison and permitted and denied access checks on
-        # the isolated target, which the runner does not perform.
+        # the isolated target, which this source-only configuration omits.
         source_only = self.host.on_applicants
 
         def two_files(argv, timeout_s, _input):
@@ -538,6 +546,7 @@ class NightlyRunnerTests(unittest.TestCase):
             return nightly.Completed(0, json.dumps(record | {"files": 2, "bytes_verified": 10}) + "\n", "")
 
         self.host.on_applicants = two_files
+        self.host.applicant_count = 2
         receipt = self.run_night()
         self.assertEqual(receipt["status"], "reviewer-inputs-ready")
         crm = json.loads((self.outputs() / "crm-review.json").read_bytes())
@@ -547,10 +556,43 @@ class NightlyRunnerTests(unittest.TestCase):
         self.assertEqual(journal["stages"]["applicant_files"]["result"],
                          {"status": "source-verified-target-checks-missing", "verified": False, "files": 2})
 
+    def test_populated_applicants_require_snapshot_target_streams_and_denials_before_shutdown(self):
+        config = self.config | {"applicant_target": {"private_root": str(self.root / "staged"),
+                                                     "allow_user_id": 11, "deny_user_id": 12}}
+        for alteration in (None, {"server_uuid": "other"}, {"allowed": True}, {"denied": 0},
+                           {"content_hmac_sha256": "b" * 64}, {"bytes_verified": 9}):
+            with self.subTest(alteration=alteration):
+                host = FakeHost(self.root / ("target-" + str(alteration and next(iter(alteration)))))
+                host.applicant_count = 1
+                def inventory(argv, *_):
+                    copied = "--distinct-from-root" in argv
+                    record = {"result": "verified", "files": 1, "bytes_verified": 10,
+                              "snapshot_sha256": option(argv, "--snapshot-sha256"), "manifest_hmac_sha256": "b" * 64,
+                              "content_hmac_sha256": "a" * 64, "manual_files_hashed": 1, "intake_checksums_verified": 0,
+                              "expected_manifest_verified": copied, "distinct_copy_checked": copied}
+                    return nightly.Completed(0, json.dumps(record) + "\n", "")
+                host.on_applicants = inventory
+                access = host.on_access
+                if alteration:
+                    def altered(argv, timeout_s, data):
+                        record = json.loads(access(argv, timeout_s, data).stdout)
+                        return nightly.Completed(0, json.dumps(record | alteration) + "\n", "")
+                    host.on_access = altered
+                receipt = self.run_night(config=config, host=host)
+                if alteration:
+                    self.assertEqual((receipt["status"], receipt["reason"]), ("stopped", "applicant-access-refused"))
+                else:
+                    self.assertTrue(receipt["qualifying_draft"])
+                    evidence = json.loads((self.outputs() / "crm-parity-evidence.json").read_bytes())
+                    self.assertEqual(evidence["applicant_files_sha256"], nightly.file_sha256(self.outputs() / "applicant-target.json"))
+                    self.assertLess(host.events.index("verify-crm-applicant-access.php"), host.events.index("mysqld-stopped"))
+                self.assertEqual([], list(self.outputs().rglob("applicant.key")))
+                shutil.rmtree(self.outputs())
+
     def test_applicant_file_record_must_be_for_this_snapshot(self):
-        for name, value in (("snapshot_sha256", "0" * 64), ("files", "2")):
+        for name, value in (("snapshot_sha256", "0" * 64), ("files", "2"), ("files", 1)):
             with self.subTest(name=name):
-                host = FakeHost(self.root / f"applicants-{name}")
+                host = FakeHost(self.root / f"applicants-{name}-{type(value).__name__}")
                 source_only = host.on_applicants
 
                 def altered(argv, timeout_s, _input, source_only=source_only, name=name, value=value):
