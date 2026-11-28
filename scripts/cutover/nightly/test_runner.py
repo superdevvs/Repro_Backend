@@ -302,6 +302,7 @@ class FakeHost:
             "isolation": dict.fromkeys(nightly.FINANCE_ISOLATION, True),
             "rehearsal": {
                 "result": "finance-comparison-completed", "release": option(argv, "--release"),
+                "as_of_utc": option(argv, "--as-of-utc"),
                 "snapshot_sha256": snapshot_sha, "mysql_rows": ROWS_PER_TABLE * len(ALL_TABLES),
                 "mysql_tables": len(ALL_TABLES), "report_weeks_compared": 8, "client_invoice_sample_count": 6,
                 "external_effects": 0, "report_results_equal": True, "generated_results_equal": True,
@@ -743,6 +744,20 @@ class NightlyRunnerTests(unittest.TestCase):
         self.assertEqual((receipt["status"], receipt["stopped_at"]), ("stopped", "finance"))
         self.assertEqual(receipt["reason"], "finance-receipt-invalid: external-effects")
         self.assertFalse((self.outputs() / "night.json").exists())
+
+    def test_finance_proof_accepts_a_digest_checked_reflink_and_rejects_a_different_capture_clock(self):
+        capture_clock = "2026-11-28T03:04:05Z"
+        output = self.root / "reflink-finance.json"
+        self.host.on_finance(["finance-step.py", "--snapshot-sha256", "a"*64,
+                              "--release", "b"*40, "--as-of-utc", capture_clock,
+                              "--output", str(output)], 3600, None)
+        receipt = json.loads(output.read_bytes())
+        receipt["snapshot_derivative"] = "reflink"
+        bounds = {"snapshot_sha256": "a"*64, "release": "b"*40, "as_of_utc": capture_clock,
+                  "rows": ROWS_PER_TABLE * len(ALL_TABLES), "tables": len(ALL_TABLES)}
+        self.assertIsNone(nightly.finance_problem(receipt, **bounds))
+        self.assertEqual(nightly.finance_problem(receipt, **{**bounds, "as_of_utc": "2026-12-05T03:04:05Z"}),
+                         "comparison-or-capture-clock")
 
     def test_a_failed_mysql_step_keeps_its_protected_diagnostics(self):
         def failing_tool(folder, stdout):

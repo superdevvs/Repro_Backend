@@ -1120,7 +1120,8 @@ class NightlyRunner:
         receipt = json.loads(output.read_bytes())
         forward = self.done(journal, "import_and_verify")
         problem = finance_problem(receipt, snapshot_sha256=self.done(journal, "capture")["snapshot_sha256"],
-                                  release=journal["candidate_release"], rows=forward["rows"], tables=forward["tables"])
+                                  release=journal["candidate_release"], as_of_utc=self.done(journal, "capture")["as_of_utc"],
+                                  rows=forward["rows"], tables=forward["tables"])
         if problem:
             raise Stop(f"finance-receipt-invalid: {problem}")
         rehearsal = receipt["rehearsal"]
@@ -1304,14 +1305,15 @@ class NightlyRunner:
             write_json(folder / "journal.json", journal)
 
 
-def finance_problem(receipt: object, *, snapshot_sha256: str, release: str, rows: int, tables: int) -> str | None:
+def finance_problem(receipt: object, *, snapshot_sha256: str, release: str, as_of_utc: str,
+                    rows: int, tables: int) -> str | None:
     """The checks of the reviewed finance verifier, applied to the finance step's receipt."""
     if not isinstance(receipt, dict):
         return "receipt-not-an-object"
     rehearsal = receipt.get("rehearsal")
     isolation = receipt.get("isolation")
-    if (receipt.get("scope"), receipt.get("status"), receipt.get("snapshot_derivative")) != (
-            "private-finance-rehearsal", "passed", "copy") or receipt.get("snapshot_sha256") != snapshot_sha256:
+    if (receipt.get("scope"), receipt.get("status")) != ("private-finance-rehearsal", "passed") \
+            or receipt.get("snapshot_derivative") not in ("copy", "reflink") or receipt.get("snapshot_sha256") != snapshot_sha256:
         return "scope-status-or-snapshot"
     if not all(receipt.get(name) is True for name in ("private_scratch_removed", "transient_unit_removed",
                                                      "production_database_services_unchanged")):
@@ -1321,12 +1323,15 @@ def finance_problem(receipt: object, *, snapshot_sha256: str, release: str, rows
     if not isinstance(rehearsal, dict) or rehearsal.get("release") != release \
             or rehearsal.get("snapshot_sha256") != snapshot_sha256:
         return "release-or-snapshot"
-    if rehearsal.get("mysql_rows") != rows or rehearsal.get("mysql_tables") != tables:
+    if rehearsal.get("result") != "finance-comparison-completed" or rehearsal.get("as_of_utc") != as_of_utc:
+        return "comparison-or-capture-clock"
+    if type(rehearsal.get("mysql_rows")) is not int or type(rehearsal.get("mysql_tables")) is not int \
+            or rehearsal["mysql_rows"] != rows or rehearsal["mysql_tables"] != tables:
         return "row-or-table-count"
     sample = rehearsal.get("client_invoice_sample_count")
     if rehearsal.get("report_weeks_compared") != 8 or type(sample) is not int or not 0 < sample <= 6:
         return "coverage"
-    if rehearsal.get("external_effects") != 0:
+    if type(rehearsal.get("external_effects")) is not int or rehearsal["external_effects"] != 0:
         return "external-effects"
     if rehearsal.get("report_results_equal") is not True or rehearsal.get("generated_results_equal") is not True:
         return "results-differ"
