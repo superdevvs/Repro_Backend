@@ -143,14 +143,30 @@ python3 -B -m scripts.cutover.nightly.runner check-config --config scripts/cutov
 | Field | Committed value | Notes |
 | --- | --- | --- |
 | `candidate_root` | `/home/maverick/repro-nightly-candidate` | A clean checkout of the candidate release. |
-| `scope` | `database/schema/migration-scope.json`, `a3807732…` | Re-pin after any reviewed scope change. |
-| `reviewed_schema_sha256` | `87e79c75…` | The reviewed converted layout. A schema change stops the night until it is reviewed. `migrate.py plan` computes it from the captured live file, so only a production snapshot can re-pin it: a fresh build has 321 tables, not 328, and another digest. It was pinned while the live ledger had nine CRM migrations. The tenth adds two `recruit_application_receipts` columns, which change the digest, so a night after the candidate is deployed stops at `plan` (`reviewed-layout-differs`) until it is re-pinned from such a snapshot. See [Re-pin the reviewed layout](#re-pin-the-reviewed-layout). |
+| `scope` | `database/schema/migration-scope.json`, `a3807732â€¦` | Re-pin after any reviewed scope change. |
+| `reviewed_schema_sha256` | `87e79c75â€¦` | The reviewed converted layout. A schema change stops the night until it is reviewed. `migrate.py plan` computes it from the captured live file, so only a production snapshot can re-pin it: a fresh build has 321 tables, not 328, and another digest. It was pinned while the live ledger had nine CRM migrations. The tenth adds two `recruit_application_receipts` columns, which change the digest, so a night after the candidate is deployed stops at `plan` (`reviewed-layout-differs`) until it is re-pinned from such a snapshot. See [Re-pin the reviewed layout](#re-pin-the-reviewed-layout). |
 | `crm_migrations` | the ten CRM migrations | Every migration that names a CRM table (`crm_*`, `recruit_*`, `email_suppressions`) anywhere, including in a `DB::statement`. The capture stops (`crm-ledger-differs`) unless the live ledger has all of them, so nights before the candidate is deployed stop there. `test_committed_config_lists_every_crm_migration` fails when one is missing. `crm-snapshot-audit.py` checks the same list and refuses any other ledger row whose name contains `crm_`, `recruit_` or `email_suppressions`, and `scripts/mysql/crm-rehearsal-fixture.php` runs the same set (both tested). |
 | `reverse_triggers` | Pinned helper in the candidate checkout | The runner verifies the helper hash before opening its disposable target for trigger maintenance and seals the target again on success or failure. The helper binds the reviewed trigger SQL and converter, the dated snapshot, the private worker socket, the MySQL UUID and the successful import receipt. It validates existing trigger bodies before adding any missing reviewed MySQL-only triggers, then verifies the complete set. A changed tool, manifest or SQL definition requires review before re-pinning. |
 | `finance` | `null` | Configure the [finance supervisor and request command](finance/README.md) after host review. A qualifying night requires a successful snapshot-bound finance receipt. |
 | `applicant_files_root` | `null` | Set to the private disk root to read applicant files read-only. |
-| `applicant_target` | Optional | Supply a separately staged copy of the private disk and positive and negative document viewer IDs to verify a populated inventory. |
+| `applicant_target` | Optional | Configure the staged disk, two viewer accounts and the approved application and dependency artifacts as described below. |
 | `retain_snapshots` | `null` | Keep every snapshot. A number keeps only that many of the newest runner snapshots; receipts are always kept. |
+
+
+### Applicant release and capture evidence
+
+A configured `applicant_target` requires separate `packet` and `vendor` entries with absolute `path` and SHA-256, plus `composer_lock_sha256` from the original application commit. Use the [finance packet and production dependency archive](finance/README.md) for that release. The applicant step opens a fresh private project using the Git-stamped application archive and the reviewed no-development Composer archive, compares the installed package identities with the original lock, and checks the lock again before Laravel boots. The nightly checkout's ignored vendor directory is excluded. The applicant receipt binds all three digests and the release. The temporary application copy is removed when the probe exits.
+
+For manual uploads with no stored checksum, configure `manual_capture_root` as a canonical directory below a root-owned, non-writable-by-others path, for example `/etc/repro-nightly-applicant-captures`. When the SQLite snapshot is captured, an independent operator must also capture the immutable storage generation for that database point, or coordinate a DB and file write freeze. Run the reviewed file verifier against that storage capture and the dated SQLite snapshot. Retain its independent storage capture evidence. The operator publishes a root-owned single-link JSON file named `<SQLite snapshot SHA-256>.json` in the trusted directory. The nightly account needs read access. The file contains the following fields.
+
+```json
+{"schema":"repro.applicant-capture.v1","method":"immutable-storage-snapshot",
+ "snapshot_sha256":"<dated SQLite SHA-256>","capture_utc":"<capture UTC YYYY-MM-DDTHH:MM:SSZ>",
+ "manual_files":1,"manual_manifest_sha256":"<verifier's capture-time manual inventory digest>",
+ "storage_capture_receipt_sha256":"<independent storage capture receipt SHA-256>"}
+```
+
+The other supported method is `coordinated-write-freeze`. The nightly step requires an exact count and digest match for every manual document, then binds the trusted receipt's SHA-256 into its evidence. A missing capture, an untrusted directory, or replacement bytes keep the night on Hold. Two live directory reads alone cannot establish the contents of a manual document at the time of the database snapshot.
 
 ### Populated applicant documents
 
@@ -193,7 +209,7 @@ file.
 To re-pin, as the deploy user, from the clean candidate checkout:
 
 1. After the deploy, run one night with an owner approval for the current
-   config (`run … --execute --approval …`). It stops at `plan` with
+   config (`run â€¦ --execute --approval â€¦`). It stops at `plan` with
    `reviewed-layout-differs`. Its folder
    `<state-dir>/<day>/` keeps the dated capture (`snapshot.sqlite`,
    `copy-receipt.json`) and the runner's own plan output in `forward-plan/`.
@@ -270,9 +286,9 @@ Tools never inherit the caller's environment.
 1. Review the outputs, then add the night to the manifest:
    `python3 -B -m scripts.cutover.nightly.policy add-night --manifest reviewed-nights.json --entry <night>/manifest-entry.json --output reviewed-nights.next.json`.
 2. After five consecutive nights, with the cutover identity set in the policy,
-   pin the manifest: `policy pin-manifest --policy … --manifest … --policy-output … --manifest-output …`.
+   pin the manifest: `policy pin-manifest --policy â€¦ --manifest â€¦ --policy-output â€¦ --manifest-output â€¦`.
 3. Build the summary with all five capture receipts:
-   `python3 -B -m scripts.cutover.readiness.summarize_nightly_parity … --producer-receipts <five copy-receipt.json>`.
+   `python3 -B -m scripts.cutover.readiness.summarize_nightly_parity â€¦ --producer-receipts <five copy-receipt.json>`.
 4. Pin its `summary_sha256` with `policy pin-summary` and run `readiness.check`.
 
 ## Dress-rehearsal profile

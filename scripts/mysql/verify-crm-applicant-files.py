@@ -111,6 +111,7 @@ def audit(snapshot, snapshot_sha256, private_root, key, distinct_from=None):
     schema_drift.checked_file(snapshot, snapshot_sha256)
     manifest = hmac.new(key, b"repro.crm.applicant-files.manifest.v1\n", hashlib.sha256)
     content = hmac.new(key, b"repro.crm.applicant-files.download.v1\n", hashlib.sha256)
+    manual = hashlib.sha256(b"repro.crm.applicant-files.capture-manual.v1\n")
     counts = {"files": 0, "bytes_verified": 0, "intake_checksums_verified": 0, "manual_files_hashed": 0}
     anchor = os.open(private_root.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     with ExitStack() as stack:
@@ -137,6 +138,8 @@ def audit(snapshot, snapshot_sha256, private_root, key, distinct_from=None):
             actual = verified_digest(root, path_components(applicant, kind, relative, stored), size, distinct_root)
             if stored is not None:
                 need(hmac.compare_digest(stored, actual), "applicant-file-checksum-differs")
+            else:
+                crm_audit.add_digest(manual, (row_id, applicant, kind, relative, size, actual))
             record = hmac.new(key, b"repro.crm.applicant-file.record.v1\n", hashlib.sha256)
             crm_audit.add_digest(record, (row_id, applicant, kind, relative, size, stored, actual))
             manifest.update(record.digest())
@@ -145,7 +148,8 @@ def audit(snapshot, snapshot_sha256, private_root, key, distinct_from=None):
             counts["bytes_verified"] += size
             counts["manual_files_hashed" if stored is None else "intake_checksums_verified"] += 1
     schema_drift.checked_file(snapshot, snapshot_sha256)
-    return counts | {"manifest_hmac_sha256": manifest.hexdigest(), "content_hmac_sha256": content.hexdigest()}
+    return counts | {"manifest_hmac_sha256": manifest.hexdigest(), "content_hmac_sha256": content.hexdigest(),
+                     "manual_manifest_sha256": manual.hexdigest()}
 
 
 def main():

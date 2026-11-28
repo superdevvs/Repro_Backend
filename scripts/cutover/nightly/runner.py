@@ -58,6 +58,8 @@ CANDIDATE_TOOLS = {
     "crm_audit": "scripts/mysql/crm-snapshot-audit.py",
     "applicant_files": "scripts/mysql/verify-crm-applicant-files.py",
     "applicant_access": "scripts/mysql/verify-crm-applicant-access.php",
+    "applicant_runtime": "scripts/cutover/nightly/applicant-runtime.py",
+    "applicant_worker": "scripts/cutover/nightly/finance/worker.py",
 }
 FINANCE_ISOLATION = ("passed", "inet_families_denied", "private_network_namespace", "production_paths_hidden",
                      "read_only_input")
@@ -232,11 +234,16 @@ def validate_config(data: object) -> dict:
     need(data["applicant_files_root"] is None or absolute(data["applicant_files_root"]), "config-applicant-root")
     target = data.get("applicant_target")
     if target is not None:
-        need(isinstance(target, dict) and set(target) == {"private_root", "allow_user_id", "deny_user_id"}
+        need(isinstance(target, dict) and set(target) - {"manual_capture_root"} ==
+             {"private_root", "allow_user_id", "deny_user_id", "packet", "vendor", "composer_lock_sha256"}
+             and is_sha256(target["composer_lock_sha256"])
+             and ("manual_capture_root" not in target or absolute(target["manual_capture_root"]))
              and absolute(data["applicant_files_root"]) and absolute(target["private_root"])
              and Path(target["private_root"]) != Path(data["applicant_files_root"])
              and all(type(target[name]) is int and target[name] > 0 for name in ("allow_user_id", "deny_user_id"))
              and target["allow_user_id"] != target["deny_user_id"], "config-applicant-target")
+        for name in ("packet", "vendor"):
+            pinned(target[name], "applicant-" + name)
     keep = data["retain_snapshots"]
     need(keep is None or (type(keep) is int and keep >= 1), "config-retain-snapshots")
     return data
@@ -349,7 +356,7 @@ class NightlyRunner:
         self.run_dir = state_dir / day
         self.candidate_root = Path(self.cfg["candidate_root"])
         self.tools = {name: self.candidate_root / relative for name, relative in CANDIDATE_TOOLS.items()
-                      if name != "applicant_access" or self.cfg.get("applicant_target")}
+                      if name not in {"applicant_access", "applicant_runtime", "applicant_worker"} or self.cfg.get("applicant_target")}
         self.scope_path = self.candidate_root / self.cfg["scope"]["path"]
         self.process = None
         self.session = None
@@ -458,7 +465,11 @@ class NightlyRunner:
                                "--key-file", v.get("applicant_key", self.run_dir / ".applicant-files.key"))
         if step == "applicant_access":
             target = cfg["applicant_target"]
-            return [*self.priority(), cfg["php"], "-d", "display_errors=0", str(tools["applicant_access"]),
+            return [*self.priority(), cfg["python"], "-I", "-S", "-B", str(tools["applicant_runtime"]),
+                    "--php", cfg["php"], "--release", v["release"],
+                    "--packet", target["packet"]["path"], "--packet-sha256", target["packet"]["sha256"],
+                    "--vendor", target["vendor"]["path"], "--vendor-sha256", target["vendor"]["sha256"],
+                    "--composer-lock-sha256", target["composer_lock_sha256"],
                     f"--credentials={v['work']}/compare.json", f"--expected-server-uuid={v['uuid']}",
                     f"--private-root={target['private_root']}", f"--key-file={v['applicant_key']}",
                     f"--allow-user-id={target['allow_user_id']}", f"--deny-user-id={target['deny_user_id']}"]
@@ -488,6 +499,10 @@ class NightlyRunner:
                   "driver": (Path(cfg["pymysql_wheel"]["path"]), cfg["pymysql_wheel"]["sha256"])}
         if cfg["reverse_triggers"] is not None:
             checks["reverse-helper"] = (Path(cfg["reverse_triggers"]["path"]), cfg["reverse_triggers"]["sha256"])
+        if target := cfg.get("applicant_target"):
+            checks["applicant-lock"] = (self.candidate_root / "composer.lock", target["composer_lock_sha256"])
+            for name in ("packet", "vendor"):
+                checks["applicant-" + name] = (Path(target[name]["path"]), target[name]["sha256"])
         for index, (path, sha) in enumerate(sorted((cfg["finance"] or {"pins": {}})["pins"].items())):
             checks[f"finance-{index}"] = (Path(path), sha)
         result = {}
@@ -653,7 +668,9 @@ class NightlyRunner:
         capture = journal["stages"].get("capture", {})
         if capture.get("status") != "done":
             return  # The capture stage runs again and checks all of this itself.
-        need(self.host.checkout()[1], "candidate-checkout-dirty")
+        release, clean = self.host.checkout()
+        need(release == journal["candidate_release"], "candidate-changed-for-this-night")
+        need(clean, "candidate-checkout-dirty")
         for name, ok in self.pins_hold().items():
             need(ok, f"{'finance' if name.startswith('finance') else name}-pin-differs")
         tools = {}
@@ -1060,6 +1077,7 @@ class NightlyRunner:
         elapsed = milliseconds(host.monotonic() - started)
         outputs = ["reverse-fields-private.jsonl", "reverse-export-result.json", "crm-audit-private.json"]
         if self.cfg.get("applicant_target"):
+            self.revalidate(journal)
             self.verify_applicant_target(values, audit["table_counts"]["recruit_applicant_files"])
             outputs.append("applicant-target.json")
         # The disposable MySQL is no longer needed. Stop it before the finance step starts its own.
@@ -1077,7 +1095,7 @@ class NightlyRunner:
             source = self.tool("applicant_files", values, timeout_s=1800, reason="applicant-source-refused", home=work)
             source.pop("_stdout")
             counts = ("files", "bytes_verified", "intake_checksums_verified", "manual_files_hashed")
-            digests = ("manifest_hmac_sha256", "content_hmac_sha256")
+            digests = ("manifest_hmac_sha256", "content_hmac_sha256", "manual_manifest_sha256")
             need(source.get("result") == "verified" and source.get("snapshot_sha256") == values["snapshot_sha256"]
                  and all(type(source.get(k)) is int and source[k] >= 0 for k in counts)
                  and type(files) is int and source["files"] == files
@@ -1090,10 +1108,17 @@ class NightlyRunner:
                  and copy.get("expected_manifest_verified") is True and copy.get("distinct_copy_checked") is True
                  and all(type(copy.get(k)) is int for k in counts)
                  and all(copy.get(k) == source[k] for k in (*counts, *digests)), "applicant-copy-refused")
+            anchor = None
+            if source["manual_files_hashed"]:
+                anchor = self.manual_capture(values, source)
             access = None
             if files:
                 access = self.tool("applicant_access", values, timeout_s=1800, reason="applicant-access-refused", home=work)
                 access.pop("_stdout")
+                target = self.cfg["applicant_target"]
+                expected = {"release": values["release"], "packet_sha256": target["packet"]["sha256"],
+                            "vendor_sha256": target["vendor"]["sha256"], "composer_lock_sha256": target["composer_lock_sha256"]}
+                need(access.get("dependencies") == expected, "applicant-dependencies-differ")
                 need(access.get("result") == "applicant-downloads-verified" and access.get("server_uuid") == values["uuid"]
                      and all(type(access.get(k)) is int and access[k] == files for k in ("files", "allowed", "denied"))
                      and type(access.get("bytes_verified")) is int and access["bytes_verified"] == source["bytes_verified"]
@@ -1101,7 +1126,35 @@ class NightlyRunner:
         finally:
             values["applicant_key"].unlink(missing_ok=True)
         write_json(self.run_dir / "applicant-target.json", {"source": source, "recovered_copy": copy, "access": access,
-                   "server_uuid": values["uuid"], "release": values["release"], "files": files})
+                   "server_uuid": values["uuid"], "release": values["release"], "manual_capture_sha256": anchor, "files": files})
+
+    def manual_capture(self, values: dict, source: dict) -> str:
+        base = self.cfg["applicant_target"].get("manual_capture_root")
+        need(base is not None and os.name == "posix", "applicant-manual-capture-required")
+        path = Path(base) / (values["snapshot_sha256"] + ".json")
+        try:
+            for directory in path.parents:
+                info = directory.lstat()
+                need(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+                     "applicant-manual-capture-untrusted")
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == 0
+                     and not info.st_mode & 0o022, "applicant-manual-capture-untrusted")
+                data = stream.read(4097)
+                need(len(data) <= 4096, "applicant-manual-capture-invalid")
+            receipt = json.loads(data)
+        except (OSError, ValueError) as error:
+            raise Refused("applicant-manual-capture-unavailable") from error
+        need(isinstance(receipt, dict) and receipt.get("schema") == "repro.applicant-capture.v1"
+             and receipt.get("method") in ("immutable-storage-snapshot", "coordinated-write-freeze")
+             and receipt.get("snapshot_sha256") == values["snapshot_sha256"]
+             and receipt.get("capture_utc") == values["as_of_utc"]
+             and type(receipt.get("manual_files")) is int and receipt["manual_files"] == source["manual_files_hashed"]
+             and receipt.get("manual_manifest_sha256") == source["manual_manifest_sha256"]
+             and is_sha256(receipt.get("storage_capture_receipt_sha256")), "applicant-manual-capture-differs")
+        return hashlib.sha256(data).hexdigest()
 
     def stage_finance(self, journal: dict) -> tuple[dict, list[str]]:
         if self.cfg["finance"] is None:
@@ -1142,6 +1195,9 @@ class NightlyRunner:
             path = self.run_dir / "applicant-target.json"
             need(journal["stages"]["reverse"]["outputs"].get(path.name) == file_sha256(path), "applicant-proof-changed")
             proof = json.loads(path.read_bytes())
+            if proof["source"]["manual_files_hashed"]:
+                need(self.manual_capture(self.values(journal), proof["source"]) == proof["manual_capture_sha256"],
+                     "applicant-manual-capture-changed")
             need(proof["source"]["snapshot_sha256"] == self.done(journal, "capture")["snapshot_sha256"]
                  and proof["recovered_copy"]["snapshot_sha256"] == self.done(journal, "reverse")["recovered_sqlite_sha256"]
                  and proof["server_uuid"] == self.done(journal, "target")["server_uuid"]
@@ -1219,6 +1275,7 @@ class NightlyRunner:
         return {"crm_tables_verified": review["crm_tables_verified"]}, ["crm-parity-evidence.json", "crm-review.json"]
 
     def stage_report(self, journal: dict) -> tuple[dict, list[str]]:
+        self.revalidate(journal)
         capture, plan = self.done(journal, "capture"), self.done(journal, "plan")
         target, forward = self.done(journal, "target"), self.done(journal, "import_and_verify")
         reverse, finance = self.done(journal, "reverse"), self.done(journal, "finance")

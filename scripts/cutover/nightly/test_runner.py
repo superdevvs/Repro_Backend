@@ -181,7 +181,7 @@ class FakeHost:
         "backup-sqlite.php": "on_backup", "scope-audit.py": "on_scope", "migrate.py": "on_migrate",
         "build-sqlite-template.py": "on_template", "report_week_boundaries.py": "on_census",
         "verify-fields.php": "on_verify", "export-sqlite.py": "on_export", "crm-snapshot-audit.py": "on_crm_audit",
-        "verify-crm-applicant-files.py": "on_applicants", "verify-crm-applicant-access.php": "on_access",
+        "verify-crm-applicant-files.py": "on_applicants", "applicant-runtime.py": "on_access",
         "apply-reviewed-reverse-triggers.py": "on_triggers",
         "finance-step.py": "on_finance", "mysqld": "on_mysqld", "mysql": "on_mysql",
     }
@@ -292,13 +292,16 @@ class FakeHost:
         copied = "--distinct-from-root" in argv
         record = {"result": "verified", "files": 1, "bytes_verified": 10,
                   "snapshot_sha256": option(argv, "--snapshot-sha256"), "manifest_hmac_sha256": "b" * 64,
-                  "content_hmac_sha256": "a" * 64, "manual_files_hashed": 1, "intake_checksums_verified": 0,
+                  "content_hmac_sha256": "a" * 64, "manual_manifest_sha256": "d" * 64,
+                  "manual_files_hashed": 0, "intake_checksums_verified": 1,
                   "expected_manifest_verified": copied, "distinct_copy_checked": copied}
         return nightly.Completed(0, json.dumps(record) + "\n", "")
 
     def on_access(self, argv, timeout_s, _input):
         record = {"server_uuid": UUID, "result": "applicant-downloads-verified", "files": 1,
-                  "allowed": 1, "denied": 1, "bytes_verified": 10, "content_hmac_sha256": "a" * 64}
+                  "allowed": 1, "denied": 1, "bytes_verified": 10, "content_hmac_sha256": "a" * 64,
+                  "dependencies": {key: option(argv, "--"+key.replace("_", "-")) for key in
+                                   ("release", "packet_sha256", "vendor_sha256", "composer_lock_sha256")}}
         return nightly.Completed(0, json.dumps(record) + "\n", "")
 
     def on_finance(self, argv, timeout_s, _input):
@@ -378,6 +381,17 @@ class NightlyRunnerTests(unittest.TestCase):
             "retain_snapshots": None,
         }
         self.host = FakeHost(self.root)
+
+    def applicant_config(self):
+        lock = self.candidate_root / "composer.lock"
+        lock.write_bytes(b"original candidate lock")
+        assets = {}
+        for name in ("packet", "vendor"):
+            path = self.root / (name+".tar.gz")
+            path.write_bytes(name.encode())
+            assets[name] = {"path": str(path), "sha256": nightly.file_sha256(path)}
+        return self.config | {"applicant_target": {**assets, "composer_lock_sha256": nightly.file_sha256(lock),
+                              "private_root": str(self.root / "staged"), "allow_user_id": 11, "deny_user_id": 12}}
 
     def approval(self, first="2026-11-20", last="2026-11-30", config=None):
         return {"schema": nightly.APPROVAL_SCHEMA, "first_day_utc": first, "last_day_utc": last,
@@ -566,8 +580,7 @@ class NightlyRunnerTests(unittest.TestCase):
                          {"status": "source-verified-target-checks-missing", "verified": False, "files": 2})
 
     def test_populated_applicants_require_snapshot_target_streams_and_denials_before_shutdown(self):
-        config = self.config | {"applicant_target": {"private_root": str(self.root / "staged"),
-                                                     "allow_user_id": 11, "deny_user_id": 12}}
+        config = self.applicant_config()
         for alteration in (None, {"server_uuid": "other"}, {"allowed": True}, {"denied": 0},
                            {"content_hmac_sha256": "b" * 64}, {"bytes_verified": 9}):
             with self.subTest(alteration=alteration):
@@ -587,9 +600,81 @@ class NightlyRunnerTests(unittest.TestCase):
                     self.assertTrue(receipt["qualifying_draft"])
                     evidence = json.loads((self.outputs() / "crm-parity-evidence.json").read_bytes())
                     self.assertEqual(evidence["applicant_files_sha256"], nightly.file_sha256(self.outputs() / "applicant-target.json"))
-                    self.assertLess(host.events.index("verify-crm-applicant-access.php"), host.events.index("mysqld-stopped"))
+                    self.assertLess(host.events.index("applicant-runtime.py"), host.events.index("mysqld-stopped"))
                 self.assertEqual([], list(self.outputs().rglob("applicant.key")))
                 shutil.rmtree(self.outputs())
+
+    def test_manual_documents_need_evidence_from_the_dated_database_capture(self):
+        config = self.applicant_config()
+        self.host.applicant_count = 1
+        def manual(argv, *args):
+            result = json.loads(self.host.one_applicant_document(argv, *args).stdout)
+            result.update(manual_files_hashed=1, intake_checksums_verified=0)
+            return nightly.Completed(0, json.dumps(result), "")
+        self.host.on_applicants = manual
+        receipt = self.run_night(config=config)
+        self.assertEqual((receipt["status"], receipt["reason"]), ("stopped", "applicant-manual-capture-required"))
+        self.assertNotIn("applicant-runtime.py", self.host.events)
+
+    @unittest.skipUnless(sys.platform == "linux" and os.geteuid() == 0, "needs an operator-owned Linux capture")
+    def test_manual_document_attestation_requires_root_and_original_capture_digest(self):
+        source = {"manual_files_hashed": 1, "manual_manifest_sha256": "a" * 64}
+        values = {"snapshot_sha256": "b" * 64, "as_of_utc": "2026-11-26T02:00:00Z"}
+        record = {"schema": "repro.applicant-capture.v1", "method": "immutable-storage-snapshot",
+                  "snapshot_sha256": values["snapshot_sha256"], "capture_utc": values["as_of_utc"],
+                  "manual_files": 1, "manual_manifest_sha256": "a" * 64, "storage_capture_receipt_sha256": "c" * 64}
+        config = self.applicant_config()
+        with tempfile.TemporaryDirectory(dir="/var/lib") as captures:
+            config["applicant_target"]["manual_capture_root"] = captures
+            runner = self.runner(config=config)
+            receipt = Path(captures) / (values["snapshot_sha256"] + ".json")
+            receipt.write_text(json.dumps(record))
+            self.assertEqual(runner.manual_capture(values, source), nightly.file_sha256(receipt))
+            for key, value in (("manual_files", 2), ("capture_utc", "2026-11-25T02:00:00Z"),
+                               ("manual_manifest_sha256", "f" * 64), ("snapshot_sha256", "e" * 64)):
+                with self.subTest(key=key):
+                    receipt.write_text(json.dumps(record | {key: value}))
+                    with self.assertRaisesRegex(nightly.Refused, "applicant-manual-capture-differs"):
+                        runner.manual_capture(values, source)
+            receipt.chmod(0o666)
+            with self.assertRaisesRegex(nightly.Refused, "applicant-manual-capture-untrusted"):
+                runner.manual_capture(values, source)
+
+    def test_clean_release_switch_before_report_refuses_qualification(self):
+        before = self.host.on_finance
+        def release_switch(argv, *args):
+            result = before(argv, *args)
+            self.host.candidate = ("e" * 40, True)
+            return result
+        self.host.on_finance = release_switch
+        receipt = self.run_night()
+        self.assertEqual((receipt["status"], receipt["stopped_at"], receipt["reason"]),
+                         ("stopped", "report", "candidate-changed-for-this-night"))
+        self.assertFalse(receipt["qualifying_draft"])
+
+    def test_changed_applicant_release_or_dependencies_stop_before_the_app_boots(self):
+        config = self.applicant_config()
+        self.host.applicant_count = 1
+        self.host.on_applicants = self.host.one_applicant_document
+        audit = self.host.on_crm_audit
+        def switch_at_audit(argv, *args):
+            result = audit(argv, *args)
+            self.host.candidate = ("b" * 40, True)
+            return result
+        self.host.on_crm_audit = switch_at_audit
+        receipt = self.run_night(config=config)
+        self.assertEqual(receipt["reason"], "candidate-changed-for-this-night")
+        self.assertNotIn("applicant-runtime.py", self.host.events)
+        shutil.rmtree(self.outputs())
+        self.host.candidate = (CANDIDATE, True)
+        def replace_at_audit(argv, *args):
+            result = audit(argv, *args)
+            Path(config["applicant_target"]["vendor"]["path"]).write_bytes(b"replaced vendor")
+            return result
+        self.host.on_crm_audit = replace_at_audit
+        receipt = self.run_night(config=config)
+        self.assertEqual(receipt["reason"], "applicant-vendor-pin-differs")
+        self.assertNotIn("applicant-runtime.py", self.host.events)
 
     def test_applicant_file_record_must_be_for_this_snapshot(self):
         for name, value in (("snapshot_sha256", "0" * 64), ("files", "2"), ("files", 1)):
@@ -952,15 +1037,14 @@ class NightlyRunnerTests(unittest.TestCase):
 
     # Resume and re-run --------------------------------------------------
     def test_finance_retry_reuses_the_sealed_applicant_evidence_and_original_snapshot(self):
-        config = self.config | {"applicant_target": {"private_root": str(self.root / "staged"),
-                                                     "allow_user_id": 11, "deny_user_id": 12}}
+        config = self.applicant_config()
         self.host.applicant_count = 1
         self.host.on_applicants = self.host.one_applicant_document
         self.host.fail.add("finance-step.py")
         first = self.run_night(config=config)
         self.assertEqual((first["status"], first["stopped_at"]), ("stopped", "finance"))
         events = self.host.events
-        self.assertLess(events.index("verify-crm-applicant-access.php"), events.index("mysqld-stopped"))
+        self.assertLess(events.index("applicant-runtime.py"), events.index("mysqld-stopped"))
         self.assertLess(events.index("mysqld-stopped"), events.index("finance-step.py"))
         evidence = self.outputs() / "applicant-target.json"
         original = evidence.read_bytes()

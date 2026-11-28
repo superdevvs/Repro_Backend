@@ -85,13 +85,18 @@ $phase = 'input';
 try {
     check(PHP_OS_FAMILY === 'Linux' && PHP_SAPI === 'cli', 'linux-cli-required');
     check(array_values(array_diff(scandir('/sys/class/net'), ['.', '..'])) === ['lo'], 'offline-namespace-required');
-    $input = getopt('', ['credentials:', 'expected-server-uuid:', 'private-root:', 'key-file:', 'allow-user-id:', 'deny-user-id:']);
-    check(count($input) === 6 && count($argv) === 7, 'six-inputs-required');
+    $input = getopt('', ['credentials:', 'expected-server-uuid:', 'private-root:', 'key-file:', 'allow-user-id:', 'deny-user-id:', 'composer-lock-sha256:']);
+    check(count($input) === 7 && count($argv) === 8, 'runtime-inputs-required');
     $uuid = $input['expected-server-uuid'];
     check(is_string($uuid) && preg_match('/\A[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\z/', $uuid) === 1, 'invalid-uuid');
     $root = dirname(__DIR__, 2);
     $disk = $input['private-root'];
     $work = dirname($input['credentials']);
+    $runtimeParent = dirname($root);
+    check(dirname($runtimeParent) === $work && preg_match('/\Aapplicant-release-[a-z0-9_]+\z/', basename($runtimeParent)) === 1
+        && basename($root) === 'app' && realpath($root) === $root && (fileperms($runtimeParent) & 0077) === 0
+        && preg_match('/\A[a-f0-9]{64}\z/', $input['composer-lock-sha256']) === 1
+        && hash_equals($input['composer-lock-sha256'], hash_file('sha256', $root.'/composer.lock')), 'reviewed-private-runtime-required');
     check(realpath($disk) === $disk && is_dir($disk) && (fileperms($disk) & 0007) === 0
         && realpath($work) === $work && (fileperms($work) & 0077) === 0
         && ! str_starts_with($root.'/', '/var/www/') && ! is_file($root.'/.env'), 'isolated-paths-required');
