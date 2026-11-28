@@ -70,6 +70,27 @@ def draft_status(policy_path: Path, manifest_path: Path, scope_path: Path, host_
             "unset": unset(policy) + [f"manifest.{name}" for name in unset(manifest)]}
 
 
+def finalized_entry(path: Path) -> dict:
+    """Accept the report only once the matching attempt has committed its final status."""
+    raw = path.read_bytes()
+    entry = json.loads(raw)
+    receipt = json.loads((path.parent / "run-receipt.json").read_bytes())
+    journal = json.loads((path.parent / "journal.json").read_bytes())
+    report = journal["stages"].get("report", {})
+    last = journal["attempts"][-1] if journal["attempts"] else {}
+    ready = "reviewer-inputs-ready"
+    need(journal["status"] == receipt["status"] == last.get("status") == ready
+         and journal["scheduled_day_utc"] == receipt["scheduled_day_utc"] == entry["scheduled_day_utc"]
+         and journal["candidate_release"] == receipt["candidate_release"]
+         and journal["config_sha256"] == receipt["config_sha256"]
+         and len(journal["attempts"]) == receipt["attempts"]
+         and report.get("status") == "done" and report["result"].get("qualifying_draft") is True
+         and receipt.get("qualifying_draft") is True, "night has no completed qualifying attempt")
+    need(hashlib.sha256(raw).hexdigest() == report["outputs"].get("manifest-entry.json")
+         == receipt["outputs"].get("manifest-entry.json"), "manifest entry differs from the finalized attempt")
+    return entry
+
+
 def add_night(manifest: dict, entry: dict) -> dict:
     """Append one reviewed night. Dates must be consecutive; only the latest five are kept."""
     need(isinstance(entry, dict) and set(entry) == ENTRY_FIELDS
@@ -143,7 +164,7 @@ def main() -> int:
         if args.command == "check-drafts":
             result = draft_status(args.policy, args.manifest, args.scope, args.host_profile, args.workload)
         elif args.command == "add-night":
-            updated = add_night(json.loads(args.manifest.read_bytes()), json.loads(args.entry.read_bytes()))
+            updated = add_night(json.loads(args.manifest.read_bytes()), finalized_entry(args.entry))
             write_new(args.output, (json.dumps(updated, indent=2) + "\n").encode("utf-8"))
             result = {"result": "night-added", "nights": len(updated["nights"])}
         elif args.command == "pin-manifest":

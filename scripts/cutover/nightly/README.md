@@ -132,6 +132,14 @@ same night again:
   this night's `--datadir` (even when its pid was never journaled);
 - returns the stored receipt without running anything once the night is done.
 
+The runner confirms removal of its private MySQL work directory before finance can start.
+If removal fails, the journal retains the exact path. Resume that same night after
+the filesystem issue is resolved. A work directory from another night or one with
+no matching journal holds subsequent runs for operator review. Check its ownership,
+the dated journal and any process using it before authorizing cleanup.
+Run `policy add-night` against the entry in its original private run directory.
+It checks the completed journal and the matching final receipt before counting the night.
+
 ## Configuration
 
 Validate a config and print the digest the approval must carry:
