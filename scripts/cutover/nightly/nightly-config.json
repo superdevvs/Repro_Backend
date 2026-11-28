@@ -58,7 +58,7 @@
   },
   "reverse_triggers": {
     "path": "/home/maverick/repro-nightly-candidate/scripts/cutover/nightly/apply-reviewed-reverse-triggers.py",
-    "sha256": "bd45d891e72336efac3fec734da8b3abc80d69859898124051fa9230e63f953c"
+    "sha256": "aa2927b7168411aa5661609bd4e7349cfa05f19d7b93e484491b0f91a7e5f0d6"
   },
   "finance": null,
   "applicant_files_root": null,

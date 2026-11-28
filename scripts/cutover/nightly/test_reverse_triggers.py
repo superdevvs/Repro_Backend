@@ -14,8 +14,8 @@ SPEC.loader.exec_module(helper)
 
 
 def row(name, definition):
-    return dict(zip(("TRIGGER_NAME", "ACTION_TIMING", "EVENT_MANIPULATION", "EVENT_OBJECT_TABLE", "ACTION_STATEMENT"),
-                    (name, *definition[:4])))
+    return dict(zip(("TRIGGER_NAME", "DEFINER", "ACTION_TIMING", "EVENT_MANIPULATION", "EVENT_OBJECT_TABLE", "ACTION_STATEMENT"),
+                    (name, "repro_transfer@localhost", *definition[:4])))
 
 
 class NightlyTriggerTests(unittest.TestCase):
@@ -66,6 +66,9 @@ class NightlyTriggerTests(unittest.TestCase):
         found["reviewed"] = row("reviewed", extra["reviewed"])
         helper.check_triggers(found, direct, extra, expected, complete=True)
         for name in ("base", "reviewed"):
+            with self.subTest(definer=name), self.assertRaisesRegex(helper.Refused, "definer_differs"):
+                helper.check_triggers({**found, name: {**found[name], "DEFINER": "other@localhost"}},
+                                      direct, extra, expected, complete=False)
             with self.subTest(name=name), self.assertRaisesRegex(helper.Refused, "definition_differs"):
                 helper.check_triggers({**found, name: {**found[name], "EVENT_OBJECT_TABLE": "other"}},
                                       direct, extra, expected, complete=False)

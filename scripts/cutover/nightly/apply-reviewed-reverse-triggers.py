@@ -110,6 +110,7 @@ def check_triggers(found, base, extra, expected, *, complete):
     require(base.keys() <= names <= expected and (not complete or names == expected), "unknown_or_missing_trigger")
     for name, row in found.items():
         timing, event, table, body = base[name] if name in base else extra[name][:4]
+        require(row["DEFINER"] == "repro_transfer@localhost", "stored_trigger_definer_differs")
         require((row["ACTION_TIMING"], row["EVENT_MANIPULATION"], row["EVENT_OBJECT_TABLE"],
                  normalized(row["ACTION_STATEMENT"])) == (timing, event, table, normalized(body)),
                 "stored_trigger_definition_differs")
@@ -159,7 +160,7 @@ def apply(options, reverse, shape, base, extra, expected):
             for row in cursor.fetchall():
                 actual.setdefault(row["TABLE_NAME"], set()).add(row["COLUMN_NAME"])
             require(actual == shape, "source_and_target_column_sets_differ")
-            metadata_sql = ("SELECT TRIGGER_NAME,ACTION_TIMING,EVENT_MANIPULATION,EVENT_OBJECT_TABLE,ACTION_STATEMENT "
+            metadata_sql = ("SELECT TRIGGER_NAME,DEFINER,ACTION_TIMING,EVENT_MANIPULATION,EVENT_OBJECT_TABLE,ACTION_STATEMENT "
                             "FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()")
             cursor.execute(metadata_sql)
             found = {row["TRIGGER_NAME"]: row for row in cursor.fetchall()}
