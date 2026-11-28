@@ -19,12 +19,13 @@ import stat
 import subprocess
 import sys
 import tarfile
-import tempfile
 import time
 
 
 HOME = Path("/home/maverick")
-STAGE_PARENT = Path("/var/tmp")
+STAGE_PARENT = Path("/var/lib/repro-nightly-finance")
+STAGE_NAME = "active"
+UNIT = "repro-nightly-finance-private.service"
 INPUT = Path("/tmp/repro-private-finance-input")
 WORK = Path("/tmp/repro-private-finance-work")
 NATIVE_BIN = Path("/opt/repro-mysql84-native/mysql-8.4.13/bin/mysqld")
@@ -393,7 +394,76 @@ def approved_policy(path: Path = POLICY) -> dict:
     return policy
 
 
+def durable_directory(path: Path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def staging_state(root: Path) -> Path:
+    """The only durable slot is created before delivery and removed after the unit is gone."""
+    need(root.is_absolute() and root.resolve(strict=True) == root, "invalid-finance-staging-root")
+    for parent in (root, *root.parents):
+        info = parent.lstat()
+        need(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and info.st_mode & 0o022 == 0,
+             "unprotected-finance-staging-root")
+    need(stat.S_IMODE(root.stat().st_mode) == 0o700 and shutil.rmtree.avoids_symlink_attacks,
+         "unsafe-finance-staging-root")
+    need(all(p.name == STAGE_NAME for p in root.iterdir()), "unknown-finance-staging-entry")
+    return root / STAGE_NAME
+
+
+def unit_absent():
+    info = unit_state(UNIT)
+    system_slice = Path("/sys/fs/cgroup/system.slice")
+    return (info.get("LoadState") == "not-found" and info.get("ActiveState") == "inactive"
+            and system_slice.is_dir() and not os.path.lexists(system_slice / UNIT))
+
+
+def ensure_no_legacy_stage(legacy_root: Path):
+    for entry in legacy_root.glob("repro-private-finance-*"):
+        info = entry.lstat()
+        need(not (info.st_uid == 0 and stat.S_ISDIR(info.st_mode)), "legacy-private-stage-needs-inspection")
+
+
+def reserve_stage(root: Path) -> Path:
+    stage = staging_state(root)
+    need(not os.path.lexists(stage), "previous-finance-stage-needs-recovery")
+    need(unit_absent(), "previous-finance-unit-needs-inspection")
+    stage.mkdir(mode=0o700)
+    durable_directory(root)
+    return stage
+
+
+def remove_stage(root: Path, mountinfo: Path = Path("/proc/self/mountinfo")):
+    stage = staging_state(root)
+    need(unit_absent(), "finance-unit-or-cgroup-still-present")
+    if not os.path.lexists(stage):
+        return
+    info = stage.lstat()
+    need(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o700
+         and info.st_dev == root.stat().st_dev, "unrecognized-finance-stage")
+    # Refuse every descendant mount, including same-device bind mounts. Mountinfo encodes spaces and backslashes.
+    entries = mountinfo.read_text().splitlines()
+    need(bool(entries), "missing-mount-inventory")
+    for line in entries:
+        fields = line.split()
+        need(len(fields) >= 10 and "-" in fields, "invalid-mount-inventory")
+        mount = Path(re.sub(r"\\([0-7]{3})", lambda item: chr(int(item[1], 8)), fields[4]))
+        need(not mount.is_relative_to(stage), "mounted-finance-stage-needs-inspection")
+    shutil.rmtree(stage)
+    durable_directory(root)
+    need(not os.path.lexists(stage), "finance-stage-not-removed")
+
+
 def main() -> dict:
+    if sys.argv[1:] == ["--recover"]:
+        need(os.geteuid() == 0, "administrator-identity-required")
+        ensure_no_legacy_stage(Path("/var/tmp"))
+        remove_stage(STAGE_PARENT)
+        return {"status": "recovered", "scope": "private-finance-cleanup"}
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--snapshot", type=Path, required=True)
     cli.add_argument("--snapshot-sha256", required=True)
@@ -419,9 +489,8 @@ def main() -> dict:
     need(Path("/sys/fs/cgroup/cgroup.controllers").is_file() and
          Path("/proc/sys/kernel/yama/ptrace_scope").read_text().strip() in {"1", "2", "3"},
          "required-cgroup-or-application-tracing-containment-unavailable")
-    need(STAGE_PARENT.resolve(strict=True) == STAGE_PARENT and STAGE_PARENT.stat().st_uid == 0 and
-         STAGE_PARENT.stat().st_mode & stat.S_ISVTX and shutil.rmtree.avoids_symlink_attacks,
-         "protected-private-staging-unavailable")
+    ensure_no_legacy_stage(Path("/var/tmp"))
+    need(not os.path.lexists(staging_state(STAGE_PARENT)), "previous-finance-stage-needs-recovery")
     need(shutil.disk_usage(STAGE_PARENT).free >= 3 * snapshot.stat().st_size + 3 * GIB,
          "insufficient-private-staging-capacity")
     native = NATIVE_BIN.stat()
@@ -433,8 +502,8 @@ def main() -> dict:
          candidate.get("ActiveState") == "inactive", "unexpected-production-database-service-state")
 
     os.umask(0o077)
-    stage = Path(tempfile.mkdtemp(prefix="repro-private-finance-", dir=STAGE_PARENT))
-    unit = stage.name + ".service"
+    stage = reserve_stage(STAGE_PARENT)
+    unit = UNIT
     report = {"status": "failed", "scope": "private-finance-rehearsal",
               "snapshot_sha256": options.snapshot_sha256, "worker_packet_sha256": options.packet_sha256,
               "vendor_archive_sha256": options.vendor_archive_sha256, "exceptions_sha256": options.exceptions_sha256}
@@ -457,14 +526,11 @@ def main() -> dict:
     except (OSError, ValueError, KeyError, tarfile.TarError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         report["reason"] = type(error).__name__
     finally:
-        collected = not launched or cleanup_unit(unit)
+        collected = (not launched or cleanup_unit(unit)) and unit_absent()
         report["transient_unit_removed"] = collected
         if collected:
-            need(stage.parent == STAGE_PARENT and stage.resolve(strict=True) == stage
-                 and stage.stat().st_uid == 0 and stat.S_IMODE(stage.stat().st_mode) == 0o700,
-                 "cleanup-stage-identity-changed")
-            shutil.rmtree(stage)
-        report["private_scratch_removed"] = not stage.exists()
+            remove_stage(STAGE_PARENT)
+        report["private_scratch_removed"] = not os.path.lexists(stage)
         report["production_database_services_unchanged"] = (
             unit_state("mysql.service").get("InvocationID") == incumbent["InvocationID"] and
             unit_state("repro-mysql84-native.service").get("ActiveState") == candidate["ActiveState"]
@@ -504,4 +570,4 @@ if __name__ == "__main__":
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         receipt = {"status": "refused", "reason": type(error).__name__}
     print("REPRO_PRIVATE_FINANCE_RECEIPT=" + json.dumps(receipt, sort_keys=True), flush=True)
-    sys.exit(0 if receipt["status"] == "passed" else 1)
+    sys.exit(0 if receipt["status"] in ("passed", "recovered") else 1)

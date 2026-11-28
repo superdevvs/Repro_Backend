@@ -6,7 +6,7 @@ from datetime import datetime
 from hashlib import file_digest
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import secrets
 import shutil
@@ -54,20 +54,36 @@ def run(args, environment, *, timeout=60, input=None, cwd=None):
     )
 
 
-def extract(archive, target):
+def extract(archive, target, *, vendor_only=False):
+    if vendor_only:
+        need(not os.path.lexists(target / "vendor"), "dependency destination must be new")
     with tarfile.open(archive, "r:gz") as package:
         expected_bytes = 0
+        names = set()
         for member in package:
-            path = Path(member.name)
-            need(not path.is_absolute() and ".." not in path.parts, "invalid package member")
-            need(member.isfile() or member.isdir() or member.issym(), "invalid package member type")
+            path = PurePosixPath(member.name)
+            need(path.parts and not path.is_absolute() and ".." not in path.parts and "\\" not in member.name
+                 and ":" not in path.parts[0] and path not in names, "invalid package member")
+            need(member.isfile() or member.isdir(), "unsupported package member type")
+            if vendor_only:
+                need(path.parts[0] == "vendor" and (len(path.parts) > 1 or member.isdir()),
+                     "dependency archive must contain only vendor files")
+            names.add(path)
             expected_bytes += member.size
-        need(expected_bytes <= 275_000_000, "package too large")
-        package.extractall(target, filter="data")
+            need(len(names) <= 100_000 and expected_bytes <= 275_000_000, "package too large")
+        for member in package.getmembers():
+            path = target.joinpath(*PurePosixPath(member.name).parts)
+            if member.isdir():
+                path.mkdir(mode=0o700, parents=True, exist_ok=True)
+                continue
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with package.extractfile(member) as source, path.open("xb") as output:
+                shutil.copyfileobj(source, output)
+            path.chmod(0o700 if member.mode & 0o111 else 0o600)
 
 
-def verify_vendor(project):
-    locked = load(project/"composer.lock")["packages"]
+def verify_vendor(project, git_lock):
+    locked = json.loads(git_lock)["packages"]
     installed = load(project/"vendor/composer/installed.json")["packages"]
     def identities(rows):
         return {pkg["name"]: (pkg["version"], pkg.get("source", {}).get("reference"),
@@ -87,11 +103,15 @@ def prepare_app(options, work):
     need(sha(vendor) == options.vendor_sha256 and sha(tools/"pymysql.whl") == WHEEL_SHA, "reviewed dependency artifact differs")
     with tarfile.open(archive, "r:gz") as source:
         need(source.pax_headers.get("comment") == options.release, "source archive belongs to another commit")
+        member = source.getmember("composer.lock")
+        need(member.isfile() and 0 < member.size <= 8 * 1024 ** 2, "invalid candidate dependency lock")
+        git_lock = source.extractfile(member).read()
     project = work/"app"
     project.mkdir(mode=0o700)
     extract(archive, project)
-    extract(vendor, project)
-    verify_vendor(project)
+    extract(vendor, project, vendor_only=True)
+    need((project / "composer.lock").read_bytes() == git_lock, "candidate dependency lock changed")
+    verify_vendor(project, git_lock)
     need(not (project/".env").exists() and not (project/"bootstrap/cache/config.php").exists(),
          "unexpected application secrets/config cache")
     for path in ("bootstrap/cache", "storage/framework/cache/data", "storage/framework/sessions",

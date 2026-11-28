@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tarfile
@@ -12,7 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from scripts.cutover.nightly.finance import package, request
+from scripts.cutover.nightly.finance import package, request, worker
 
 
 class FinanceRequestTest(unittest.TestCase):
@@ -83,3 +84,111 @@ class FinanceRequestTest(unittest.TestCase):
                 self.fail("second finance request entered the sandbox")
         with supervisor.exclusive_sandbox(path):
             self.assertTrue(path.is_file())
+
+    def test_dependency_archive_cannot_overwrite_reviewed_candidate(self):
+        project = self.root / "source"
+        project.mkdir()
+        lock = project / "composer.lock"
+        lock.write_bytes(b'{"packages":[]}')
+        for entry in ("composer.lock", "app/test.php", "config/test.php", "vendor/../composer.lock",
+                      "vendor-link", "vendor/hardlink", "vendor/symlink"):
+            with self.subTest(entry=entry):
+                fixture = self.root / "bad.tar.gz"
+                with tarfile.open(fixture, "w:gz") as bundle:
+                    bundle.addfile(tarfile.TarInfo("vendor/good.php"), io.BytesIO())
+                    record = tarfile.TarInfo(entry)
+                    if entry.endswith(("symlink", "hardlink")):
+                        record.type = tarfile.SYMTYPE if entry.endswith("symlink") else tarfile.LNKTYPE
+                        record.linkname = "../composer.lock"
+                    bundle.addfile(record, io.BytesIO())
+                with self.assertRaises(worker.Refused):
+                    worker.extract(fixture, project, vendor_only=True)
+                self.assertEqual(lock.read_bytes(), b'{"packages":[]}')
+                self.assertFalse((project / "vendor").exists())
+
+    def test_legitimate_dependency_archive_compares_against_git_lock(self):
+        project = self.root / "project"
+        project.mkdir()
+        locked = b'{"packages":[{"name":"example/vendor","version":"1.0.0"}]}'
+        fixture = self.root / "good.tar.gz"
+        with tarfile.open(fixture, "w:gz") as bundle:
+            record = tarfile.TarInfo("vendor/composer/installed.json")
+            record.size = len(locked)
+            bundle.addfile(record, io.BytesIO(locked))
+        worker.extract(fixture, project, vendor_only=True)
+        worker.verify_vendor(project, locked)
+        (project / "composer.lock").write_bytes(locked)
+        with self.assertRaises(worker.Refused):
+            worker.verify_vendor(project, locked.replace(b"1.0.0", b"2.0.0"))
+
+
+@unittest.skipUnless(sys.platform == "linux" and os.geteuid() == 0, "needs Linux root-owned synthetic staging")
+class InterruptedFinanceTest(unittest.TestCase):
+    def setUp(self):
+        from scripts.cutover.nightly.finance import supervisor
+        self.supervisor = supervisor
+        # The real admission check also requires each ancestor to be root-owned without group/other write access.
+        temp = tempfile.TemporaryDirectory(dir="/root", prefix="repro-test-finance-")
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.root = self.base / "state"
+        self.root.mkdir(mode=0o700)
+        self.absent = patch.object(supervisor, "unit_absent", return_value=True).start()
+        self.addCleanup(patch.stopall)
+
+    def test_killed_supervisor_refuses_next_night_until_safe_recovery(self):
+        s = self.supervisor
+        lock = self.base / "supervisor.lock"
+        child = os.fork()
+        if child == 0:
+            try:
+                with s.exclusive_sandbox(lock):
+                    stage = s.reserve_stage(self.root)
+                    (stage / "synthetic-snapshot").write_bytes(b"synthetic")
+                    os.kill(os.getpid(), signal.SIGKILL)
+            finally:
+                os._exit(90)
+        _, status = os.waitpid(child, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(status), -signal.SIGKILL)
+        with s.exclusive_sandbox(lock):
+            with self.assertRaisesRegex(s.Refused, "needs-recovery"):
+                s.reserve_stage(self.root)
+            self.absent.return_value = False
+            with self.assertRaisesRegex(s.Refused, "still-present"):
+                s.remove_stage(self.root)
+            self.assertTrue((self.root / s.STAGE_NAME / "synthetic-snapshot").exists())
+            self.absent.return_value = True
+            s.remove_stage(self.root)
+            self.assertTrue(s.reserve_stage(self.root).is_dir())
+            s.remove_stage(self.root)
+            s.remove_stage(self.root)
+
+    def test_unsafe_staging_objects_mounts_and_prior_version_are_preserved(self):
+        s = self.supervisor
+        outside = self.base / "untouched"
+        outside.mkdir()
+        sentinel = outside / "sentinel"
+        sentinel.write_bytes(b"keep")
+        slot = self.root / s.STAGE_NAME
+        slot.symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(s.Refused, "unrecognized"):
+            s.remove_stage(self.root)
+        slot.unlink()
+        unknown = self.root / "unrelated"
+        unknown.touch()
+        with self.assertRaisesRegex(s.Refused, "unknown"):
+            s.reserve_stage(self.root)
+        unknown.unlink()
+        slot = s.reserve_stage(self.root)
+        (slot / "work").symlink_to(outside, target_is_directory=True)
+        mounts = self.base / "mountinfo"
+        mounts.write_text(f"1 2 3:4 / {slot}/child rw - ext4 /dev/mock rw\n")
+        with self.assertRaisesRegex(s.Refused, "mounted"):
+            s.remove_stage(self.root, mounts)
+        s.remove_stage(self.root)
+        self.assertEqual(sentinel.read_bytes(), b"keep")
+        legacy = self.base / "repro-private-finance-abcd1234"
+        legacy.mkdir()
+        with self.assertRaisesRegex(s.Refused, "legacy-private-stage"):
+            s.ensure_no_legacy_stage(self.base)
+        self.assertTrue(legacy.is_dir())
