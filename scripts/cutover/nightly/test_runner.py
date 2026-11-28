@@ -288,6 +288,14 @@ class FakeHost:
         return nightly.Completed(0, json.dumps({"result": "verified", "files": 0, "bytes_verified": 0,
                                                 "snapshot_sha256": option(argv, "--snapshot-sha256")}) + "\n", "")
 
+    def one_applicant_document(self, argv, *_):
+        copied = "--distinct-from-root" in argv
+        record = {"result": "verified", "files": 1, "bytes_verified": 10,
+                  "snapshot_sha256": option(argv, "--snapshot-sha256"), "manifest_hmac_sha256": "b" * 64,
+                  "content_hmac_sha256": "a" * 64, "manual_files_hashed": 1, "intake_checksums_verified": 0,
+                  "expected_manifest_verified": copied, "distinct_copy_checked": copied}
+        return nightly.Completed(0, json.dumps(record) + "\n", "")
+
     def on_access(self, argv, timeout_s, _input):
         record = {"server_uuid": UUID, "result": "applicant-downloads-verified", "files": 1,
                   "allowed": 1, "denied": 1, "bytes_verified": 10, "content_hmac_sha256": "a" * 64}
@@ -565,14 +573,7 @@ class NightlyRunnerTests(unittest.TestCase):
             with self.subTest(alteration=alteration):
                 host = FakeHost(self.root / ("target-" + str(alteration and next(iter(alteration)))))
                 host.applicant_count = 1
-                def inventory(argv, *_):
-                    copied = "--distinct-from-root" in argv
-                    record = {"result": "verified", "files": 1, "bytes_verified": 10,
-                              "snapshot_sha256": option(argv, "--snapshot-sha256"), "manifest_hmac_sha256": "b" * 64,
-                              "content_hmac_sha256": "a" * 64, "manual_files_hashed": 1, "intake_checksums_verified": 0,
-                              "expected_manifest_verified": copied, "distinct_copy_checked": copied}
-                    return nightly.Completed(0, json.dumps(record) + "\n", "")
-                host.on_applicants = inventory
+                host.on_applicants = host.one_applicant_document
                 access = host.on_access
                 if alteration:
                     def altered(argv, timeout_s, data):
@@ -950,6 +951,37 @@ class NightlyRunnerTests(unittest.TestCase):
         self.assertEqual(receipt["tuning"]["innodb_io_capacity"], 2000)
 
     # Resume and re-run --------------------------------------------------
+    def test_finance_retry_reuses_the_sealed_applicant_evidence_and_original_snapshot(self):
+        config = self.config | {"applicant_target": {"private_root": str(self.root / "staged"),
+                                                     "allow_user_id": 11, "deny_user_id": 12}}
+        self.host.applicant_count = 1
+        self.host.on_applicants = self.host.one_applicant_document
+        self.host.fail.add("finance-step.py")
+        first = self.run_night(config=config)
+        self.assertEqual((first["status"], first["stopped_at"]), ("stopped", "finance"))
+        events = self.host.events
+        self.assertLess(events.index("verify-crm-applicant-access.php"), events.index("mysqld-stopped"))
+        self.assertLess(events.index("mysqld-stopped"), events.index("finance-step.py"))
+        evidence = self.outputs() / "applicant-target.json"
+        original = evidence.read_bytes()
+        self.host.fail.clear()
+        self.host.calls.clear()
+        events.clear()
+        evidence.write_bytes(original + b"\n")
+        with self.assertRaisesRegex(nightly.Refused, "evidence-changed: applicant-target.json"):
+            self.run_night(config=config)
+        self.assertEqual(self.host.calls, [])
+        evidence.write_bytes(original)
+        second = self.run_night(config=config)
+        self.assertTrue(second["qualifying_draft"])
+        self.assertEqual(events, ["finance-step.py"])
+        snapshot = self.outputs() / "snapshot.sqlite"
+        finance = self.host.calls[0]
+        self.assertEqual(option(finance, "--snapshot"), str(snapshot))
+        self.assertEqual(option(finance, "--snapshot-sha256"), nightly.file_sha256(snapshot))
+        self.assertEqual(option(finance, "--release"), CANDIDATE)
+        self.assertEqual(evidence.read_bytes(), original)
+
     def test_resume_reuses_capture_and_plan_and_restarts_the_mysql_group(self):
         self.host.fail.add("export-sqlite.py")
         first = self.run_night()
