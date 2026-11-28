@@ -56,7 +56,10 @@
     "innodb_buffer_pool_size": "4G",
     "innodb_redo_log_capacity": "2G"
   },
-  "reverse_triggers": null,
+  "reverse_triggers": {
+    "path": "/home/maverick/repro-nightly-candidate/scripts/cutover/nightly/apply-reviewed-reverse-triggers.py",
+    "sha256": "bd45d891e72336efac3fec734da8b3abc80d69859898124051fa9230e63f953c"
+  },
   "finance": null,
   "applicant_files_root": null,
   "retain_snapshots": null

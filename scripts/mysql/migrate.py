@@ -111,18 +111,27 @@ def sqlite_triggers(source):
         definitions.setdefault('aryeo_payment_status',"CREATE TRIGGER aryeo_payment_status AFTER UPDATE ON payments BEGIN INSERT INTO aryeo_changes (shoot_id,client_id,kind) SELECT DISTINCT s.id,s.client_id,'payment.status' FROM shoots s JOIN shoot_service ss ON ss.shoot_id=s.id JOIN payment_service_allocations a ON a.shoot_service_id=ss.id WHERE a.payment_id=NEW.id; END")
     return definitions
 
+def translated_triggers(definitions):
+    """Translate the snapshot's direct triggers for creation and for checking stored definitions."""
+    translated = {}
+    for name, sql in definitions.items():
+        match = re.fullmatch(r'CREATE TRIGGER (\w+) (BEFORE|AFTER) (INSERT|UPDATE|DELETE)(?: OF (\w+))? ON (\w+)(?: WHEN (.*?))? BEGIN (.*) END', sql, re.I | re.S)
+        if not match:
+            raise RuntimeError('Unsupported trigger requires explicit review: ' + name)
+        trigger, timing, event, column, table, condition, body = match.groups()
+        if column and not condition:
+            raise RuntimeError('Column trigger needs an explicit comparison: ' + name)
+        if condition:
+            condition = re.sub(r'(OLD\.\w+) IS NOT (NEW\.\w+)', r'NOT (\1 <=> \2)', condition, flags=re.I)
+            body = 'IF ' + condition + ' THEN ' + body + ' END IF;'
+        translated[trigger] = (timing.upper(), event.upper(), table, 'BEGIN ' + body + ' END')
+    return translated
+
 def install_triggers(db,source):
-    definitions=sqlite_triggers(source)
+    definitions=translated_triggers(sqlite_triggers(source))
     with db.cursor() as cursor:
-        for name,sql in definitions.items():
-            match=re.fullmatch(r'CREATE TRIGGER (\w+) (BEFORE|AFTER) (INSERT|UPDATE|DELETE)(?: OF (\w+))? ON (\w+)(?: WHEN (.*?))? BEGIN (.*) END',sql,re.I|re.S)
-            if not match:raise RuntimeError('Unsupported trigger requires explicit review: '+name)
-            trigger,timing,event,column,table,condition,body=match.groups()
-            if column and not condition:raise RuntimeError('Column trigger needs an explicit comparison: '+name)
-            if condition:
-                condition=re.sub(r'(OLD\.\w+) IS NOT (NEW\.\w+)',r'NOT (\1 <=> \2)',condition,flags=re.I)
-                body='IF '+condition+' THEN '+body+' END IF;'
-            cursor.execute('CREATE TRIGGER '+core.q(trigger)+' '+timing+' '+event+' ON '+core.q(table)+' FOR EACH ROW BEGIN '+body+' END')
+        for name, (timing, event, table, body) in definitions.items():
+            cursor.execute('CREATE TRIGGER '+core.q(name)+' '+timing+' '+event+' ON '+core.q(table)+' FOR EACH ROW '+body)
     return len(definitions)
 
 def main():
