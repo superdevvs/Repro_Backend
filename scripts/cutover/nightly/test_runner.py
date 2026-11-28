@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts.cutover.nightly import runner as nightly
+from scripts.cutover.nightly import policy, runner as nightly
 from scripts.cutover.readiness import check, summarize_nightly_parity, verify_nightly_capture
 from scripts.cutover.readiness.test_check import readiness_fixture
 from scripts.cutover.runner import Identity, digest
@@ -1082,7 +1082,7 @@ class NightlyRunnerTests(unittest.TestCase):
         self.run_night()
         journal = json.loads((self.outputs() / "journal.json").read_bytes())
         work = Path(journal["mysql"]["work"])
-        work.mkdir()  # an interrupted process left its private work directory behind
+        work.mkdir(mode=0o700)  # an interrupted process left its private work directory behind
         (work / "mysql.log").write_text("[ERROR] left by the killed attempt\n", encoding="utf-8")
         (work / "transfer.json").write_text('{"password": "never kept"}', encoding="utf-8")
         self.host.fail.clear()
@@ -1092,6 +1092,79 @@ class NightlyRunnerTests(unittest.TestCase):
         kept = self.outputs() / "diagnostics-private" / "attempt-1"  # the attempt that left the directory
         self.assertEqual(sorted(path.name for path in kept.iterdir()), ["export.stderr", "export.stdout", "mysql.log"])
         self.assertIn("killed attempt", (kept / "mysql.log").read_text(encoding="utf-8"))
+
+    def test_cleanup_must_confirm_private_work_gone_before_finance_or_next_night(self):
+        remove_tree = shutil.rmtree
+
+        def leave_private_scratch(path, *args, **kwargs):
+            if Path(path).name.startswith("work-"):
+                return  # The filesystem operation returned, but the target still exists.
+            return remove_tree(path, *args, **kwargs)
+
+        with patch.object(shutil, "rmtree", side_effect=leave_private_scratch):
+            receipt = self.run_night()
+            self.assertEqual((receipt["status"], receipt["reason"]), ("stopped", "mysql-work-cleanup-unconfirmed"))
+            self.assertFalse(receipt["qualifying_draft"])
+            journal_file = self.outputs() / "journal.json"
+            journal = json.loads(journal_file.read_bytes())
+            work = Path(journal["mysql"]["work"])
+            self.assertTrue(work.is_dir())
+            self.assertNotIn("finance", journal["stages"])
+            with self.assertRaisesRegex(nightly.Refused, "mysql-work-cleanup-unconfirmed"):
+                self.run_night()
+            self.assertEqual(journal, json.loads(journal_file.read_bytes()))
+            with self.assertRaisesRegex(nightly.Refused, "unreconciled-nightly-mysql-work"):
+                self.run_night("2026-11-27")
+            self.assertTrue(work.is_dir())
+        resumed = self.run_night()
+        self.assertEqual(resumed["status"], "reviewer-inputs-ready")
+        self.assertFalse(work.exists())
+
+    def test_unclaimed_or_unscoped_work_is_never_removed(self):
+        self.assertEqual(self.run_night()["status"], "reviewer-inputs-ready")
+        foreign = self.outputs() / "work-untracked"
+        foreign.mkdir()
+        with self.assertRaisesRegex(nightly.Refused, "unreconciled-nightly-mysql-work"):
+            self.run_night()
+        self.assertTrue(foreign.is_dir())
+        with self.assertRaisesRegex(nightly.Refused, "mysql-work-unsafe"):
+            self.runner().remove_work(self.state / "work-123456789abc")
+
+    def test_policy_waits_for_final_cleanup_and_journal_before_accepting_the_entry(self):
+        end_mysql = nightly.NightlyRunner.end_mysql
+
+        def final_cleanup_failed(runner, journal, **kwargs):
+            if journal["stages"].get("report", {}).get("status") == "done":
+                raise nightly.Refused("mysql-work-cleanup-unconfirmed")
+            end_mysql(runner, journal, **kwargs)
+
+        entry = self.outputs() / "manifest-entry.json"
+        with patch.object(nightly.NightlyRunner, "end_mysql", final_cleanup_failed):
+            self.assertFalse(self.run_night()["qualifying_draft"])
+        with self.assertRaisesRegex(policy.Refused, "no completed qualifying attempt"):
+            policy.finalized_entry(entry)
+        self.assertTrue(self.run_night()["qualifying_draft"])
+        self.assertEqual(policy.finalized_entry(entry), json.loads(entry.read_bytes()))
+        with entry.open("ab") as stream:
+            stream.write(b"\n")
+        with self.assertRaisesRegex(policy.Refused, "differs from the finalized attempt"):
+            policy.finalized_entry(entry)
+
+    def test_busy_private_work_records_a_stopped_receipt_and_raw_output_stays_private(self):
+        remove_tree = shutil.rmtree
+
+        def refuse_work_directory(path, *args, **kwargs):
+            if Path(path).name.startswith("work-"):
+                raise PermissionError("synthetic private filename")
+            return remove_tree(path, *args, **kwargs)
+
+        with patch.object(shutil, "rmtree", side_effect=refuse_work_directory):
+            receipt = self.run_night()
+        self.assertEqual((receipt["status"], receipt["stopped_at"], receipt["reason"]),
+                         ("stopped", "mysql-cleanup", "mysql-work-cleanup-unconfirmed"))
+        self.assertNotIn("synthetic private filename", json.dumps(receipt))
+        self.assertTrue(json.loads((self.outputs() / "journal.json").read_bytes())["mysql"]["work"])
+        self.assertEqual(self.run_night()["status"], "reviewer-inputs-ready")
 
     # Retention -----------------------------------------------------------
     def test_retention_prunes_only_older_runner_snapshots(self):

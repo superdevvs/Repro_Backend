@@ -566,6 +566,7 @@ class NightlyRunner:
         private_directory(self.state_dir)
         with RunLock(self.state_dir):
             journal = self.open_journal()
+            self.check_work_inventory(journal)
             if journal["status"] == "reviewer-inputs-ready":
                 return json.loads((self.run_dir / "run-receipt.json").read_bytes())
             self.revalidate(journal)
@@ -606,7 +607,10 @@ class NightlyRunner:
                     # From here the night only finishes. A further SIGTERM or SIGHUP must not cut the
                     # mysqld stop, the receipt or the journal short; it is noted and the night ends anyway.
                     hold.enter_context(signals_held())
-                    self.end_mysql(journal, keep_diagnostics=journal["status"] != "reviewer-inputs-ready")
+                    try:
+                        self.end_mysql(journal, keep_diagnostics=journal["status"] != "reviewer-inputs-ready")
+                    except Refused as error:
+                        journal.update(status="stopped", reason=str(error), stopped_at="mysql-cleanup")
                 journal["attempts"][-1] |= {"finished_utc": self.host.utc_now().isoformat(),
                                             "status": journal["status"], "reason": journal["reason"]}
                 receipt = self.receipt(journal)
@@ -670,7 +674,7 @@ class NightlyRunner:
     def reset_incomplete(self, journal: dict) -> None:
         stages = journal["stages"]
         mysql = journal["mysql"]
-        if mysql.get("work") and Path(mysql["work"]).exists():
+        if mysql.get("work") and self.work_present(Path(mysql["work"])):
             self.host.stop_stale_mysqld(mysql.get("pid"), Path(mysql["work"]))
             # The interrupted attempt never got to keep its diagnostics; keep them under its number.
             self.attempt = len(journal["attempts"])
@@ -684,9 +688,40 @@ class NightlyRunner:
         if "capture" not in stages:
             (self.run_dir / "snapshot.sqlite").unlink(missing_ok=True)
 
+    def check_work_inventory(self, journal: dict) -> None:
+        """Only resume this night's journaled scratch. Other survivors require review."""
+        recorded = journal["mysql"].get("work")
+        expected = Path(recorded) if recorded else None
+        if expected and self.work_present(expected):
+            need(journal["status"] != "reviewer-inputs-ready", "completed-night-retained-mysql-work")
+        for night in self.state_dir.iterdir():
+            if not DAY.fullmatch(night.name):
+                continue
+            need(stat.S_ISDIR(night.lstat().st_mode), "night-directory-unsafe")
+            for entry in night.iterdir():
+                if entry.name.startswith("work-"):
+                    need(entry == expected, "unreconciled-nightly-mysql-work")
+
+    def work_present(self, work: Path) -> bool:
+        need(work.parent == self.run_dir and re.fullmatch(r"work-[a-f0-9]{12}", work.name), "mysql-work-unsafe")
+        try:
+            info = work.lstat()
+        except FileNotFoundError:
+            return False
+        except OSError as error:
+            raise Refused("mysql-work-cleanup-unconfirmed") from error
+        need(stat.S_ISDIR(info.st_mode), "mysql-work-unsafe")
+        if os.name == "posix":
+            need(info.st_uid == os.geteuid() and not info.st_mode & 0o077, "mysql-work-unsafe")
+        return True
+
     def remove_work(self, work: Path) -> None:
-        if work.parent == self.run_dir and work.name.startswith("work-") and not work.is_symlink():
-            shutil.rmtree(work, ignore_errors=True)
+        if self.work_present(work):
+            try:
+                shutil.rmtree(work)
+            except OSError as error:
+                raise Refused("mysql-work-cleanup-unconfirmed") from error
+            need(not self.work_present(work), "mysql-work-cleanup-unconfirmed")
 
     def end_mysql(self, journal: dict, *, keep_diagnostics: bool = False) -> None:
         if self.process is not None and self.process.poll() is None:
@@ -1269,7 +1304,8 @@ class NightlyRunner:
         return {
             "schema": RECEIPT_SCHEMA, "scheduled_day_utc": self.day, "status": journal["status"],
             "reason": journal["reason"], "stopped_at": journal["stopped_at"],
-            "qualifying_draft": report.get("qualifying_draft", False), "draft_gate": report.get("draft_gate"),
+            "qualifying_draft": journal["status"] == "reviewer-inputs-ready" and report.get("qualifying_draft", False),
+            "draft_gate": report.get("draft_gate"),
             "config_sha256": self.config.sha256, "candidate_release": journal["candidate_release"],
             "live_release": result("capture").get("live_release"),
             "snapshot_sha256": result("capture").get("snapshot_sha256"),
