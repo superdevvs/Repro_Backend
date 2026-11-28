@@ -269,6 +269,17 @@ def file_sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def operator_capture_file(path: Path, limit: int) -> bytes:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == 0
+             and not info.st_mode & 0o022, "applicant-manual-capture-untrusted")
+        data = stream.read(limit + 1)
+        need(0 < len(data) <= limit, "applicant-manual-capture-invalid")
+        return data
+
+
 def write_json(path: Path, value: object, *, indent: int | None = 2) -> None:
     data = (json.dumps(value, sort_keys=True, indent=indent, allow_nan=False) + "\n").encode("utf-8")
     write_bytes(path, data)
@@ -1172,13 +1183,7 @@ class NightlyRunner:
                 info = directory.lstat()
                 need(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
                      "applicant-manual-capture-untrusted")
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, "rb") as stream:
-                info = os.fstat(stream.fileno())
-                need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == 0
-                     and not info.st_mode & 0o022, "applicant-manual-capture-untrusted")
-                data = stream.read(4097)
-                need(len(data) <= 4096, "applicant-manual-capture-invalid")
+            data = operator_capture_file(path, 4096)
             receipt = json.loads(data)
         except (OSError, ValueError) as error:
             raise Refused("applicant-manual-capture-unavailable") from error
@@ -1189,6 +1194,12 @@ class NightlyRunner:
              and type(receipt.get("manual_files")) is int and receipt["manual_files"] == source["manual_files_hashed"]
              and receipt.get("manual_manifest_sha256") == source["manual_manifest_sha256"]
              and is_sha256(receipt.get("storage_capture_receipt_sha256")), "applicant-manual-capture-differs")
+        expected = receipt["storage_capture_receipt_sha256"]
+        try:
+            evidence = operator_capture_file(path.with_name("storage-" + expected + ".receipt"), 16 * 1024**2)
+        except OSError as error:
+            raise Refused("applicant-storage-capture-evidence-missing") from error
+        need(hashlib.sha256(evidence).hexdigest() == expected, "applicant-storage-capture-evidence-differs")
         return hashlib.sha256(data).hexdigest()
 
     def stage_finance(self, journal: dict) -> tuple[dict, list[str]]:

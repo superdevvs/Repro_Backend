@@ -622,13 +622,20 @@ class NightlyRunnerTests(unittest.TestCase):
         values = {"snapshot_sha256": "b" * 64, "as_of_utc": "2026-11-26T02:00:00Z"}
         record = {"schema": "repro.applicant-capture.v1", "method": "immutable-storage-snapshot",
                   "snapshot_sha256": values["snapshot_sha256"], "capture_utc": values["as_of_utc"],
-                  "manual_files": 1, "manual_manifest_sha256": "a" * 64, "storage_capture_receipt_sha256": "c" * 64}
+                  "manual_files": 1, "manual_manifest_sha256": "a" * 64, "storage_capture_receipt_sha256": sha_bytes(b"capture")}
         config = self.applicant_config()
         with tempfile.TemporaryDirectory(dir="/var/lib") as captures:
             config["applicant_target"]["manual_capture_root"] = captures
             runner = self.runner(config=config)
             receipt = Path(captures) / (values["snapshot_sha256"] + ".json")
             receipt.write_text(json.dumps(record))
+            storage = Path(captures) / ("storage-" + record["storage_capture_receipt_sha256"] + ".receipt")
+            with self.assertRaisesRegex(nightly.Refused, "applicant-storage-capture-evidence-missing"):
+                runner.manual_capture(values, source)
+            storage.write_bytes(b"changed")
+            with self.assertRaisesRegex(nightly.Refused, "applicant-storage-capture-evidence-differs"):
+                runner.manual_capture(values, source)
+            storage.write_bytes(b"capture")
             self.assertEqual(runner.manual_capture(values, source), nightly.file_sha256(receipt))
             for key, value in (("manual_files", 2), ("capture_utc", "2026-11-25T02:00:00Z"),
                                ("manual_manifest_sha256", "f" * 64), ("snapshot_sha256", "e" * 64)):
