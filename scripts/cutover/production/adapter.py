@@ -1572,27 +1572,34 @@ class ProductionAdapter:
             self._remove_token_folder(folder)
 
     @staticmethod
-    def _remove_token_folder(folder: Path) -> None:
+    def _remove_token_folder(folder: Path) -> bool:
+        """One token-check folder removed. One that is still there afterwards is one WARNING line on stderr (no
+        exception text), never silent: it may hold the check account's password (review D1112V-6). True when it is
+        gone."""
+        errno = None
         try:
             shutil.rmtree(folder)
         except OSError as error:
-            if isinstance(error, FileNotFoundError) and not folder.exists():
-                return
-            print(f"WARNING: could not remove private token-check folder {folder} (errno {error.errno}); "
-                  "inspect it as administrator", file=sys.stderr)
+            errno = error.errno
+        if not (folder.exists() or folder.is_symlink()):
+            return True
+        print(f"WARNING: could not remove private token-check folder {folder} (errno {errno}); it may hold the check "
+              "account's password: inspect it as administrator", file=sys.stderr)
+        return False
 
     @staticmethod
-    def _remove_token_folders() -> None:
-        """Token-check folders an interrupted check left (each may hold the check account's password)."""
+    def _remove_token_folders() -> list[str]:
+        """Token-check folders an interrupted check left (each may hold the check account's password), removed.
+        Returns those still there, or the parent when it cannot be listed (review D1112V-6)."""
         try:
             entries = list(Path(TOKEN_CHECK_PARENT).iterdir())
         except OSError as error:
-            print(f"WARNING: could not inspect token-check folders in {TOKEN_CHECK_PARENT} (errno {error.errno})",
-                  file=sys.stderr)
-            return
-        for entry in entries:
-            if entry.name.startswith(TOKEN_CHECK_PREFIX) and not entry.is_symlink() and entry.is_dir():
-                ProductionAdapter._remove_token_folder(entry)
+            print(f"WARNING: could not inspect token-check folders in {TOKEN_CHECK_PARENT} (errno {error.errno}); a "
+                  "folder there may hold the check account's password", file=sys.stderr)
+            return [str(TOKEN_CHECK_PARENT)]
+        return [str(entry) for entry in entries
+                if entry.name.startswith(TOKEN_CHECK_PREFIX) and not entry.is_symlink() and entry.is_dir()
+                and not ProductionAdapter._remove_token_folder(entry)]
 
     def _gate_check(self, deadline: float) -> tuple:
         """gate.check (review B2-1): the gate state as the probe account reads it and the gate account's read-only
@@ -2035,7 +2042,14 @@ class ProductionAdapter:
         left (it may hold the check account's password; a rolled-back run has no next check to remove it)."""
         _remove(self.paths["ingress_open"])
         _remove(self.paths["scheduler_release"])
-        self._remove_token_folders()
+        left = self._remove_token_folders()
+        if left:
+            # The rollback's record (step 7) says so too; the rollback goes on (review D1112V-6).
+            proof = guard.read_json(self._protected(self.paths["unseal_proof"], "unseal proof"))
+            problem = f"token-check folder(s) not removed (may hold the check account's password): {', '.join(left)}"
+            proof["problem"] = (f"{proof['problem']}; {problem}" if proof.get("problem") else problem)[
+                :PROBLEM_CHARACTERS]
+            _write_atomic(self.paths["unseal_proof"], proof, 0o600)
 
     # Authority and reopening.
 

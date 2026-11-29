@@ -3507,6 +3507,30 @@ class SealSqliteTests(unittest.TestCase):
                 self.assertEqual((False, True), (leftover.exists(), link.is_symlink()))
                 self.assertIn(link.name, host.token_folders())
                 self.assertTrue(host.root.is_dir())
+                self.assertIsNone(host.record("unseal_proof")["problem"])
+        # Review D1112V-6: a folder the undo cannot remove is a WARNING on stderr and in the unseal proof's problem;
+        # the rollback goes on (SQLite is the only copy with every confirmed write).
+        import io
+        from contextlib import redirect_stderr
+
+        host = self.frozen()
+        leftover = Path(tempfile.mkdtemp(prefix=production.TOKEN_CHECK_PREFIX, dir=production.TOKEN_CHECK_PARENT))
+        self.addCleanup(shutil.rmtree, leftover, True)
+        remove = shutil.rmtree
+
+        def stuck(path, *arguments, **options):
+            if Path(path) != leftover:
+                remove(path, *arguments, **options)
+
+        stderr = io.StringIO()
+        with patch.object(production.shutil, "rmtree", stuck), redirect_stderr(stderr):
+            self.assertEqual("sqlite_authoritative", host.abort()["phase"])
+        self.assert_undone(host)
+        self.assertTrue(leftover.is_dir())
+        warnings = [line for line in stderr.getvalue().splitlines() if line.startswith("WARNING")]
+        self.assertEqual(1, len(warnings), stderr.getvalue())
+        self.assertIn(str(leftover), warnings[0])
+        self.assertIn(str(leftover), host.record("unseal_proof")["problem"])
 
     def test_receipt_still_armed_after_publication(self):
         # Design 3.5 (critic RC-L10): the receipt stays armed until the SQLite reopen, so the runner's publication

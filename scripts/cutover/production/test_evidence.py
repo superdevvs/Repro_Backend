@@ -646,10 +646,45 @@ class HostEvidenceTests(unittest.TestCase):
             with mock.patch.object(production, "TOKEN_CHECK_PARENT", folder), \
                     mock.patch.object(production.shutil, "rmtree", side_effect=PermissionError(13, "sensitive message")), \
                     mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
-                self.adapter._remove_token_folders()
+                self.assertEqual([str(entry)], self.adapter._remove_token_folders())
                 self.assertIn("WARNING", errors.getvalue())
                 self.assertIn(str(entry), errors.getvalue())
+                self.assertIn("password", errors.getvalue())
                 self.assertNotIn("sensitive message", errors.getvalue())
+                self.assertEqual(1, len(errors.getvalue().splitlines()))
+
+    def test_a_token_check_folder_the_undo_cannot_remove_is_in_the_unseal_proof(self):
+        # Review D1112V-6: seal_sqlite's step 9 records a folder it could not remove (it may hold the check account's
+        # password) in the rollback's record, after any problem already there; the rollback goes on.
+        import io
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            parent = root / "run"
+            parent.mkdir()
+            entry = parent / (production.TOKEN_CHECK_PREFIX + "stuck")
+            entry.mkdir()
+            self.adapter.paths = {"ingress_open": root / "ingress-open", "scheduler_release": root / "release",
+                                  "unseal_proof": root / "unseal-proof.json"}
+            self.adapter._protected = lambda path, label: Path(path).read_bytes()
+            for earlier, expected in ((None, ""), ("the sealed SQLite file changed after the freeze hashed it",
+                                                   "the sealed SQLite file changed after the freeze hashed it; ")):
+                with self.subTest(earlier=earlier):
+                    self.adapter.paths["unseal_proof"].write_text(json.dumps({"version": 1, "problem": earlier}))
+                    with mock.patch.object(production, "TOKEN_CHECK_PARENT", str(parent)), \
+                            mock.patch.object(production.shutil, "rmtree", side_effect=PermissionError(13, "denied")), \
+                            mock.patch("sys.stderr", new_callable=io.StringIO):
+                        self.adapter._seal_sqlite_markers(None)
+                    problem = json.loads(self.adapter.paths["unseal_proof"].read_text())["problem"]
+                    self.assertTrue(str(problem).startswith(expected), problem)
+                    self.assertIn(str(entry), problem)
+                    self.assertIn("password", problem)
+            # Removed: nothing is added.
+            self.adapter.paths["unseal_proof"].write_text(json.dumps({"version": 1, "problem": None}))
+            with mock.patch.object(production, "TOKEN_CHECK_PARENT", str(parent)):
+                self.adapter._seal_sqlite_markers(None)
+            self.assertFalse(entry.exists())
+            self.assertIsNone(json.loads(self.adapter.paths["unseal_proof"].read_text())["problem"])
 
 
 class CheckInputsRefusalTests(unittest.TestCase):
