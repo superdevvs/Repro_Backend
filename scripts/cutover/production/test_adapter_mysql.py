@@ -1829,11 +1829,30 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual([], host.token_folders())
         return refused.exception
 
+    def supplementary_group(self, user: str, gid: int | None = None) -> int:
+        """A new group with `user` as its only member in /etc/group (a free gid, or `gid`), for this test only (the
+        container's file is restored afterwards); returns its gid."""
+        import grp
+        import pwd
+
+        path = Path("/etc/group")
+        original = path.read_bytes()
+        self.addCleanup(path.write_bytes, original)
+        used = {entry.gr_gid for entry in grp.getgrall()}
+        gid = next(number for number in range(64000, 65000) if number not in used) if gid is None else gid
+        line = f"repro-d11-{gid}:x:{gid}:{user}"
+        path.write_bytes(original + (b"" if original.endswith(b"\n") else b"\n") + line.encode("ascii") + b"\n")
+        self.assertIn(gid, os.getgrouplist(user, pwd.getpwnam(user).pw_gid))
+        return gid
+
     def test_profile_probes_follow_wrapper_contexts(self):
         import admit
         import grp
         import pwd
 
+        # Review D11R-3: the deploy user gets a supplementary group, so a probe started without the user's own
+        # groups (os.getgrouplist, as admit.py starts the writer) would show.
+        extra = self.supplementary_group(DEPLOY_USER)
         host = self.prepared()
         raw = host.path("wrappers").read_bytes()
         profiles = json.loads(raw)["profiles"]
@@ -1862,6 +1881,7 @@ class EvidenceTests(unittest.TestCase):
                                   "route_sha256": host.mysql_pin, "ok": True},
                                  {key: probe[key] for key in ("user", "group", "cwd", "umask", "env", "engine",
                                                               "database", "server_uuid", "route_sha256", "ok")})
+        self.assertTrue(any(extra in run[-1]["groups"] for run in runs if run[-1]["uid"] == host.deploy))
         # The shell-script profiles are probed for their user and cwd with the app's php and artisan, which is the
         # context of the artisan profiles they share it with.
         shared = next(probe for probe in probes if "studio" in probe["profiles"])
@@ -1891,6 +1911,10 @@ class EvidenceTests(unittest.TestCase):
              r"auth-prune .*engine sqlite"),
             ("another route", {line: {"changes": {"route_values": {"database.default": "sqlite"}}}}, "route hash"),
             ("another umask", {f"{line}@{WEB_USER}": {"changes": {"process": {"umask": "0077"}}}}, "umask 0077"),
+            # Review D11R-3: the group and the cwd the process reports are each compared.
+            ("another group", {f"{line}@{DEPLOY_USER}": {"changes": {"process": {"group": "nogroup"}}}},
+             "ran in group nogroup"),
+            ("another cwd", {f"{line}@{WEB_USER}": {"changes": {"process": {"cwd": "/tmp"}}}}, "ran in /tmp, not"),
             ("its own problems", {line: {"changes": {"problems": ["database: SQLSTATE[HY000] [2002] No such file"]}}},
              r"SQLSTATE\[HY000\] \[2002\]"),
         ):
@@ -1977,6 +2001,17 @@ class EvidenceTests(unittest.TestCase):
             ("runuser as root", [[runuser, "-u", "root", "--", php, artisan, "cutover:smoke", "--read-only", "--json"],
                                  deploy], "runuser"),
             ("the write smoke", [[*web[:-2], web[-2].replace("--read-only", "--write"), web[-1]], deploy], "read-only"),
+            # Review D11R-2: matched by structure. runuser takes the last -u, -g or -G it is given, so each of these
+            # would have run the app's PHP as root or in group root.
+            ("a second -u root", [[*web[:3], "-u", "root", *web[3:]], deploy], "read-only"),
+            ("-g root", [[*web[:3], "-g", "root", *web[3:]], deploy], "read-only"),
+            ("-G root", [web, [*deploy[:5], "-G", "root", *deploy[5:]]], "read-only"),
+            ("sudo", [["/usr/bin/sudo", *web[1:]], deploy], "runuser"),
+            ("--read-only --write", [[runuser, "-u", WEB_USER, "--", php, artisan, "cutover:smoke", "--read-only",
+                                      "--write", "--json"], deploy], "read-only"),
+            ("no --read-only", [[runuser, "-u", WEB_USER, "--", php, artisan, "cutover:smoke", "--json"], deploy],
+             "read-only"),
+            ("the script with another command", [[*web[:-2], web[-2] + "; id", web[-1]], deploy], "read-only"),
         ):
             with self.subTest(name):
                 set_commands(fresh, smoke_readonly=commands)
@@ -1985,6 +2020,19 @@ class EvidenceTests(unittest.TestCase):
                 self.assertEqual(ran, len(fresh.php_runs("cutover:smoke")))
         set_commands(fresh, smoke_readonly=[web, deploy])
         fresh.adapter_prepare()
+        # Review D11R-1: the direct form, the web user's smoke with no -g. It starts in the app root (where the
+        # /bin/sh -c form's cd goes), and runs in the user's own group, which the report must show.
+        direct = [runuser, "-u", WEB_USER, "--", php, artisan, "cutover:smoke", "--read-only", "--json"]
+        set_commands(fresh, smoke_readonly=[direct, deploy])
+        ran = len(fresh.php_runs("cutover:smoke", "--read-only"))
+        fresh.adapter_prepare()
+        self.assertEqual([(WEB_USER, WEB_USER), (DEPLOY_USER, WEB_USER)],
+                         [(record["user"], record["group"]) for record in fresh.report()["checks"]["readonly_smoke"]])
+        self.assertEqual([str(fresh.app)] * 2,
+                         [run[-1]["cwd"] for run in fresh.php_runs("cutover:smoke", "--read-only")[ran:]])
+        fresh.php(answers={f"{line}@{WEB_USER}": {"changes": {"process": {"group": "nogroup"}}}})
+        self.refused_at_checks(fresh, f"as {WEB_USER} ran in group nogroup, not {WEB_USER}")
+        fresh.php()
 
     def test_token_check_uses_private_cache_and_cleans_up(self):
         host = self.prepared()
@@ -2259,6 +2307,18 @@ class EvidenceTests(unittest.TestCase):
                 self.refused_at_checks(host, "never run as root")
                 self.assertEqual(ran, len(host.php_runs("cutover:smoke")))
         host.write_wrappers(host.profiles())
+        # Review D11V-2: admit.py and runuser start the writer with its user's supplementary groups; one with gid 0
+        # is group root too.
+        with self.subTest("a profile user with a supplementary group gid 0"):
+            user = host.profiles()["laravel-worker"]["user"]
+            restore = Path("/etc/group").read_bytes()
+            self.supplementary_group(user, 0)
+            try:
+                ran = len(host.php_runs("cutover:smoke"))
+                self.refused_at_checks(host, f"{user} has a supplementary group with gid 0: writers never run as root")
+                self.assertEqual(ran, len(host.php_runs("cutover:smoke")))
+            finally:
+                Path("/etc/group").write_bytes(restore)
         web, deploy = host.config["commands"]["smoke_readonly"]
         php, artisan, runuser = str(host.php_path), f"{host.app}/artisan", str(host.root / "bin" / "runuser")
         for name, command in (("php as root", [php, artisan, "cutover:smoke", "--read-only", "--json"]),

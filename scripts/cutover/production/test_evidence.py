@@ -403,26 +403,116 @@ class HostEvidenceTests(unittest.TestCase):
         self.adapter.config = example_config()
         self.adapter.pinned = IDENTITY
 
+    @staticmethod
+    def smoke_accounts(users: dict | None = None, groups: dict | None = None, supplementary: dict | None = None):
+        """pwd, grp and os.getgrouplist as _smoke_commands reads them: `users` name -> (uid, primary gid), `groups`
+        name -> gid, `supplementary` name -> the user's other gids (runuser's initgroups)."""
+        import contextlib
+
+        users = {"www-data": (33, 33), "maverick": (1000, 1000)} if users is None else users
+        groups = {"www-data": 33, "maverick": 1000} if groups is None else groups
+        supplementary = supplementary or {}
+
+        def getpwnam(name):
+            if name not in users:
+                raise KeyError(name)
+            return SimpleNamespace(pw_name=name, pw_uid=users[name][0], pw_gid=users[name][1])
+
+        def getgrnam(name):
+            if name not in groups:
+                raise KeyError(name)
+            return SimpleNamespace(gr_name=name, gr_gid=groups[name])
+
+        def getgrgid(gid):
+            return SimpleNamespace(gr_name=next((name for name, number in groups.items() if number == gid),
+                                                f"group{gid}"), gr_gid=gid)
+
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch("pwd.getpwnam", getpwnam))
+        stack.enter_context(mock.patch("grp.getgrnam", getgrnam))
+        stack.enter_context(mock.patch("grp.getgrgid", getgrgid))
+        stack.enter_context(mock.patch.object(production.os, "getgrouplist",
+                                              lambda name, gid: [gid, *supplementary.get(name, [])], create=True))
+        return stack
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "the smoke users are Linux accounts")
     def test_smoke_command_forms_and_distinct_nonroot_accounts(self):
         commands = self.adapter.config["commands"]["smoke_readonly"]
         web, owner = commands
-        with mock.patch("pwd.getpwnam", side_effect=lambda u: SimpleNamespace(pw_uid=33 if u == web[2] else 1000)):
+        app = self.adapter.config["app_root"]
+        with self.smoke_accounts():
             self.assertEqual(2, len(self.adapter._smoke_commands()))
             direct = [*web[:3], "--", production.config_build.PHP, f"{self.adapter.config['app_root']}/artisan",
                       "cutover:smoke", "--read-only", "--json"]
             commands[:] = [direct, owner]
             self.assertEqual(2, len(self.adapter._smoke_commands()))
             for invalid in ([*direct, "--other"], [*direct[:5], "/other/artisan", *direct[6:]],
-                            [*web[:-2], web[-2] + " && true", web[-1]]):
+                            [*web[:-2], web[-2] + " && true", web[-1]],
+                            # Review D11R-2: runuser takes the last -u, -g or -G it is given.
+                            [*direct[:3], "-u", "root", *direct[3:]],
+                            [*web[:3], "-u", "root", *web[3:]],
+                            [*web[:3], "-g", "root", *web[3:]],
+                            [*web[:-2], web[-2] + "; id", web[-1]],
+                            # Review D11V-1: no other shell word in the cd or umask step either.
+                            [*web[:-2], web[-2].replace("umask 0022", "umask 0022; id"), web[-1]],
+                            [*web[:-2], web[-2].replace(f"cd {app}", f"cd {app}; id"), web[-1]]):
                 commands[:] = [invalid, owner]
                 with self.subTest(command=invalid), self.assertRaisesRegex(UnsafeCutover, "read-only"):
                     self.adapter._smoke_commands()
+            commands[:] = [web, [*owner[:5], "-G", "root", *owner[5:]]]
+            with self.subTest("-G root"), self.assertRaisesRegex(UnsafeCutover, "read-only"):
+                self.adapter._smoke_commands()
         for ids in ((33, 33), (0, 1000)):
             commands[:] = [web, owner]
             with self.subTest(ids=ids), mock.patch("pwd.getpwnam", side_effect=[SimpleNamespace(pw_uid=i) for i in ids]), \
                     self.assertRaisesRegex(UnsafeCutover, "distinct non-root"):
                 self.adapter._smoke_commands()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the smoke users are Linux accounts")
+    def test_smoke_groups_are_looked_up_and_never_root(self):
+        # Review D11R-1: with no -g the smoke runs in the user's own group, which is looked up and checked as -g's is,
+        # and recorded, so the smoke's report must show it. Review D11V-2: runuser starts the user with its
+        # supplementary groups (initgroups), so none may be gid 0 either.
+        commands = self.adapter.config["commands"]["smoke_readonly"]
+        web, owner = commands
+        direct_owner = [*owner[:3], "--", production.config_build.PHP, f"{self.adapter.config['app_root']}/artisan",
+                        "cutover:smoke", "--read-only", "--json"]
+        for name, smokes, accounts in (
+            ("the owner's own group gid 0, no -g", [web, direct_owner],
+             {"users": {"www-data": (33, 33), "maverick": (1000, 0)}}),
+            ("the web user's own group gid 0, no -g", [web, owner],
+             {"users": {"www-data": (33, 0), "maverick": (1000, 1000)}}),
+            ("-g of a group with gid 0 not named root", [web, [*owner[:4], "wheel0", *owner[5:]]],
+             {"groups": {"www-data": 33, "maverick": 1000, "wheel0": 0}}),
+            ("a supplementary group gid 0 for the owner", [web, owner], {"supplementary": {"maverick": [0]}}),
+            ("a supplementary group gid 0 for the web user", [web, direct_owner], {"supplementary": {"www-data": [0]}}),
+        ):
+            commands[:] = smokes
+            with self.subTest(name), self.smoke_accounts(**accounts), self.assertRaisesRegex(UnsafeCutover, "root"):
+                self.adapter._smoke_commands()
+        commands[:] = [web, owner]
+        with self.smoke_accounts():
+            self.assertEqual([("www-data", "www-data"), ("maverick", "www-data")],
+                             [(user, group) for _, user, group in self.adapter._smoke_commands()])
+            commands[:] = [web, direct_owner]
+            self.assertEqual([("www-data", "www-data"), ("maverick", "maverick")],
+                             [(user, group) for _, user, group in self.adapter._smoke_commands()])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the smoke users are Linux accounts")
+    def test_smoke_umask_0000_is_refused(self):
+        # Review D11V-2: `umask 0[0-7]{3}` alone accepted 0000, which leaves every file the smoke creates writable by
+        # every user. Which other umasks a smoke may use is an open owner policy question; only 0000 is refused.
+        commands = self.adapter.config["commands"]["smoke_readonly"]
+        web, owner = commands
+        with self.smoke_accounts():
+            for umask in ("0000",):
+                commands[:] = [[*web[:-2], web[-2].replace("umask 0022", f"umask {umask}"), web[-1]], owner]
+                with self.subTest(umask), self.assertRaisesRegex(UnsafeCutover, f"read-only smoke.*umask {umask}"):
+                    self.adapter._smoke_commands()
+            for umask in ("0002", "0007", "0027", "0077"):
+                commands[:] = [[*web[:-2], web[-2].replace("umask 0022", f"umask {umask}"), web[-1]], owner]
+                with self.subTest(umask):
+                    self.assertEqual(2, len(self.adapter._smoke_commands()))
 
     def test_evidence_binds_the_configured_users_and_test_records(self):
         report = sample_report()

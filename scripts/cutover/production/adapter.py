@@ -1354,6 +1354,11 @@ class ProductionAdapter:
                 group = grp.getgrnam(profile["group"]).gr_gid
             except (guard.Refused, KeyError, ValueError, RecursionError) as error:
                 raise UnsafeCutover(f"The wrapper profile {name} cannot be probed: {error}") from None
+            groups = os.getgrouplist(account.pw_name, group)
+            # runuser and admit.py start the writer with the user's supplementary groups (initgroups): none may be gid
+            # 0 either (review D11V-2).
+            _require(0 not in groups, f"The wrapper profile {name}'s user {profile['user']} has a supplementary group "
+                                      "with gid 0: writers never run as root")
             argv = profile["argv"]
             script = not (len(argv) >= 2 and argv[1] == artisan)
             php = QUEUE_PHP if script else argv[0]
@@ -1362,7 +1367,7 @@ class ProductionAdapter:
             context = contexts.setdefault(key, {
                 "profiles": [], "scripts": [], "argv": [php, artisan, "cutover:smoke", "--engine-only", "--json"],
                 "user": profile["user"], "group": profile["group"], "uid": account.pw_uid, "gid": group,
-                "groups": os.getgrouplist(account.pw_name, group), "cwd": profile["cwd"], "umask": profile["umask"],
+                "groups": groups, "cwd": profile["cwd"], "umask": profile["umask"],
                 "environment": admit.environment(profile, account), "env": sorted(profile["env"])})
             context["profiles"].append(name)
             if script:
@@ -1413,15 +1418,18 @@ class ProductionAdapter:
         """commands.smoke_readonly checked before anything runs: each `runuser -u <user> ...` with the web user or the
         app owner, never root (no runuser, or runuser to root, would run application PHP as root), running
         `cutover:smoke --read-only --json` and nothing that writes; together exactly once as each of the two users
-        (design 3.2 step 11). Returns (argv, user, group or None) for each."""
+        (design 3.2 step 11). The group is -g's, else the user's own (review D11R-1); neither it nor any of the
+        user's supplementary groups is gid 0 (review D11V-2), and the shell form's umask is never 0000.
+        Returns (argv, user, group name) for each; the smoke's report must show that group."""
         import grp
         import pwd
 
         users = (self.config["web_user"], self.config["app_owner"])
         try:
-            identities = {pwd.getpwnam(user).pw_uid for user in users}
+            accounts = {user: pwd.getpwnam(user) for user in users}
         except KeyError:
             raise UnsafeCutover("Both smoke_readonly accounts must exist") from None
+        identities = {account.pw_uid for account in accounts.values()}
         _require(len(identities) == 2 and 0 not in identities,
                  "smoke_readonly requires two distinct non-root users")
         app = self.config["app_root"]
@@ -1450,16 +1458,32 @@ class ProductionAdapter:
                 shell = (len(steps) == 3 and f"cd {app}" in steps[:2]
                          and any(re.fullmatch(r"umask 0[0-7]{3}", step) for step in steps[:2])
                          and steps[2] == f"exec {php} artisan {flags}")
+                umask = next((step[6:] for step in steps[:2] if re.fullmatch(r"umask 0[0-7]{3}", step)), None)
+                # umask 0000 leaves every file the smoke creates writable by every user (review D11V-2). Which
+                # other umasks a smoke may use is the owner's policy (admit.py's profiles share `0[0-7]{3}`).
+                _require(not shell or umask != "0000",
+                         f"The read-only smoke's umask {umask} leaves the files it creates writable by every user")
             _require(direct or shell,
                      "Each smoke_readonly command must run cutover:smoke --read-only --json and nothing that writes")
+            account = accounts[argv[2]]
+            try:
+                gid = account.pw_gid if group is None else grp.getgrnam(group).gr_gid
+                group = grp.getgrgid(gid).gr_name
+            except KeyError:
+                raise UnsafeCutover(f"The read-only smoke group of {argv[2]} does not exist") from None
+            _require(gid != 0 and 0 not in os.getgrouplist(account.pw_name, gid),
+                     f"The read-only smoke as {argv[2]} would run in group {group} or a supplementary group with gid 0: "
+                     "application PHP never runs as root")
             found.append((argv, argv[2], group))
         _require(sorted(user for _, user, _ in found) == sorted(users),
                  f"smoke_readonly must run the read-only smoke once as {users[0]} and once as {users[1]}")
         return found
 
-    def _readonly_smoke(self, argv: list[str], user: str, group: str | None, expected: dict, deadline: float) -> dict:
-        """One smoke_readonly command (design 5.3): the marked test records read on MySQL as `user`."""
-        code, output = self._execute(argv, deadline)
+    def _readonly_smoke(self, argv: list[str], user: str, group: str, expected: dict, deadline: float) -> dict:
+        """One smoke_readonly command (design 5.3): the marked test records read on MySQL as `user` in `group`. It
+        starts in the app root, so the direct form runs where the /bin/sh -c form's cd goes, never in the
+        controller's working folder (review D11R-1)."""
+        code, output = self._execute(argv, deadline, cwd=self.config["app_root"])
         return evidence.readonly_check(output, code, user, group, self.config["smoke"], expected)
 
     def _token_check_account(self) -> tuple[str, str, str]:
