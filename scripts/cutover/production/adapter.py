@@ -220,8 +220,16 @@ def _argv(value) -> bool:
 
 
 def _absolute(value) -> bool:
-    # NUL would reach os.open as a ValueError, not a refusal (review D10V-3).
-    return isinstance(value, str) and "\0" not in value and Path(value).is_absolute()
+    # NUL would reach os.open as a ValueError, not a refusal (review D10V-3), and so would a lone surrogate such as
+    # JSON's "\ud800", which no file name encodes to (UnicodeEncodeError, review D11R-7). A name argv gave
+    # (surrogateescape) still encodes.
+    if not (isinstance(value, str) and "\0" not in value):
+        return False
+    try:
+        os.fsencode(value)
+    except UnicodeEncodeError:
+        return False
+    return Path(value).is_absolute()
 
 
 def _names(value, pattern: str, *, empty: bool = False) -> bool:
@@ -587,6 +595,9 @@ def _read_input(path: Path, label: str) -> bytes:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError as error:
         raise UnsafeCutover(f"The {label} cannot be read: {os.strerror(error.errno)}") from None
+    except ValueError:
+        # NUL, or a name no file name encodes to (review D11R-7): a refusal, never a raw exception.
+        raise UnsafeCutover(f"The {label} cannot be read: its path is not a file name") from None
     try:
         _require(stat.S_ISREG(os.fstat(descriptor).st_mode), f"The {label} is not a regular file")
         with os.fdopen(os.dup(descriptor), "rb") as stream:
@@ -1292,7 +1303,7 @@ class ProductionAdapter:
                     "route_sha256": self.policy["mysql_live_config_sha256"]}
         run.checks = {
             "profile_probes": [self._profile_probe(context, expected, run.deadline) for context in contexts],
-            "fastcgi": self._fastcgi_probe(expected, run.deadline),
+            "fastcgi": self._fastcgi_probe(expected, run.deadline, started_after=run.record["switch_at"]),
             "readonly_smoke": [self._readonly_smoke(argv, user, group, expected, run.deadline)
                                for argv, user, group in smokes],
             "token_check": self._token_check(account, run.deadline),
@@ -1391,9 +1402,11 @@ class ProductionAdapter:
                 "group": context["group"], "cwd": context["cwd"], "umask": context["umask"], "env": context["env"],
                 **values, "ok": True}
 
-    def _fastcgi_probe(self, expected: dict, deadline: float) -> dict:
+    def _fastcgi_probe(self, expected: dict, deadline: float, *, started_after: int | None = None) -> dict:
         """fpm-engine.php through FPM's own socket (design 5.3), once the socket of step 9's FPM listens (bounded by
-        FPM_SOCKET_SECONDS: step 9 does not wait for it)."""
+        FPM_SOCKET_SECONDS: step 9 does not wait for it). prepare's step 11 gives started_after, its switch_at, so
+        the pool must have started after step 8's build (evidence.fastcgi_check, review D11R-4); a reopen has no such
+        build and checks the SAPI and OPcache state only."""
         socket_path = self.config["fpm"]["socket"]
         limit = min(deadline, self.clock() + FPM_SOCKET_SECONDS)
         not_listening = f"The FPM socket {socket_path} is still not listening before the step 9 deadline"
@@ -1410,7 +1423,7 @@ class ProductionAdapter:
                                           timeout=min(30.0, self._remaining(deadline, refusal)))
         except fastcgi.FastCgiError as error:
             raise UnsafeCutover(f"The FastCGI probe of FPM failed: {error}") from None
-        checked = evidence.fastcgi_check(report, expected, socket_path)
+        checked = evidence.fastcgi_check(report, expected, socket_path, started_after=started_after)
         self._remaining(deadline, refusal)
         return checked
 
@@ -1604,6 +1617,7 @@ class ProductionAdapter:
         _require(isinstance(record, dict), "The freeze in the journal carries no FPM drain record (design 5.4): "
                                            "nothing shows how FPM was drained")
         try:
+            _require(record.get("purpose") == "freeze", f"its purpose is {str(record.get('purpose'))[:20]}")
             _require_freeze_drain(record)
         except UnsafeCutover as error:
             raise UnsafeCutover(f"The freeze's FPM drain record is not one the freeze goes on after: {error}") from None
@@ -1740,6 +1754,13 @@ class ProductionAdapter:
         receipt_raw = self._protected(self.paths["receipt"], "receipt")
         _require(guard.sha256(receipt_raw) == report["receipt_sha256"],
                  "The receipt changed after prepare wrote the evidence report")
+        try:
+            receipt = guard.read_json(receipt_raw)
+        except (guard.Refused, ValueError, RecursionError) as error:
+            raise UnsafeCutover(f"The receipt cannot be read: {error}") from None
+        _require((receipt.get("run_id"), receipt.get("backup"), receipt.get("armed_from"))
+                 == (self.pinned.run_id, report["backup"], report["armed_from"]),
+                 "The evidence report does not hold the receipt's run, backup or armed_from")
         _require(self._freeze_drain(state) == report["fpm_drain"],
                  "The evidence report's FPM drain record is not the freeze's in the journal")
         return started_at + Runner.DECISION_SECONDS

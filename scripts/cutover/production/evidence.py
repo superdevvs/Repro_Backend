@@ -57,6 +57,8 @@ FREEZE_DRAIN_OUTCOMES = ("drained", "timed_out", "stopped")
 # The read-only smoke's own checks (cutover:smoke --read-only, design 5.3) that must each be true.
 SMOKE_READS = ("client_read", "shoot_read", "encrypted_value_decrypts")
 GATE_ACCOUNT = "repro_cutover_gate@localhost"
+# PHP_SAPI of a request PHP-FPM answers (fpm-engine.php's `sapi`).
+FPM_SAPI = "fpm-fcgi"
 GATE_OBSERVED = 0
 
 
@@ -155,15 +157,29 @@ def engine_check(output: str, code: int, context: dict, expected: dict, what: st
     return _route_values(report, expected, what)
 
 
-def fastcgi_check(report: dict, expected: dict, socket: str) -> dict:
-    """fpm-engine.php's report through the pool's own socket (design 5.3): FPM's effective config, plus OPcache."""
+def fastcgi_check(report: dict, expected: dict, socket: str, *, started_after: int | None) -> dict:
+    """fpm-engine.php's report through the pool's own socket (design 5.3): FPM's effective config, from FPM's own SAPI,
+    and an OPcache that is off, or on with no restart pending and room left (review D11R-4). `started_after` is
+    prepare's switch_at (step 8's build; design 3.2 step 9 starts FPM "with an empty OPcache"): an OPcache that is on
+    must have started at or after it. None, given explicitly, is a probe with no build to bind (the SQLite reopen):
+    only that bound is skipped. The PID is recorded."""
     what = "The FastCGI probe of FPM"
     _require(report.get("ok") is True and report.get("problems") == [],
              f"{what} failed: {_problems(report.get('problems')) or 'no problem given'}")
     values = _route_values(report, expected, what)
+    _require(report.get("sapi") == FPM_SAPI,
+             f"{what} answered from SAPI {str(report.get('sapi'))[:40]}, not {FPM_SAPI}: not the pool's PHP")
     opcache = report.get("opcache")
+    _require(isinstance(opcache, dict) and type(opcache.get("enabled")) is bool, f"{what} reports no OPcache state")
+    if opcache["enabled"]:
+        started = opcache.get("start_time")
+        _require(started_after is None or (type(started) is int and started >= started_after),
+                 f"{what}: OPcache started before the MySQL config build ({str(started)[:20]} < {started_after}): the "
+                 "pool was not restarted after the switch")
+        _require(opcache.get("restart_pending") is False, f"{what}: OPcache has a restart pending")
+        _require(opcache.get("cache_full") is False, f"{what}: OPcache is full")
     pid = report.get("pid")
-    return {"socket": socket, **values, "sapi": str(report.get("sapi"))[:40],
+    return {"socket": socket, **values, "sapi": FPM_SAPI,
             "pid": pid if type(pid) is int else None,
             "opcache": {key: value for key, value in opcache.items() if isinstance(key, str)
                         and (value is None or type(value) in (bool, int))} if isinstance(opcache, dict) else None,

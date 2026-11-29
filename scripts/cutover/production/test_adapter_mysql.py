@@ -461,7 +461,8 @@ class FpmStandIn:
                    "umask": "0022"}
         report = {"version": 1, "probe": "fpm-engine", "ok": True, "sapi": "fpm-fcgi", "pid": os.getpid(),
                   **engine_report(config, path, {"server_uuid": self.host.target}, process),
-                  "opcache": dict(OPCACHE), "elapsed_ms": 4}
+                  # A pool that started now, with an empty OPcache (design 3.2 step 9).
+                  "opcache": {**OPCACHE, "start_time": int(time.time())}, "elapsed_ms": 4}
         report = _changed(report, settings.get("changes", {}))
         if "ok" not in settings.get("changes", {}):
             report["ok"] = not report["problems"]
@@ -1797,6 +1798,17 @@ class PrepareFixtureTests(unittest.TestCase):
         self.assertNotEqual(0, session.wait(timeout=30))
 
 
+def moved_report(report: dict, **values) -> dict:
+    """The report with every route record (profiles, FastCGI, smokes) and the MySQL reading changed alike, so it is
+    still one that evidence.parse accepts."""
+    checks = copy.deepcopy(report["checks"])
+    for record in [*checks["profile_probes"], checks["fastcgi"], *checks["readonly_smoke"]]:
+        record.update(values)
+    if "server_uuid" in values:
+        checks["mysql"]["server_uuid"] = values["server_uuid"]
+    return {**report, "checks": checks}
+
+
 def set_commands(host: PrepareHost, **commands) -> None:
     """Change host.json's commands on disk only (rewrite_config would measure the pins again from a switched .env)."""
     config = json.loads(host.config_path.read_text(encoding="utf-8"))
@@ -1926,9 +1938,12 @@ class EvidenceTests(unittest.TestCase):
 
     def test_fastcgi_probe_recorded(self):
         host = self.prepared()
+        recorded = host.report()["checks"]["fastcgi"]
         self.assertEqual({"socket": host.config["fpm"]["socket"], "engine": "mysql", "database": "repro_dashboard",
                           "server_uuid": host.target, "route_sha256": host.mysql_pin, "sapi": "fpm-fcgi",
-                          "pid": os.getpid(), "opcache": OPCACHE, "ok": True}, host.report()["checks"]["fastcgi"])
+                          "pid": os.getpid(), "opcache": {**OPCACHE, "start_time": recorded["opcache"]["start_time"]},
+                          "ok": True}, recorded)
+        self.assertGreaterEqual(recorded["opcache"]["start_time"], host.record("switch_record")["switch_at"])
         # fpm-engine.php straight into the pool's own socket (design 5.3).
         self.assertEqual(f"{host.app}/scripts/cutover/probe/fpm-engine.php", host.fpm.requests[-1]["SCRIPT_FILENAME"])
         fresh = self.frozen()
@@ -1939,6 +1954,11 @@ class EvidenceTests(unittest.TestCase):
             ("its own problems", {"changes": {"problems": ["boot: the services manifest is missing"]}},
              "services manifest is missing"),
             ("an answer that is not its report", {"changes": {"probe": "other"}}, "FastCGI"),
+            # Review D11R-4: a pool started after the MySQL build (step 9), not one that was only reloaded.
+            ("another SAPI", {"changes": {"sapi": "cli"}}, "FastCGI.*SAPI cli"),
+            ("an OPcache from before the switch", {"changes": {"opcache": {"start_time": 1764000000}}},
+             "OPcache started before"),
+            ("an OPcache restart pending", {"changes": {"opcache": {"restart_pending": True}}}, "restart pending"),
         ):
             with self.subTest(name):
                 fresh.fpm.settings = settings
@@ -2133,6 +2153,15 @@ class EvidenceTests(unittest.TestCase):
             ("another run's report", report_path, evidence.encode({**report, "run_id": "earlier-run"}), "another run"),
             ("a report naming another frozen snapshot", report_path,
              evidence.encode({**report, "frozen_snapshot_sha256": "3" * 64}), "no longer bind"),
+            # Review D11R-6: the route records against the target and the policy's pin, not only each other, and the
+            # receipt's run, backup and armed_from against the report's.
+            ("a report whose checks read another server", report_path,
+             evidence.encode(moved_report(report, server_uuid=OTHER_UUID)), "MySQL target and route pin"),
+            ("a report whose checks read another route", report_path,
+             evidence.encode(moved_report(report, route_sha256="9" * 64)), "MySQL target and route pin"),
+            ("a report with another armed_from", report_path, evidence.encode({**report, "armed_from": {
+                **report["armed_from"], "position": report["armed_from"]["position"] + 1}}),
+             "receipt's run, backup or armed_from"),
             ("no report", report_path, None, "No evidence report"),
             ("host.json in another mode", host.config_path, json.dumps({**host.config, "mysql": {
                 **host.config["mysql"], "mode": "cutover"}}).encode(), "another mode"),

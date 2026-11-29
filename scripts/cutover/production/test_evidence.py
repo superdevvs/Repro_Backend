@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sys
 import tempfile
@@ -632,7 +633,7 @@ class HostEvidenceTests(unittest.TestCase):
         with mock.patch.object(production.fastcgi, "listening", return_value=True) as listening, \
                 mock.patch.object(production.fastcgi, "engine_probe", return_value={}) as probe, \
                 mock.patch.object(evidence, "fastcgi_check"), self.assertRaisesRegex(UnsafeCutover, "FastCGI.*deadline"):
-            self.adapter._fastcgi_probe({}, 100.25)
+            self.adapter._fastcgi_probe({}, 100.25, started_after=None)
         listening.assert_called_once_with(self.adapter.config["fpm"]["socket"], timeout=.25)
         probe.assert_called_once_with(self.adapter.config["fpm"]["socket"], self.adapter.config["app_root"], timeout=.125)
 
@@ -703,6 +704,107 @@ class CheckInputsRefusalTests(unittest.TestCase):
         manifest["inputs"]["import"]["path"] += "\0.json"
         with self.assertRaisesRegex(UnsafeCutover, "manifest is malformed"):
             self.check(manifest)
+
+    def test_a_manifest_path_with_a_lone_surrogate_is_refused_not_raised(self):
+        # Review D11R-7: JSON's "\ud800" is a str os.open cannot encode (UnicodeEncodeError, not an OSError).
+        manifest = self.manifest()
+        manifest["inputs"]["import"]["path"] += "\ud800.json"
+        with self.assertRaisesRegex(UnsafeCutover, "manifest is malformed"):
+            self.check(manifest)
+        self.assertFalse(production._absolute("/root/night/\ud800"))
+        # A path argv gave (surrogateescape) is still one os.open can take.
+        self.assertTrue(production._absolute(os.fsdecode(b"/root/night/\xff")))
+        with self.assertRaisesRegex(UnsafeCutover, "cannot be read"):
+            production._read_input(Path("/root/night/\ud800"), "import result")
+
+
+class GuardsAloneTests(unittest.TestCase):
+    """Review D11R-8: guards another guard repeats, each fed on its own."""
+
+    def test_an_open_gate_reading_with_writable_false_is_refused(self):
+        reading = {"server_uuid": TARGET_UUID, "database": "repro_dashboard", "gate": "open", "writable": False,
+                   "business_activity": False, "foreign_activity": False, "receipt": RECEIPT, "mode": "measured"}
+        gate = {"gate": "closed", "gate_account": {"current_user": "repro_cutover_gate@localhost", "problems": []}}
+        with self.assertRaisesRegex(UnsafeCutover, "gate is not closed"):
+            evidence.mysql_check(reading, (gate, 0, None), example_config()["mysql"], RECEIPT)
+
+    def test_results_give_the_waiver_in_drill_mode_only(self):
+        report = sample_report("drill", True)
+        self.assertTrue(evidence.results(report)["sqlite_backup_offsite"])
+        cutover = {**report, "mode": "cutover"}
+        self.assertEqual((False, False), (evidence.results(cutover)["sqlite_backup_offsite"],
+                                          evidence.results(cutover)["mysql_backup_offsite"]))
+
+    def test_the_adapter_refuses_a_freeze_drain_record_the_freeze_does_not_go_on_after(self):
+        def state(record) -> dict:
+            return {"history": [{"action": "freeze", "fpm_drain": record}]}
+
+        self.assertEqual(DRAIN, production.ProductionAdapter._freeze_drain(None, state(dict(DRAIN))))
+        for name, record in (("unmonitored", {**DRAIN, "outcome": "unmonitored"}),
+                             ("a rollback's", {**DRAIN, "purpose": "rollback"}),
+                             ("timed out with no poll", {**DRAIN, "outcome": "timed_out", "polls": 0})):
+            with self.subTest(name), self.assertRaisesRegex(UnsafeCutover, "not one the freeze goes on after"):
+                production.ProductionAdapter._freeze_drain(None, state(record))
+
+
+class FastCgiStateTests(unittest.TestCase):
+    """Review D11R-4: the FastCGI probe proves a pool started after the MySQL config build (design 3.2 steps 9 and
+    11): FPM's own SAPI, and an OPcache that is off, or started at or after switch_at with no restart pending and
+    room left."""
+
+    SWITCH_AT = 1764000100
+
+    def report(self, **changes) -> dict:
+        values = {"database.default": "mysql"}
+        report = {"version": 1, "probe": "fpm-engine", "ok": True, "sapi": "fpm-fcgi", "pid": 4242, "engine": "mysql",
+                  "database": "repro_dashboard", "server_uuid": TARGET_UUID, "route_values": values, "problems": [],
+                  "opcache": {"enabled": True, "cache_full": False, "restart_pending": False, "num_cached_scripts": 3,
+                              "start_time": self.SWITCH_AT + 2, "last_restart_time": 0, "validate_timestamps": True}}
+        return {**report, **changes}
+
+    def expected(self) -> dict:
+        route = hashlib.sha256(json.dumps({"database.default": "mysql"}, sort_keys=True,
+                                          separators=(",", ":")).encode()).hexdigest()
+        return {**EXPECTED, "route_sha256": route}
+
+    def check(self, report: dict, started_after: int | None = SWITCH_AT) -> dict:
+        return evidence.fastcgi_check(report, self.expected(), "/run/php/php8.3-fpm.sock", started_after=started_after)
+
+    def test_a_pool_started_after_the_switch_passes(self):
+        record = self.check(self.report())
+        self.assertEqual(("fpm-fcgi", 4242, self.SWITCH_AT + 2), (record["sapi"], record["pid"],
+                                                                  record["opcache"]["start_time"]))
+        # Started in the very second of the build.
+        self.check(self.report(opcache={**self.report()["opcache"], "start_time": self.SWITCH_AT}))
+        # OPcache off: nothing cached to be stale.
+        off = {"enabled": False, "cache_full": None, "restart_pending": None, "num_cached_scripts": None,
+               "start_time": None, "last_restart_time": None, "validate_timestamps": True}
+        self.assertFalse(self.check(self.report(opcache=off))["opcache"]["enabled"])
+        # A probe with no build to bind (the SQLite reopen) says so explicitly: no start bound, the rest checked.
+        self.check(self.report(opcache={**self.report()["opcache"], "start_time": 1}), None)
+        with self.assertRaises(TypeError):
+            evidence.fastcgi_check(self.report(), self.expected(), "/run/php/php8.3-fpm.sock")
+
+    def test_a_stale_or_other_pool_is_refused(self):
+        opcache = self.report()["opcache"]
+        for name, changes, pattern, started_after in (
+            ("the CLI, not FPM", {"sapi": "cli"}, "SAPI cli", self.SWITCH_AT),
+            ("no SAPI", {"sapi": None}, "SAPI None", self.SWITCH_AT),
+            ("the CLI with no build to bind", {"sapi": "cli"}, "SAPI cli", None),
+            ("an OPcache started before the switch", {"opcache": {**opcache, "start_time": self.SWITCH_AT - 1}},
+             "OPcache started before", self.SWITCH_AT),
+            ("an OPcache with no start time", {"opcache": {**opcache, "start_time": None}}, "OPcache started before",
+             self.SWITCH_AT),
+            ("an OPcache restart pending", {"opcache": {**opcache, "restart_pending": True}}, "restart pending",
+             self.SWITCH_AT),
+            ("an OPcache that is full", {"opcache": {**opcache, "cache_full": True}}, "full", self.SWITCH_AT),
+            ("a full OPcache with no build to bind", {"opcache": {**opcache, "cache_full": True}}, "full", None),
+            ("no OPcache state", {"opcache": None}, "no OPcache state", self.SWITCH_AT),
+            ("an OPcache state with no enabled flag", {"opcache": {**opcache, "enabled": 1}}, "no OPcache state",
+             self.SWITCH_AT),
+        ):
+            with self.subTest(name), self.assertRaisesRegex(UnsafeCutover, pattern):
+                self.check(self.report(**changes), started_after)
 
 
 if __name__ == "__main__":
