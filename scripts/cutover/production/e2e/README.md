@@ -549,6 +549,13 @@ value; both read-only smokes (`web_user`, `app_owner`) `ok` true; the token
 check reports empty `problems` and `token_acquired` true. The MySQL probe
 reports a closed gate, `writable` false and no business or foreign activity.
 
+`frozen_snapshot_sha256` = the sealed hash is the harness's own check: its
+`r{n}.snapshot` copies the sealed file byte for byte and checks it. D11 does
+not bind `S_frozen` to the sealed hash (on the night the frozen snapshot
+comes from SQLite's online backup API, whose bytes differ from the sealed
+file's); with the off-site waiver nothing binds it, so it is
+operator-attested (`../README.md`, "check_inputs", review D11R-5).
+
 ### D14 contract items from the harness
 
 - **D18R-2, cancelling a timer.** `systemd-run` has no option that stops a

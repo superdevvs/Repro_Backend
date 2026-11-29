@@ -4,10 +4,12 @@
 
 **Night status at this candidate.** It can hold, freeze, abort and reopen
 production on SQLite. It cannot reach MySQL: no `prepare` or `promote`
-action, `approval-template` accepts only `hold` or `freeze`, the adapter's
-`evidence` and `seal_mysql` refuse (its `prepare`, which no CLI action runs,
-switches the host read-only behind the closed gate), every writer profile is
-pinned to SQLite, and the watchdog rolls back at 45 minutes. Until the
+action, `approval-template` accepts only `hold` or `freeze`, every writer
+profile is pinned to SQLite, and the watchdog rolls back at 45 minutes. The
+adapter has `prepare` (which no CLI action runs; it switches the host
+read-only behind the closed gate), `evidence()` and the full `seal_sqlite`
+undo; its `seal_mysql` opens the gate only in cutover mode under the
+runner's committed promote intent, and refuses in drill mode. Until the
 [MySQL adapter lane](mysql-production-cutover.md#mysql-adapter-lane-not-built)
 is built, any run is a SQLite dress rehearsal that ends in abort and reopen.
 Even that needs W1, which waits for the host identity and MySQL probes and

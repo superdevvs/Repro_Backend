@@ -1144,7 +1144,14 @@ The manifest's `run_id` is the pinned run's and its `mode` is
 `mysql.mode`; cutover mode needs one snapshot (the record, the import and
 verify-fields; with the backup check, the SQLite publication too). Drill
 mode (design 7.1) binds forward parity to `S_copy` and the publication to
-`S_frozen`. `check_inputs` returns `mode`, `offsite_waiver`,
+`S_frozen`. With the off-site waiver (drill only) there is no publication,
+so nothing binds `S_frozen`: the report records the snapshot record's digest
+as the operator gave it (operator-attested, review D11R-5). It is not
+compared with the sealed hash, because the night's frozen snapshot comes
+from SQLite's online backup API (`scripts/deploy/backup-sqlite.php`), whose
+bytes differ from the sealed file's; only D18's harness, which copies the
+sealed file byte for byte, checks that equality.
+`check_inputs` returns `mode`, `offsite_waiver`,
 `snapshot_sha256` (forward parity: what `evidence()` returns),
 `frozen_snapshot_sha256`, `backup` and the input digests, for D11's report.
 

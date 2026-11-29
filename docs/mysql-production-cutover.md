@@ -1751,7 +1751,9 @@ waits for items 1 to 3.
    promote approval expires 5 minutes after it is issued and never later
    than 45 minutes after the hold (`Runner._request`).
 7. Adapter `prepare`, `evidence` and `seal_mysql`, and a wider
-   `seal_sqlite`. The reference `FixtureAdapter` in
+   `seal_sqlite`: built at this candidate (`scripts/cutover/production/adapter.py`,
+   README "prepare", "The evidence report" and "seal_sqlite"); no CLI action
+   runs `prepare` or `promote` yet (item 6). The reference `FixtureAdapter` in
    `scripts/cutover/rehearse.py` shows the contract the runner checks:
    - `prepare` makes the configuration switch of item 10 with the write
      gate (item 3) still closed. Afterwards `observe()` must show `engine`
@@ -1760,13 +1762,15 @@ waits for items 1 to 3.
      digests, the starting binlog file and position, and `true` for
      forward parity, final schema, read-only smoke and both off-site
      backups (final SQLite and MySQL).
-   - `seal_mysql` opens the write gate. Afterwards `sealed("mysql")` must
+   - `seal_mysql` opens the write gate, in cutover mode only (drill mode
+     refuses) and under the runner's committed promote intent. Afterwards
+     `sealed("mysql")` must
      hold: engine `mysql`, MySQL writable, SQLite not writable, no
      business activity, admissions closed, workers stopped and deploys
      fenced (`Observation.sealed`).
-   - `seal_sqlite`, which today unseals the SQLite file and removes the
-     open marker, must also check that the write gate is closed and undo
-     the switch of item 10. Afterwards `sealed("sqlite")` must hold, engine
+   - `seal_sqlite` unseals the SQLite file, removes the open marker, checks
+     that the write gate is closed and undoes the switch of item 10 (design
+     3.5 steps 1 to 9). Afterwards `sealed("sqlite")` must hold, engine
      `sqlite` included, or `publish_authority("sqlite")` refuses and the
      rollback fails on every tick.
 

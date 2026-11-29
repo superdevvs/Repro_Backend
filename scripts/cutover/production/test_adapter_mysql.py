@@ -2754,9 +2754,31 @@ class LinuxSuiteTests(unittest.TestCase):
 
     def test_the_script_runs_the_envfile_and_prepare_suites(self):
         lines = RUN_LINUX_TESTS.read_text(encoding="utf-8").splitlines()
-        for name in ("test_envfile.py", "test_adapter_mysql.py"):
+        # test_evidence.py and test_live_config.py on their own lines too (review D1112V-7).
+        for name in ("test_envfile.py", "test_adapter_mysql.py", "test_evidence.py", "test_live_config.py"):
             with self.subTest(name):
                 self.assertEqual(1, sum(1 for line in lines if line.strip().endswith(f"-p {name}")), name)
+
+
+class DocsStateTests(unittest.TestCase):
+    """The docs describe this candidate's adapter (review D1112V-4) and what binds S_frozen (review D11R-5)."""
+
+    DOCS = HERE.parent.parent.parent / "docs"
+
+    def test_readiness_and_runbook_no_longer_say_the_adapter_refuses(self):
+        readiness = (self.DOCS / "mysql-production-readiness.md").read_text(encoding="utf-8")
+        self.assertNotIn("`evidence` and `seal_mysql` refuse", " ".join(readiness.split()))
+        runbook = " ".join((self.DOCS / "mysql-production-cutover.md").read_text(encoding="utf-8").split())
+        self.assertNotIn("which today unseals the SQLite file and removes the open marker, must also", runbook)
+
+    def test_check_inputs_says_s_frozen_is_operator_attested_under_the_waiver(self):
+        readme = " ".join((HERE / "README.md").read_text(encoding="utf-8").split())
+        start = readme.index("Drill mode (design 7.1) binds forward parity to `S_copy`")
+        paragraph = readme[start:readme.index("for D11's report.", start)]
+        self.assertIn("operator-attested", paragraph)
+        self.assertIn("D11R-5", paragraph)
+        e2e = " ".join((HERE / "e2e" / "README.md").read_text(encoding="utf-8").split())
+        self.assertIn("operator-attested", e2e)
 
 
 # seal_sqlite, the full undo of prepare (design 3.5, 4.4, 4.7; build plan D12).
