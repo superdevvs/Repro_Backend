@@ -9,7 +9,6 @@ use App\Models\ShootFile;
 use App\Services\Shoots\MediaEnhancementAccess;
 use App\Services\Shoots\MediaEnhancementRequests;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Storage;
 
 class MediaEnhancementController extends Controller
 {
@@ -89,8 +88,9 @@ class MediaEnhancementController extends Controller
 
     private function asset(MediaEnhancement $job, ?string $path, ?string $download = null)
     {
-        $disk = Storage::disk('media_enhancements');
-        abort_unless($path && $disk->exists($path), 404);
+        abort_unless($path, 404);
+        $disk = MediaEnhancement::resultDisk($path);
+        abort_unless($disk->exists($path), 404);
         $video = $job->kind === 'video';
         $name = $download ? $download.($video ? '.mp4' : '.jpg') : null;
         return $disk->response($path, $name, ['Content-Type' => $video ? 'video/mp4' : 'image/jpeg',

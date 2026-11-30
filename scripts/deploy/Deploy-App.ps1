@@ -333,6 +333,9 @@ fi
 if [ -f "$app/scripts/deploy/provision-studio-audio-storage.sh" ]; then
   bash "$app/scripts/deploy/provision-studio-audio-storage.sh" "$app"
 fi
+if [ -f "$app/scripts/deploy/provision-media-enhancement-storage.sh" ]; then
+  bash "$app/scripts/deploy/provision-media-enhancement-storage.sh" "$app"
+fi
 composer install --no-dev --optimize-autoloader --no-interaction
 if [ "$run_migrations" = "1" ]; then
   php artisan migrate --force --no-interaction

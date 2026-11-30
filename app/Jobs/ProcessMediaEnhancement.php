@@ -14,8 +14,7 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\{Cache, Log, Storage};
-use Illuminate\Support\Str;
+use Illuminate\Support\Facades\{Cache, Log};
 
 class ProcessMediaEnhancement implements ShouldQueue
 {
@@ -38,7 +37,7 @@ class ProcessMediaEnhancement implements ShouldQueue
 
     public function handle(PhotoEnhancement $photos, TopazVideo $videos, MediaEnhancementAccess $access, MediaEnhancementStack $stacks, MediaVersionPublisher $publisher): void
     {
-        $lock = Cache::lock('media-enhancement:'.$this->enhancementId, $this->timeout + 10);
+        $lock = Cache::store('database')->lock('media-enhancement:'.$this->enhancementId, $this->timeout + 10);
         if (! $lock->get()) { $this->release(10); return; }
         try {
             $row = MediaEnhancement::find($this->enhancementId);
@@ -70,10 +69,15 @@ class ProcessMediaEnhancement implements ShouldQueue
                 $this->update($row, ['provider_state' => $state]);
             }
             if (! $receipt) {
+                if (! $video && ! $apply && $members->count() > 1 && ($state['photo_phase'] ?? null) !== 'merging') {
+                    $state['photo_phase'] = 'merging';
+                    $this->update($row, ['status' => 'processing', 'provider_state' => $state]);
+                }
                 // Persist intent before the network call. An ambiguous timeout must never resubmit it.
                 $beforeSubmission = function () use (&$state, $phase, $row, $apply, $video, $freshSources) {
                     // HDR fusion can take minutes, during which an exposure can be regrouped, hidden or replaced.
                     if (! $video) $freshSources();
+                    unset($state['photo_phase']);
                     $state[$phase] = ['started_at' => now()->timestamp];
                     $this->update($row, ['status' => $apply ? 'applying' : 'processing', 'provider_state' => $state]);
                 };
@@ -112,7 +116,7 @@ class ProcessMediaEnhancement implements ShouldQueue
                 try {
                     $members = $freshSources();
                 } catch (EnhancementInputException $e) {
-                    Storage::disk('media_enhancements')->delete($path);
+                    MediaEnhancement::resultDisk($path)->delete($path);
                     throw $e;
                 }
             }
@@ -124,7 +128,7 @@ class ProcessMediaEnhancement implements ShouldQueue
             $version = null;
             if ($row->destination === 'version') {
                 $name = pathinfo($file->filename, PATHINFO_FILENAME).($video ? '.mp4' : '.jpg');
-                $version = $publisher->stage($file, Storage::disk('media_enhancements')->path($path), $name, $row->source_version, $user,
+                $version = $publisher->stage($file, MediaEnhancement::resultDisk($path)->path($path), $name, $row->source_version, $user,
                     $requestKey, ['origin' => 'ai', 'ai_editing_metadata' => ['service' => 'enhance', 'provider' => $video ? 'topaz' : 'autoenhance']]
                     + ($video ? [] : ['raw_enhancement_id' => $row->id, 'source_versions' => $members->pluck('content_version', 'id')->all()]));
             }
@@ -133,6 +137,9 @@ class ProcessMediaEnhancement implements ShouldQueue
             if (isset($row)) $this->reject($row, $e->getMessage());
         } catch (FalTerminalException $e) {
             if (isset($row)) $this->reject($row, 'The provider could not complete this video.');
+        } catch (\Throwable $e) {
+            if (! isset($row) || $row->kind !== 'photo') throw $e;
+            $this->retryPhotoException($row, $e);
         } finally {
             $lock->release();
         }
@@ -161,13 +168,11 @@ class ProcessMediaEnhancement implements ShouldQueue
 
     private function storeResult(MediaEnhancement $row, ShootFile $file, string $id, bool $apply, PhotoEnhancement $photos, TopazVideo $videos): string
     {
-        $disk = Storage::disk('media_enhancements');
-        $name = $row->id.'/'.Str::uuid();
+        $path = $row->newResultPath();
+        $disk = MediaEnhancement::resultDisk($path);
         if ($row->kind === 'photo') {
-            $path = $name.'.jpg';
             $disk->put($path, $photos->jpeg($id, ! $apply));
         } else {
-            $path = $name.'.mp4';
             $temp = $videos->download($id, $file, $row->provider_state['provider'] ?? 'fal', $row->provider_state['preview']['workspace'] ?? '');
             try {
                 $stream = fopen($temp, 'rb');
@@ -180,6 +185,24 @@ class ProcessMediaEnhancement implements ShouldQueue
     private function update(MediaEnhancement $row, array $fields): void
     {
         LockedWrite::run(fn () => $row->update($fields), 'media-enhance.worker');
+    }
+
+    private function retryPhotoException(MediaEnhancement $row, \Throwable $error): void
+    {
+        // The queue worker's default file cache may have a different owner. Count actual errors
+        // on the durable job row so normal provider polling does not spend the exception budget.
+        $row->refresh();
+        if (! in_array($row->status, ['pending', 'processing', 'applying'], true)) return;
+        $phase = $row->status === 'applying' ? 'final' : 'preview';
+        $state = $row->provider_state ?? [];
+        $failures = 1 + ($state[$phase.'_failures'] ?? 0);
+        if ((isset($state[$phase]) && empty($state[$phase]['id'])) || $failures >= $this->maxExceptions) {
+            $this->failed($error);
+            return;
+        }
+        $state[$phase.'_failures'] = $failures;
+        $this->update($row, ['provider_state' => $state]);
+        $this->release($this->backoff[$failures - 1]);
     }
 
     private function reject(MediaEnhancement $row, string $message): void
@@ -202,7 +225,10 @@ class ProcessMediaEnhancement implements ShouldQueue
             if ($receipt !== null && (empty($receipt['id']) || ($row->kind === 'video' && $phase === 'preview'))) {
                 $this->ambiguous($row);
             } elseif ($row->status === 'applying' && ! empty($receipt['id'])) {
-                $this->update($row, ['status' => 'ready', 'error' => 'The export could not be saved. Choose Use enhancement to resume this export.']);
+                $state = $row->provider_state;
+                unset($state['final_failures']);
+                $this->update($row, ['status' => 'ready', 'provider_state' => $state,
+                    'error' => 'The export could not be saved. Choose Use enhancement to resume this export.']);
             } else {
                 $this->reject($row, 'Enhancement could not finish. Reopen the file to retry.');
             }

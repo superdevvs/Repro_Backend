@@ -11,7 +11,8 @@ use App\Services\Studio\HdrExposureFusion;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\{Http, Queue, Storage};
+use Illuminate\Support\Facades\{Cache, Http, Queue, Storage};
+use Laravel\Sanctum\Sanctum;
 use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
@@ -35,6 +36,7 @@ class MediaEnhancementWorkerTest extends TestCase
             'services.topaz.enabled' => false]);
         Storage::fake('local');
         Storage::fake('media_enhancements');
+        Storage::fake('studio_media_enhancements', config('filesystems.disks.studio_media_enhancements'));
         $user = User::factory()->create(['role' => 'admin']);
         $shoot = Shoot::factory()->create();
         $original = UploadedFile::fake()->image('original.jpg', 80, 64);
@@ -79,6 +81,10 @@ class MediaEnhancementWorkerTest extends TestCase
         $second = $this->makeBracket();
         $merged = UploadedFile::fake()->image('fused.jpg', 76, 60)->getContent();
         $this->mock(HdrExposureFusion::class)->shouldReceive('merge')->once()->andReturnUsing(function ($frames, $maxEdge) use ($merged) {
+            $row = $this->row->fresh();
+            $this->assertSame('processing', $row->status);
+            $this->assertSame('merging', $row->provider_state['photo_phase']);
+            $this->assertArrayNotHasKey('preview', $row->provider_state);
             $this->assertNull($maxEdge);
             $this->assertSame([$this->original, $this->web], iterator_to_array($frames));
             return $merged;
@@ -86,7 +92,12 @@ class MediaEnhancementWorkerTest extends TestCase
         $uploads = [];
         $downloads = [];
         Http::fake(function (Request $request) use (&$uploads, &$downloads) {
-            if ($request->method() === 'POST') return Http::response(['image_id' => 'one-hdr', 'upload_url' => 'https://api.autoenhance.ai/uploads/hdr']);
+            if ($request->method() === 'POST') {
+                $state = $this->row->fresh()->provider_state;
+                $this->assertArrayNotHasKey('photo_phase', $state);
+                $this->assertNotEmpty($state['preview']['started_at']);
+                return Http::response(['image_id' => 'one-hdr', 'upload_url' => 'https://api.autoenhance.ai/uploads/hdr']);
+            }
             if ($request->method() === 'PUT') {
                 $uploads[] = $request->body();
                 return Http::response([]);
@@ -137,6 +148,77 @@ class MediaEnhancementWorkerTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_database_lease_prevents_a_second_worker_from_starting_the_same_enhancement(): void
+    {
+        $lock = Cache::store('database')->lock('media-enhancement:'.$this->row->id, 60);
+        $this->assertTrue($lock->get());
+        try {
+            $job = (new ProcessMediaEnhancement($this->row->id))->withFakeQueueInteractions();
+            app()->call([$job, 'handle']);
+            $job->assertReleased(10);
+            $this->assertSame('pending', $this->row->fresh()->status);
+            Http::assertNothingSent();
+        } finally {
+            $lock->release();
+        }
+    }
+
+    public function test_native_fusion_errors_stop_after_three_attempts_without_any_provider_submission(): void
+    {
+        $this->makeBracket();
+        $this->mock(HdrExposureFusion::class)->shouldReceive('merge')->times(3)->andThrow(new \RuntimeException('Fixture decode failed.'));
+        foreach ([8, 20] as $attempt => $delay) {
+            $job = (new ProcessMediaEnhancement($this->row->id, true))->withFakeQueueInteractions();
+            app()->call([$job, 'handle']);
+            $job->assertReleased($delay);
+            $state = $this->row->fresh()->provider_state;
+            $this->assertSame($attempt + 1, $state['preview_failures']);
+            $this->assertArrayNotHasKey('preview', $state);
+        }
+        $this->tick();
+        $this->tick();
+        $this->assertSame('failed', $this->row->status);
+        $this->assertArrayNotHasKey('needs_reconciliation', $this->row->provider_state);
+        Http::assertNothingSent();
+    }
+
+    public function test_transport_failure_after_submission_intent_requires_reconciliation_without_replay(): void
+    {
+        $calls = 0;
+        Http::fake(function () use (&$calls) {
+            $calls++;
+            throw new \RuntimeException('Fixture transport interruption.');
+        });
+        $this->tick();
+        $this->tick();
+        $this->assertSame('failed', $this->row->status);
+        $this->assertNotEmpty($this->row->provider_state['preview']['started_at']);
+        $this->assertTrue($this->row->provider_state['needs_reconciliation']);
+        $this->assertSame(1, $calls);
+    }
+
+    public function test_healthy_provider_polls_preserve_the_exception_budget_and_finish_with_the_same_receipt(): void
+    {
+        $this->row->update(['status' => 'processing', 'provider_state' => [
+            'preview_failures' => 2, 'preview' => ['id' => 'already-uploaded', 'started_at' => now()->timestamp],
+        ]]);
+        Http::fake([
+            'https://api.autoenhance.ai/v3/images/already-uploaded' => Http::sequence()
+                ->push(['status' => 'processing'])->push(['status' => 'processing'])->push(['status' => 'processed']),
+            'https://api.autoenhance.ai/v3/images/already-uploaded/enhanced*' => Http::response($this->web),
+        ]);
+        for ($poll = 0; $poll < 2; $poll++) {
+            $job = (new ProcessMediaEnhancement($this->row->id))->withFakeQueueInteractions();
+            app()->call([$job, 'handle']);
+            $job->assertReleased(6);
+            $this->assertSame(2, $this->row->fresh()->provider_state['preview_failures']);
+        }
+        $this->tick();
+        $this->assertSame('ready', $this->row->status);
+        Http::assertSentCount(4);
+        Http::assertNotSent(fn (Request $request) => $request->method() === 'POST');
+    }
+
     public function test_private_review_and_accept_upload_different_sources_and_only_accept_purchases(): void
     {
         $posts = 0;
@@ -165,14 +247,20 @@ class MediaEnhancementWorkerTest extends TestCase
         $this->assertSame('ready', $this->row->status);
         $this->assertSame([$this->web], $uploaded);
         $this->assertSame(['true'], $downloads);
-        $this->assertSame($this->web, Storage::disk('media_enhancements')->get($this->row->preview_path));
+        $this->assertSame($this->web, Storage::disk('studio_media_enhancements')->get($this->row->preview_path));
+        $this->assertSame(0660, fileperms(MediaEnhancement::resultDisk($this->row->preview_path)->path($this->row->preview_path)) & 0777);
+        Storage::disk('media_enhancements')->assertMissing($this->row->preview_path);
         $this->row->update(['status' => 'applying', 'destination' => 'private']);
         $this->tick();
         $this->tick();
         $this->assertSame('applied', $this->row->status);
         $this->assertSame([$this->web, $this->original], $uploaded);
         $this->assertSame(['true', 'false'], $downloads);
-        $this->assertSame($this->original, Storage::disk('media_enhancements')->get($this->row->final_path));
+        $this->assertSame($this->original, Storage::disk('studio_media_enhancements')->get($this->row->final_path));
+        Sanctum::actingAs(User::findOrFail($this->row->user_id));
+        $route = "/api/shoots/{$this->row->shoot_id}/files/{$this->file->id}/enhancement";
+        $this->get($route.'/preview?job_id='.$this->row->id)->assertOk()->assertStreamedContent($this->web);
+        $this->get($route.'/download?job_id='.$this->row->id)->assertOk()->assertStreamedContent($this->original);
         $this->assertDatabaseCount('shoot_file_versions', 0);
     }
 
@@ -235,7 +323,7 @@ class MediaEnhancementWorkerTest extends TestCase
             });
             $this->tick();
             $this->assertSame('ready', $this->row->status);
-            $path = Storage::disk('media_enhancements')->path($this->row->preview_path);
+            $path = Storage::disk('studio_media_enhancements')->path($this->row->preview_path);
             $probe = new Process(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type,width,height,avg_frame_rate', '-of', 'json', $path]);
             $probe->mustRun();
             $streams = collect(json_decode($probe->getOutput(), true, flags: JSON_THROW_ON_ERROR)['streams']);
