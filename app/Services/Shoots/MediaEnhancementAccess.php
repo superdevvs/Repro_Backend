@@ -21,15 +21,23 @@ class MediaEnhancementAccess
     public function kind(ShootFile $file): ?string
     {
         if ($this->classifier->isVideo($file)) return 'video';
-        if ($this->classifier->isFloorplan($file)) return null;
-        if ($this->authorization->isRawCameraFile($file)) return $file->web_path ? 'photo' : null;
-        return $this->classifier->isImage($file) ? 'photo' : null;
+        if (! in_array($file->workflow_stage, [null, ShootFile::STAGE_TODO], true)
+            || $file->isExtra() || $file->is_ai_edited || $file->source_file_id
+            || data_get($file->metadata, 'reference_only') || $this->classifier->isFloorplan($file)
+            || in_array(strtolower((string) $file->media_type), ['edited', 'extra', 'reference', 'additional', 'floorplan', 'iguide'], true)) return null;
+        return ($this->authorization->isRawCameraFile($file) || $this->classifier->isImage($file)) ? 'photo' : null;
     }
 
     public function canUse(User $user, Shoot $shoot, ShootFile $file): bool
     {
+        return $this->kind($file) !== null && $this->canReadSource($user, $shoot, $file);
+    }
+
+    /** Also protects retrieval of private copies purchased before the raw-only workflow. */
+    public function canReadSource(User $user, Shoot $shoot, ShootFile $file): bool
+    {
         if ((int) $file->shoot_id !== (int) $shoot->id || $file->is_hidden || $file->isClientHidden()
-            || $file->isBlockedFromDelivery() || $file->isIguideOfflinePackage() || ! $this->kind($file)
+            || $file->isBlockedFromDelivery() || $file->isIguideOfflinePackage()
             || ! EnhancementSource::originalKeys($file)) {
             return false;
         }

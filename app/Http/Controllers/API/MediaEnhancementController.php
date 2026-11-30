@@ -18,7 +18,8 @@ class MediaEnhancementController extends Controller
     public function show(Request $request, Shoot $shoot, ShootFile $file)
     {
         $this->authorizeFile($request, $shoot, $file);
-        $job = $request->has('job_id') ? $this->requestedJob($request, $file) : $this->requests->current($request->user(), $file);
+        $job = $request->has('job_id') ? $this->requestedJob($request, $file)
+            : $this->requests->current($request->user(), $file, $this->stackHint($request));
 
         return $this->state($request, $file, $job);
     }
@@ -26,7 +27,7 @@ class MediaEnhancementController extends Controller
     public function store(Request $request, Shoot $shoot, ShootFile $file)
     {
         $this->authorizeFile($request, $shoot, $file);
-        $job = $this->requests->start($request->user(), $file, $this->access->kind($file));
+        $job = $this->requests->start($request->user(), $file, $this->access->kind($file), $this->stackHint($request));
 
         return $this->state($request, $file, $job, 202);
     }
@@ -51,8 +52,17 @@ class MediaEnhancementController extends Controller
 
     public function download(Request $request, Shoot $shoot, ShootFile $file)
     {
-        $this->authorizeFile($request, $shoot, $file);
-        $job = $this->requestedJob($request, $file);
+        if ($this->access->kind($file) === null) {
+            // Preserve an already-purchased private image from the previous edited-photo flow.
+            abort_unless((int) $file->shoot_id === (int) $shoot->id, 404);
+            abort_unless($this->access->canReadSource($request->user(), $shoot, $file), 403);
+            $id = $request->validate(['job_id' => 'required|integer|min:1'])['job_id'];
+            $job = $this->requests->jobs($request->user(), $file)->where('kind', 'photo')->whereNull('provider_state->photo_stack')
+                ->where('source_version', $file->content_version)->findOrFail($id);
+        } else {
+            $this->authorizeFile($request, $shoot, $file);
+            $job = $this->requestedJob($request, $file);
+        }
         abort_unless($job->status === 'applied' && $job->destination === 'private', 404);
 
         return $this->asset($job, $job->final_path, pathinfo($file->filename, PATHINFO_FILENAME).'-enhanced');
@@ -68,10 +78,13 @@ class MediaEnhancementController extends Controller
     private function requestedJob(Request $request, ShootFile $file): MediaEnhancement
     {
         $id = $request->validate(['job_id' => 'required|integer|min:1'])['job_id'];
-        $job = $this->requests->jobs($request->user(), $file)->findOrFail($id);
-        abort_if($job->source_version !== $file->content_version && $request->user()->role === 'client', 409, 'This file has changed.');
+        return $this->requests->requested($request->user(), $file, (int) $id);
+    }
 
-        return $job;
+    private function stackHint(Request $request): array
+    {
+        $data = $request->validate(['stack_file_ids' => 'sometimes|array|min:1|max:7', 'stack_file_ids.*' => 'required|integer|min:1|distinct']);
+        return array_map('intval', $data['stack_file_ids'] ?? []);
     }
 
     private function asset(MediaEnhancement $job, ?string $path, ?string $download = null)

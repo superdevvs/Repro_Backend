@@ -435,6 +435,12 @@ class ShootMediaReadService
 
         $data['content_version'] = (int) ($file->content_version ?: 1);
         $actor = auth()->user();
+        if ($actor && in_array($file->workflow_stage, [null, ShootFile::STAGE_TODO], true)
+            && ! $this->authorizationSupport->isClientUser($actor)) {
+            $data['uploaded_by'] = $file->uploaded_by;
+            $data['reference_only'] = (bool) data_get($file->metadata, 'reference_only');
+            $data['source_file_id'] = $file->source_file_id;
+        }
         if ($file->shoot) {
             $data['has_open_request'] = app(ShootEditorRequestAccess::class)->hasOpenRequest($file->shoot, $file);
         }
