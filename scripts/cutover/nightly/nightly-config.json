@@ -12,7 +12,7 @@
   "deploy_lock": "/home/maverick/.repro-backend-deploy.lock",
   "scope": {
     "path": "database/schema/migration-scope.json",
-    "sha256": "a3807732af33e799198c3e681b2610ff470605e023d2029fc5b8ec81bf5c99d2"
+    "sha256": "ca93df20be209987b32620e21e430610330e516800bc77dfea026a6fdfac85b7"
   },
   "approved_exceptions": {
     "path": "/home/maverick/repro-mysql-rehearsal-20261122/native-import-02/exceptions-private.json",

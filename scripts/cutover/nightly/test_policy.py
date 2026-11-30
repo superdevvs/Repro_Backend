@@ -22,7 +22,7 @@ MANIFEST = HERE / "reviewed-nights.draft.json"
 SCOPE = REPOSITORY / "database/schema/migration-scope.json"
 HOST = HERE / "dress/host-profile.json"
 WORKLOAD = HERE / "dress/workload.json"
-SCOPE_SHA = "a3807732af33e799198c3e681b2610ff470605e023d2029fc5b8ec81bf5c99d2"
+SCOPE_SHA = "ca93df20be209987b32620e21e430610330e516800bc77dfea026a6fdfac85b7"
 
 
 def entry(day: str, seed: int) -> dict:
