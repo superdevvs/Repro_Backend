@@ -838,6 +838,11 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/editing-tasks/{item}/video', [\App\Http\Controllers\API\EditingTaskController::class, 'video']);
     Route::post('/editing-tasks/{item}/submit', [\App\Http\Controllers\API\EditingTaskController::class, 'submit']);
     Route::post('/editing-dispatches/{dispatch}/retry', [\App\Http\Controllers\API\EditingTaskController::class, 'retry']);
+    Route::get('/shoots/{shoot}/files/{file}/enhancement', [\App\Http\Controllers\API\MediaEnhancementController::class, 'show']);
+    Route::post('/shoots/{shoot}/files/{file}/enhancement', [\App\Http\Controllers\API\MediaEnhancementController::class, 'store']);
+    Route::post('/shoots/{shoot}/files/{file}/enhancement/apply', [\App\Http\Controllers\API\MediaEnhancementController::class, 'apply']);
+    Route::get('/shoots/{shoot}/files/{file}/enhancement/preview', [\App\Http\Controllers\API\MediaEnhancementController::class, 'preview']);
+    Route::get('/shoots/{shoot}/files/{file}/enhancement/download', [\App\Http\Controllers\API\MediaEnhancementController::class, 'download']);
     Route::get('/shoots/{shoot}/files/{file}/versions', [\App\Http\Controllers\API\MediaVersionController::class, 'index']);
     Route::post('/shoots/{shoot}/files/{file}/versions', [\App\Http\Controllers\API\MediaVersionController::class, 'store']);
     Route::get('/shoots/{shoot}/media-versions/{version}', [\App\Http\Controllers\API\MediaVersionController::class, 'show']);

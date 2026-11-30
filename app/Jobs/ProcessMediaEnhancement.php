@@ -1,0 +1,184 @@
+<?php
+
+namespace App\Jobs;
+
+use App\Exceptions\FalTerminalException;
+use App\Exceptions\EnhancementInputException;
+use App\Models\{MediaEnhancement, Shoot, ShootFile, ShootFileVersion, User};
+use App\Services\MediaEnhance\{PhotoEnhancement, TopazVideo};
+use App\Services\Shoots\{MediaEnhancementAccess, MediaVersionPublisher};
+use App\Support\LockedWrite;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Foundation\Bus\Dispatchable;
+use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\{Cache, Log, Storage};
+use Illuminate\Support\Str;
+
+class ProcessMediaEnhancement implements ShouldQueue
+{
+    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+
+    public int $tries = 350;
+    public int $maxExceptions = 3;
+    public int $timeout = 600;
+    public array $backoff = [8, 20, 45];
+
+    public function __construct(public int $enhancementId) { $this->onQueue('default'); }
+
+    public function handle(PhotoEnhancement $photos, TopazVideo $videos, MediaEnhancementAccess $access, MediaVersionPublisher $publisher): void
+    {
+        $lock = Cache::lock('media-enhancement:'.$this->enhancementId, $this->timeout + 10);
+        if (! $lock->get()) { $this->release(10); return; }
+        try {
+            $row = MediaEnhancement::find($this->enhancementId);
+            if (! $row || ! in_array($row->status, ['pending', 'processing', 'applying'], true)) return;
+            $apply = $row->status === 'applying';
+            $user = User::find($row->user_id);
+            $shoot = Shoot::find($row->shoot_id);
+            $file = ShootFile::find($row->shoot_file_id);
+            $requestKey = 'enhance:'.$row->id;
+            // A committed version can outlive a worker crash before it records its receipt.
+            if ($apply && $row->destination === 'version' && ($version = ShootFileVersion::where('request_key', $requestKey)->first())) {
+                $this->update($row, ['version_id' => $version->id, 'status' => 'applied', 'error' => null]);
+                return;
+            }
+            if (! $this->allowed($row, $user, $shoot, $file, $access, $apply)) {
+                $this->reject($row, 'The source or your access has changed. Reopen the current file.');
+                return;
+            }
+
+            $phase = $apply ? 'final' : 'preview';
+            $video = $row->kind === 'video';
+            if ($video && ! TopazVideo::enabled()) {
+                $this->reject($row, 'Video enhancement is awaiting provider setup.');
+                return;
+            }
+            $state = $row->provider_state ?? [];
+            $receipt = $state[$phase] ?? null;
+            // If preview used the original, download the full export for the same provider ID.
+            if (! $receipt && $apply && ! empty($state['preview']['original'])) {
+                $receipt = $state['preview'];
+                $receipt['started_at'] = now()->timestamp;
+                $state[$phase] = $receipt;
+                $this->update($row, ['provider_state' => $state]);
+            }
+            if (! $receipt) {
+                // Persist intent before the network call. An ambiguous timeout must never resubmit it.
+                $beforeSubmission = function () use (&$state, $phase, $row, $apply) {
+                    $state[$phase] = ['started_at' => now()->timestamp];
+                    $this->update($row, ['status' => $apply ? 'applying' : 'processing', 'provider_state' => $state]);
+                };
+                $submitted = $video ? $videos->submit($file, $beforeSubmission) : $photos->submit($file, ! $apply, $beforeSubmission);
+                $receipt = $state[$phase] += $submitted;
+                $this->update($row, ['provider_state' => $state]);
+            }
+            if (empty($receipt['id'])) {
+                $this->ambiguous($row);
+                return;
+            }
+            $path = $apply ? $row->final_path : $row->preview_path;
+            if (! $path && $video && $apply) $path = $row->preview_path; // Already a verified full-size MP4.
+            if (! $path) {
+                $provider = $video ? $videos : $photos;
+                $status = $provider->status($receipt['id']);
+                if ($status === 'failed') {
+                    $this->reject($row, 'The provider could not enhance this file.');
+                    return;
+                }
+                if ($status !== 'completed') {
+                    if (now()->timestamp - $receipt['started_at'] > ($video ? 7200 : 1800)) {
+                        $this->ambiguous($row);
+                    } else {
+                        $this->release($video ? 30 : 6);
+                    }
+                    return;
+                }
+                $path = $this->storeResult($row, $file, $receipt['id'], $apply, $photos, $videos);
+            }
+            if (! $this->allowed($row, $user->fresh(), $shoot->fresh(), $file->fresh(), $access, $apply)) {
+                $this->reject($row, 'The source or your access has changed. Reopen the current file.');
+                return;
+            }
+            if (! $apply) {
+                $this->update($row, ['status' => 'ready', 'preview_path' => $path, 'error' => null]);
+                return;
+            }
+            $this->update($row, ['final_path' => $path]);
+            $version = null;
+            if ($row->destination === 'version') {
+                $name = pathinfo($file->filename, PATHINFO_FILENAME).($video ? '.mp4' : '.jpg');
+                $version = $publisher->stage($file, Storage::disk('media_enhancements')->path($path), $name, $row->source_version, $user,
+                    $requestKey, ['origin' => 'ai', 'ai_editing_metadata' => ['service' => 'enhance', 'provider' => $video ? 'topaz' : 'autoenhance']]);
+            }
+            $this->update($row, ['status' => 'applied', 'version_id' => $version?->id, 'error' => null]);
+        } catch (EnhancementInputException $e) {
+            if (isset($row)) $this->reject($row, $e->getMessage());
+        } catch (FalTerminalException $e) {
+            if (isset($row)) $this->reject($row, 'The provider could not complete this video.');
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function allowed(MediaEnhancement $row, ?User $user, ?Shoot $shoot, ?ShootFile $file, MediaEnhancementAccess $access, bool $apply): bool
+    {
+        if (! $user || ! $shoot || ! $file || (int) $file->content_version !== (int) $row->source_version) return false;
+        if (! $apply) return $access->canUse($user, $shoot, $file);
+        return $access->canApply($user, $shoot, $file) && ($row->destination === 'private' ||
+            ($row->destination === 'version' && $access->canPublish($user, $shoot, $file)));
+    }
+
+    private function storeResult(MediaEnhancement $row, ShootFile $file, string $id, bool $apply, PhotoEnhancement $photos, TopazVideo $videos): string
+    {
+        $disk = Storage::disk('media_enhancements');
+        $name = $row->id.'/'.Str::uuid();
+        if ($row->kind === 'photo') {
+            $path = $name.'.jpg';
+            $disk->put($path, $photos->jpeg($id, ! $apply));
+        } else {
+            $path = $name.'.mp4';
+            $temp = $videos->download($id, $file);
+            try {
+                $stream = fopen($temp, 'rb');
+                try { $disk->put($path, $stream); } finally { fclose($stream); }
+            } finally { @unlink($temp); }
+        }
+        return $path;
+    }
+
+    private function update(MediaEnhancement $row, array $fields): void
+    {
+        LockedWrite::run(fn () => $row->update($fields), 'media-enhance.worker');
+    }
+
+    private function reject(MediaEnhancement $row, string $message): void
+    {
+        $this->update($row, ['status' => 'failed', 'error' => $message]);
+    }
+
+    private function ambiguous(MediaEnhancement $row): void
+    {
+        $this->update($row, ['status' => 'failed', 'provider_state' => array_merge($row->provider_state ?? [], ['needs_reconciliation' => true]),
+            'error' => 'The provider has not confirmed this request. Contact support before submitting it again.']);
+    }
+
+    public function failed(\Throwable $e): void
+    {
+        $row = MediaEnhancement::find($this->enhancementId);
+        if ($row && in_array($row->status, ['pending', 'processing', 'applying'], true)) {
+            $phase = $row->status === 'applying' ? 'final' : 'preview';
+            $receipt = $row->provider_state[$phase] ?? null;
+            if ($receipt !== null && (empty($receipt['id']) || ($row->kind === 'video' && $phase === 'preview'))) {
+                $this->ambiguous($row);
+            } elseif ($row->status === 'applying' && ! empty($receipt['id'])) {
+                $this->update($row, ['status' => 'ready', 'error' => 'The export could not be saved. Choose Use enhancement to resume this export.']);
+            } else {
+                $this->reject($row, 'Enhancement could not finish. Reopen the file to retry.');
+            }
+        }
+        Log::error('Media enhancement failed', ['enhancement_id' => $this->enhancementId, 'exception_type' => get_class($e)]);
+    }
+}
+

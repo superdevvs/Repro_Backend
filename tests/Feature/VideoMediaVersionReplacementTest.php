@@ -93,6 +93,25 @@ class VideoMediaVersionReplacementTest extends TestCase
             ['choice' => 'replace_latest', 'expected_latest_version' => $expected]);
     }
 
+    public function test_ai_video_copy_keeps_the_export_filename_and_preserves_its_raw_source(): void
+    {
+        $source = $this->file->replicate();
+        $source->forceFill(['filename' => 'Walkthrough.mp4', 'workflow_stage' => ShootFile::STAGE_TODO])->save();
+        $upload = UploadedFile::fake()->createWithContent('Walkthrough.mp4', $this->videoBytes('enhanced'));
+        $version = app(MediaVersionPublisher::class)->stage($source, $upload->getRealPath(), 'Walkthrough.mp4', 1,
+            $this->manager, 'enhance:video-fixture', ['origin' => 'ai', 'ai_editing_metadata' => ['provider' => 'topaz']]);
+
+        $version = $this->process($version);
+        $this->assertSame('published', $version->status);
+        $copy = ShootFile::findOrFail($version->published_file_id);
+        $this->assertSame('Walkthrough.mp4', $copy->filename);
+        $this->assertSame('video/mp4', $copy->mime_type);
+        $this->assertTrue($copy->is_ai_edited);
+        $this->assertSame('topaz', $copy->ai_editing_metadata['provider']);
+        $this->assertSame($source->id, $copy->source_file_id);
+        $this->assertSame($this->videoBytes(), app(MediaStorage::class)->get($source->fresh()->path));
+    }
+
     private function failReviewedPublication(): array
     {
         $version = $this->process($this->upload());

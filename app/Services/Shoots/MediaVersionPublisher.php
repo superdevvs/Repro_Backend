@@ -142,12 +142,12 @@ class MediaVersionPublisher
             // while preserving the staged export for an explicit staff decision.
             $reviewRequired = new \RuntimeException('This replacement requires delivery review.');
             try {
-                $target = DB::transaction(function () use ($version, $source, $target, $snapshot, $approvedBefore, $reviewer, $planner, $shoot, $reviewRequired) {
+                $target = DB::transaction(function () use ($version, $source, $target, $snapshot, $video, $approvedBefore, $reviewer, $planner, $shoot, $reviewRequired) {
                     if ($target) {
                         $this->archiveCurrent($target, $version->created_by);
                         $snapshot['filename'] = pathinfo($target->filename, PATHINFO_FILENAME).'.'.pathinfo($snapshot['stored_filename'], PATHINFO_EXTENSION);
                         $target->fill(Arr::only($snapshot, self::CONTENT_FIELDS));
-                        if (MediaVersionVideo::extension((string) ($snapshot['mime_type'] ?? ''))) {
+                        if ($video) {
                             // Missing-local fallbacks must not route back to the
                             // superseded remote video after publication.
                             $target->forceFill(['dropbox_path' => null, 'dropbox_file_id' => null]);
@@ -157,7 +157,7 @@ class MediaVersionPublisher
                         $target->content_version++;
                         $target->save();
                     } else {
-                        if (($version->metadata['origin'] ?? '') === 'ai') $snapshot['filename'] = app(\App\Services\Studio\AiEditedFilename::class)->next($source->shoot_id)['filename'];
+                        if (! $video && ($version->metadata['origin'] ?? '') === 'ai') $snapshot['filename'] = app(\App\Services\Studio\AiEditedFilename::class)->next($source->shoot_id)['filename'];
                         $treatment = ($version->metadata['origin'] ?? '') === 'ai'
                             ? ShootFile::normalizeTreatment(str_replace('-', '_', $version->metadata['ai_editing_metadata']['workflow'] ?? '')) : $source->treatment;
                         $target = ShootFile::create(Arr::only($snapshot, self::CONTENT_FIELDS) + [

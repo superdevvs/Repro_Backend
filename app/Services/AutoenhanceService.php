@@ -41,6 +41,11 @@ class AutoenhanceService
         }
     }
 
+    public function isConfigured(): bool
+    {
+        return $this->enabled && $this->apiKey !== '';
+    }
+
     private function loadSettings(string $key): array
     {
         try {
@@ -150,6 +155,25 @@ class AutoenhanceService
         string $editingType,
         array $params = []
     ): ?array {
+        return $this->submitBody($contents, $imageName, $contentType, $editingType, $params);
+    }
+
+    /** Stream full-resolution images and RAW files without loading them into PHP memory. */
+    public function submitEnhancementFile(string $path, string $imageName, ?string $contentType): ?array
+    {
+        if (! $this->enabled) {
+            throw new \RuntimeException('Photo enhancement is unavailable.');
+        }
+        $stream = \GuzzleHttp\Psr7\Utils::streamFor(\GuzzleHttp\Psr7\Utils::tryFopen($path, 'rb'));
+        try {
+            return $this->submitBody($stream, $imageName, $contentType, 'enhance', ['privacy' => true]);
+        } finally {
+            $stream->close();
+        }
+    }
+
+    private function submitBody(string|\Psr\Http\Message\StreamInterface $contents, string $imageName, ?string $contentType, string $editingType, array $params): ?array
+    {
         try {
             if (!$this->apiKey) {
                 Log::error('Autoenhance API key not configured');
@@ -162,7 +186,7 @@ class AutoenhanceService
             Log::info('Autoenhance: Creating image job (buffer)', [
                 'editing_type' => $editingType,
                 'image_name' => $imageName,
-                'bytes' => strlen($contents),
+                'bytes' => is_string($contents) ? strlen($contents) : $contents->getSize(),
             ]);
 
             $createResponse = Http::timeout($this->timeout)
@@ -281,6 +305,33 @@ class AutoenhanceService
         }
     }
 
+    /** Private review previews and paid finals must never be interchangeable. */
+    public function downloadEnhancementJpeg(string $imageId, bool $preview): string
+    {
+        if (! $this->enabled || ! $this->apiKey || (! $preview && $this->devMode)) {
+            throw new \RuntimeException('The photo provider is unavailable for this export.');
+        }
+        $response = $this->enhancedResponse($imageId, $preview);
+        $body = $response->successful() ? $response->body() : '';
+        $image = $body !== '' ? @getimagesizefromstring($body) : false;
+        if (! $image || $image[2] !== IMAGETYPE_JPEG) {
+            throw new \RuntimeException('A valid enhanced JPEG could not be retrieved.');
+        }
+        return $body;
+    }
+
+    private function enhancedResponse(string $imageId, bool $preview): \Illuminate\Http\Client\Response
+    {
+        $headers = $this->headers($this->devMode);
+        $headers['Accept'] = '*/*';
+        $response = Http::timeout($this->timeout)->withHeaders($headers)
+            ->withOptions(['allow_redirects' => false])
+            ->get($this->baseUrl.'/v3/images/'.rawurlencode($imageId).'/enhanced', [
+                'format' => 'jpeg', 'quality' => 90, 'preview' => $preview ? 'true' : 'false',
+            ]);
+        return app(AutoenhanceDownload::class)->resolve($response, $this->timeout);
+    }
+
     public function downloadEditedImage(string $autoenhanceImageId): ?string
     {
         try {
@@ -293,26 +344,7 @@ class AutoenhanceService
             // signed S3 URL). We must NOT send Accept: application/json — that's
             // the default in headers() and the API silently refuses to return the
             // binary. Force Accept: */* so we get raw bytes.
-            $headers = [
-                'x-api-key' => $this->apiKey,
-                'Accept' => '*/*',
-            ];
-            if ($this->apiVersion) {
-                $headers['x-api-version'] = $this->apiVersion;
-            }
-            if ($this->devMode) {
-                $headers['x-dev-mode'] = 'true';
-            }
-
-            $response = Http::timeout($this->timeout)
-                ->withHeaders($headers)
-                ->withOptions(['allow_redirects' => false])
-                ->get($this->baseUrl . '/v3/images/' . $autoenhanceImageId . '/enhanced', [
-                    'format' => 'jpeg',
-                    'quality' => 90,
-                    'preview' => 'false',
-                ]);
-            $response = app(AutoenhanceDownload::class)->resolve($response, $this->timeout);
+            $response = $this->enhancedResponse($autoenhanceImageId, false);
 
             if (!$response->successful()) {
                 Log::warning('Autoenhance: Failed to download enhanced image', [

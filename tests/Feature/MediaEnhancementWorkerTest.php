@@ -1,0 +1,178 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Jobs\ProcessMediaEnhancement;
+use App\Models\{MediaEnhancement, Shoot, ShootFile, User};
+use App\Services\MediaEnhance\TopazVideo;
+use App\Services\Media\MediaStorage;
+use App\Services\Shoots\MediaEnhancementAccess;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\{Http, Queue, Storage};
+use Symfony\Component\Process\Process;
+use Tests\TestCase;
+
+class MediaEnhancementWorkerTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private MediaEnhancement $row;
+    private ShootFile $file;
+    private string $original;
+    private string $web;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Queue::fake();
+        Http::preventStrayRequests();
+        config(['media.local_disk' => 'local', 'media.tiered_storage_enabled' => false, 'media.dual_write' => false,
+            'media.r2_only' => false, 'media.read_from_r2' => false, 'services.autoenhance.api_key' => 'test',
+            'services.autoenhance.base_url' => 'https://api.autoenhance.ai', 'services.autoenhance.dev_mode' => false,
+            'services.topaz.enabled' => false]);
+        Storage::fake('local');
+        Storage::fake('media_enhancements');
+        $user = User::factory()->create(['role' => 'admin']);
+        $shoot = Shoot::factory()->create();
+        $original = UploadedFile::fake()->image('original.jpg', 80, 64);
+        $web = UploadedFile::fake()->image('web.jpg', 40, 32);
+        $this->original = file_get_contents($original->getRealPath());
+        $this->web = file_get_contents($web->getRealPath());
+        $media = app(MediaStorage::class);
+        $media->put('fixture/original.jpg', $this->original);
+        $media->put('fixture/web.jpg', $this->web);
+        $this->file = ShootFile::create(['shoot_id' => $shoot->id, 'filename' => 'kitchen.jpg', 'stored_filename' => 'original.jpg',
+            'path' => 'fixture/original.jpg', 'storage_path' => 'fixture/original.jpg', 'web_path' => 'fixture/web.jpg', 'file_type' => 'image/jpeg',
+            'mime_type' => 'image/jpeg', 'file_size' => strlen($this->original), 'media_type' => 'edited', 'workflow_stage' => 'verified',
+            'scan_status' => 'clean', 'uploaded_by' => $user->id])->fresh();
+        $this->row = MediaEnhancement::create(['user_id' => $user->id, 'shoot_id' => $shoot->id, 'shoot_file_id' => $this->file->id,
+            'source_version' => $this->file->content_version, 'kind' => 'photo', 'status' => 'pending', 'uses_free_allowance' => true]);
+        $this->mock(MediaEnhancementAccess::class, function ($access) {
+            $access->shouldReceive('canUse', 'canApply', 'canPublish')->andReturnTrue();
+        });
+    }
+
+    private function tick(): void
+    {
+        app()->call([new ProcessMediaEnhancement($this->row->id), 'handle']);
+        $this->row->refresh();
+    }
+
+    public function test_private_review_and_accept_upload_different_sources_and_only_accept_purchases(): void
+    {
+        $posts = 0;
+        $uploaded = [];
+        $downloads = [];
+        Http::fake(function (Request $request) use (&$posts, &$uploaded, &$downloads) {
+            $uri = parse_url($request->url(), PHP_URL_PATH);
+            if ($request->method() === 'POST') {
+                $id = ++$posts;
+                return Http::response(['image_id' => (string) $id, 'upload_url' => 'https://api.autoenhance.ai/uploads/'.$id]);
+            }
+            if ($request->method() === 'PUT') {
+                $uploaded[] = $request->body();
+                return Http::response([]);
+            }
+            if (str_ends_with($uri, '/enhanced')) {
+                parse_str(parse_url($request->url(), PHP_URL_QUERY), $parameters);
+                $downloads[] = $parameters['preview'];
+                return Http::response($parameters['preview'] === 'true' ? $this->web : $this->original, 200, ['Content-Type' => 'image/jpeg']);
+            }
+            return Http::response(['status' => 'processed']);
+        });
+
+        $this->tick();
+        $this->tick();
+        $this->assertSame('ready', $this->row->status);
+        $this->assertSame([$this->web], $uploaded);
+        $this->assertSame(['true'], $downloads);
+        $this->assertSame($this->web, Storage::disk('media_enhancements')->get($this->row->preview_path));
+        $this->row->update(['status' => 'applying', 'destination' => 'private']);
+        $this->tick();
+        $this->tick();
+        $this->assertSame('applied', $this->row->status);
+        $this->assertSame([$this->web, $this->original], $uploaded);
+        $this->assertSame(['true', 'false'], $downloads);
+        $this->assertSame($this->original, Storage::disk('media_enhancements')->get($this->row->final_path));
+        $this->assertDatabaseCount('shoot_file_versions', 0);
+    }
+
+    public function test_changed_source_and_unconfigured_video_never_submit(): void
+    {
+        Http::fake();
+        $this->file->update(['content_version' => $this->file->content_version + 1]);
+        $this->tick();
+        $this->assertSame('failed', $this->row->status);
+        $this->row->update(['status' => 'pending', 'kind' => 'video', 'source_version' => $this->file->fresh()->content_version]);
+        $this->tick();
+        $this->assertSame('failed', $this->row->status);
+        $this->assertStringContainsString('setup', $this->row->error);
+        Http::assertNothingSent();
+    }
+
+    public function test_ambiguous_submission_is_not_replayed_and_video_polls_existing_receipt(): void
+    {
+        config(['services.fal.key' => 'test-key', 'services.topaz.enabled' => true, 'studio.ffmpeg_path' => PHP_BINARY, 'studio.ffprobe_path' => PHP_BINARY]);
+        Http::fake(['https://queue.fal.run/topaz/upscale/requests/receipt/status' => Http::response(['status' => 'IN_QUEUE'])]);
+        $this->row->update(['status' => 'processing', 'provider_state' => ['preview' => ['started_at' => now()->timestamp]]]);
+        $this->tick();
+        $this->assertSame('failed', $this->row->status);
+        $this->assertTrue($this->row->provider_state['needs_reconciliation']);
+        Http::assertNothingSent();
+        $this->row->update(['status' => 'processing', 'kind' => 'video',
+            'provider_state' => ['preview' => ['id' => 'receipt', 'started_at' => now()->timestamp]]]);
+        (new ProcessMediaEnhancement($this->row->id))->failed(new \RuntimeException('Temporary result download failure'));
+        $this->assertTrue($this->row->fresh()->provider_state['needs_reconciliation']);
+        $this->assertSame('processing', app(TopazVideo::class)->status('receipt'));
+        Http::assertSent(fn (Request $r) => $r->method() === 'GET' && $r->hasHeader('Authorization', 'Key test-key'));
+    }
+
+    public function test_topaz_fixture_returns_a_playable_clip_with_source_audio(): void
+    {
+        config(['services.fal.key' => 'fixture-key', 'services.topaz.enabled' => true]);
+        if (! TopazVideo::enabled()) $this->markTestSkipped('The video fixture requires ffmpeg and ffprobe.');
+        $source = tempnam(sys_get_temp_dir(), 'enhance-video-');
+        $silent = tempnam(sys_get_temp_dir(), 'enhance-silent-');
+        try {
+            (new Process(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=blue:s=64x48:r=24',
+                '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '0.5', '-c:v', 'libx264', '-c:a', 'aac', '-f', 'mp4', $source]))->mustRun();
+            (new Process(['ffmpeg', '-v', 'error', '-y', '-i', $source, '-an', '-c:v', 'copy', '-f', 'mp4', $silent]))->mustRun();
+            app(MediaStorage::class)->put('fixture/video.mp4', file_get_contents($source));
+            $this->file->update(['filename' => 'tour.mp4', 'storage_path' => 'fixture/video.mp4', 'path' => 'fixture/video.mp4']);
+            $this->row->update(['kind' => 'video']);
+            Http::fake(function (Request $request) use ($silent) {
+                if ($request->method() === 'POST') {
+                    $this->assertSame('https://queue.fal.run/topaz/upscale/video/precision', $request->url());
+                    $this->assertSame('Proteus', $request['model']);
+                    $this->assertEquals(1, $request['upscale_factor']);
+                    $this->assertTrue($request['H264_output']);
+                    $this->assertTrue(\Illuminate\Support\Facades\URL::hasValidSignature(\Illuminate\Http\Request::create($request['video_url'])));
+                    return Http::response(['request_id' => 'received']);
+                }
+                if (str_ends_with($request->url(), '/status')) return Http::response(['status' => 'COMPLETED']);
+                if (str_ends_with($request->url(), '/response')) return Http::response(['video' => ['url' => 'https://test.fal.media/out.mp4']]);
+                $this->assertSame('https://test.fal.media/out.mp4', $request->url());
+                return Http::response(file_get_contents($silent), 200, ['Content-Type' => 'video/mp4']);
+            });
+            $this->tick();
+            $this->assertSame('ready', $this->row->status);
+            $path = Storage::disk('media_enhancements')->path($this->row->preview_path);
+            $probe = new Process(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type,width,height,avg_frame_rate', '-of', 'json', $path]);
+            $probe->mustRun();
+            $streams = collect(json_decode($probe->getOutput(), true, flags: JSON_THROW_ON_ERROR)['streams']);
+            $this->assertNotNull($streams->firstWhere('codec_type', 'audio'));
+            $video = $streams->firstWhere('codec_type', 'video');
+            $this->assertSame([64, 48, '24/1'], [$video['width'], $video['height'], $video['avg_frame_rate']]);
+            $this->row->update(['destination' => 'private', 'status' => 'applying']);
+            $this->tick();
+            $this->assertSame($this->row->preview_path, $this->row->final_path);
+            Http::assertSentCount(4);
+        } finally {
+            @unlink($source);
+            @unlink($silent);
+        }
+    }
+}
+
