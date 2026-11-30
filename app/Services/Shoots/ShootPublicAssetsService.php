@@ -86,8 +86,10 @@ class ShootPublicAssetsService
             $shoot = app(ShootUnitTourScope::class)->projectPublic($shoot, $unit);
             $reconcilePayments = false;
         }
-        $assets = $this->buildPublicAssets($shoot, $reconcilePayments);
         $isBranded = $type === 'branded';
+        $isHistoricalImport = (bool) data_get($shoot->external_booking_payload, 'legacy_migration.released_to_history', false);
+        $historicalMls = $isHistoricalImport && ! $isBranded;
+        $assets = $this->buildPublicAssets($shoot, $reconcilePayments, $historicalMls);
         // Content the owner switched off for this page is removed before any
         // source is resolved, so no fallback below can bring it back. The
         // saved links stay on the shoot and in the dashboard.
@@ -162,23 +164,8 @@ class ShootPublicAssetsService
             $matterportMlsUrl = null;
         }
 
-        $isHistoricalImport = (bool) data_get($shoot->external_booking_payload, 'legacy_migration.released_to_history', false);
         $assets['historical_import'] = $isHistoricalImport;
-        if ($isHistoricalImport && ! $isBranded) {
-            // The export attests only explicitly labelled unbranded videos for MLS.
-            // Other imported videos remain available in branded tours and client downloads.
-            $unbrandedVideos = $shoot->files->where('media_type', 'video')
-                ->whereIn('workflow_stage', [ShootFile::STAGE_COMPLETED, ShootFile::STAGE_VERIFIED])
-                ->reject(fn (ShootFile $file) => $file->isBlockedFromDelivery())
-                ->filter(fn (ShootFile $file) => collect(data_get($file->metadata, 'labels', []))
-                    ->contains(fn ($label) => is_string($label) && preg_match('/\\bunbranded\\b/i', $label)))
-                ->map(fn (ShootFile $file) => $this->resolvePublicAssetFileUrl($file))
-                ->filter()->unique()->values()->all();
-            // Narrow the already published, delivery-ordered set. Starting over
-            // from all files would expose unpublished uploads and lose ordering.
-            $assets['videos'] = array_values(array_filter(
-                $assets['videos'], fn ($url) => in_array($url, $unbrandedVideos, true)
-            ));
+        if ($historicalMls) {
             $videoUrl ??= $assets['videos'][0] ?? null;
         }
         if ($videoHidden) {
@@ -688,7 +675,7 @@ class ShootPublicAssetsService
      *   measured at ~5.5s on a shoot with an open balance - far too slow for the
      *   link-preview endpoint the edge hits on every page view.
      */
-    protected function buildPublicAssets(Shoot $shoot, bool $reconcilePayments = true): array
+    protected function buildPublicAssets(Shoot $shoot, bool $reconcilePayments = true, bool $historicalMls = false): array
     {
         abort_if($shoot->isImportDraft(), 404);
 
@@ -754,11 +741,6 @@ class ShootPublicAssetsService
                 continue;
             }
 
-            $url = $this->resolvePublicAssetFileUrl($file);
-            if (!$url) {
-                continue;
-            }
-
             $type = strtolower((string) $file->file_type);
             $isImage = str_starts_with($type, 'image/');
             $isVideo = str_starts_with($type, 'video/');
@@ -770,6 +752,15 @@ class ShootPublicAssetsService
                 } elseif (in_array($extension, ['mp4', 'mov', 'avi', 'webm', 'ogg'], true)) {
                     $isVideo = true;
                 }
+            }
+
+            // The export attests individual files. A signed URL can change between two reads.
+            if ($historicalMls && $isVideo && ! $this->isAttestedHistoricalMlsVideo($file)) {
+                continue;
+            }
+            $url = $this->resolvePublicAssetFileUrl($file);
+            if (!$url) {
+                continue;
             }
 
             if ($isImage) {
@@ -806,6 +797,14 @@ class ShootPublicAssetsService
                 'cubicasa' => null,
             ],
         ];
+    }
+
+    private function isAttestedHistoricalMlsVideo(ShootFile $file): bool
+    {
+        return $file->media_type === 'video'
+            && in_array($file->workflow_stage, [ShootFile::STAGE_COMPLETED, ShootFile::STAGE_VERIFIED], true)
+            && collect(data_get($file->metadata, 'labels', []))
+                ->contains(fn ($label) => is_string($label) && preg_match('/\bunbranded\b/i', $label));
     }
 
     /** Keep legacy photos[] while giving gallery strips their actual small renditions. */

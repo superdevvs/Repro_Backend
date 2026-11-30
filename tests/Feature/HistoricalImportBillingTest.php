@@ -3,6 +3,7 @@ namespace Tests\Feature;
 
 use App\Models\{Invoice,Service,Shoot,User};
 use App\Services\{InvoiceService,PayoutReportService,EditorPayoutService};
+use App\Services\Media\MediaDownloadUrl;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\{DB,Http,Mail,Notification,Queue};
@@ -132,6 +133,14 @@ class HistoricalImportBillingTest extends TestCase
                 'metadata' => ['labels' => [$label]],
             ]);
         }
+        // Cross a one-second signing boundary every time the real signer issues a link.
+        $this->app->instance(MediaDownloadUrl::class, new class extends MediaDownloadUrl {
+            public function signed(string $key, int $ttl, ?string $filename = null, bool $download = true): string
+            {
+                \Illuminate\Support\Carbon::setTestNow(now()->addSecond());
+                return parent::signed($key, $ttl, $filename, $download);
+            }
+        });
         $service = app(\App\Services\Shoots\ShootPublicAssetsService::class);
         $branded = $service->buildTypedPublicAssets($shoot->fresh(), 'branded', false);
         $this->assertCount(3, $branded['videos']);
