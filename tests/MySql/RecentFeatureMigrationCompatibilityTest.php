@@ -29,7 +29,7 @@ final class RecentFeatureMigrationCompatibilityTest extends TestCase
         ])]);
         DB::setDefaultConnection($probe);
         Schema::clearResolvedInstance('db.schema');
-        $tables = ['editor_payouts', 'shoot_guest_shares', 'message_reactions', 'message_send_receipts', 'message_media',
+        $tables = ['media_enhancements', 'editor_payouts', 'shoot_guest_shares', 'message_reactions', 'message_send_receipts', 'message_media',
             'mobile_device_preferences', 'mobile_assistant_actions', 'shoot_service_earning_snapshots',
             'personal_access_tokens', 'shoots', 'users'];
         $ownsTables = false;
@@ -50,12 +50,14 @@ final class RecentFeatureMigrationCompatibilityTest extends TestCase
                 '2026_11_12_120000_create_mobile_assistant_actions_table',
                 '2026_11_13_040000_create_mobile_device_preferences_table',
                 '2026_11_14_010000_create_messaging_media_tables',
-                '2026_11_14_150000_create_shoot_guest_shares_table'] as $name) {
+                '2026_11_14_150000_create_shoot_guest_shares_table',
+                '2026_11_30_120000_create_media_enhancements'] as $name) {
                 (require database_path('migrations/'.$name.'.php'))->up();
             }
 
             $columns = ['shoot_service_earning_snapshots' => ['shoot_id', 'recipient_id', 'removed_by'],
                 'mobile_assistant_actions' => ['user_id'],
+                'media_enhancements' => ['user_id'],
                 'mobile_device_preferences' => ['personal_access_token_id', 'user_id'],
                 'message_media' => ['user_id'], 'message_send_receipts' => ['user_id'],
                 'message_reactions' => ['user_id'], 'shoot_guest_shares' => ['shoot_id', 'created_by']];
@@ -68,6 +70,8 @@ final class RecentFeatureMigrationCompatibilityTest extends TestCase
             $date = '2026-11-22 00:00:00';
             $uuid = '00000000-0000-4000-8000-000000000042';
             $rows = [
+                'media_enhancements' => ['user_id' => 43, 'shoot_id' => 42, 'shoot_file_id' => 999,
+                    'source_version' => 1, 'kind' => 'photo', 'uses_free_allowance' => true],
                 'shoot_service_earning_snapshots' => ['shoot_id' => 42, 'shoot_service_id' => 999,
                     'recipient_id' => 42, 'removed_by' => 43, 'scheduled_date' => '2026-11-22',
                     'earned_at' => $date, 'amount' => '123.45', 'snapshot' => '{"original_service_id":999}'],
@@ -99,7 +103,7 @@ final class RecentFeatureMigrationCompatibilityTest extends TestCase
             DB::table('personal_access_tokens')->insert(['id' => 42]);
             DB::table('mobile_device_preferences')->insert($rows['mobile_device_preferences']);
             DB::table('users')->where('id', 43)->delete();
-            foreach (['mobile_assistant_actions', 'mobile_device_preferences', 'message_send_receipts', 'message_reactions', 'shoot_guest_shares'] as $table) {
+            foreach (['media_enhancements', 'mobile_assistant_actions', 'mobile_device_preferences', 'message_send_receipts', 'message_reactions', 'shoot_guest_shares'] as $table) {
                 $this->assertSame(0, DB::table($table)->count(), 'User deletion must cascade: '.$table);
             }
             $this->assertSame(1, DB::table('message_media')->count());

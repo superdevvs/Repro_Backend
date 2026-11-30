@@ -185,6 +185,7 @@
     "listing_studio_trial_counters": {"class": "A"},
     "listing_studio_trial_guard": {"class": "A"},
     "listing_studio_uploads": {"class": "A"},
+    "media_enhancements": {"class": "A"},
     "message_channels": {"class": "A"},
     "message_media": {"class": "A"},
     "message_reactions": {"class": "A"},

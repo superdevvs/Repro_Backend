@@ -3894,6 +3894,32 @@ CREATE TABLE `listing_studio_uploads` (
   CONSTRAINT `fk_listing_studio_uploads_1_6852d350e685` FOREIGN KEY (`client_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin ROW_FORMAT=DYNAMIC;
 /*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `media_enhancements`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `media_enhancements` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `user_id` bigint NOT NULL,
+  `shoot_id` bigint unsigned NOT NULL,
+  `shoot_file_id` bigint unsigned NOT NULL,
+  `source_version` int unsigned NOT NULL,
+  `kind` varchar(10) COLLATE utf8mb4_0900_bin NOT NULL,
+  `status` varchar(16) COLLATE utf8mb4_0900_bin NOT NULL DEFAULT 'pending',
+  `uses_free_allowance` tinyint(1) NOT NULL,
+  `destination` varchar(12) COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `provider_state` json DEFAULT NULL,
+  `preview_path` varchar(255) COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `final_path` varchar(255) COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `version_id` char(36) COLLATE utf8mb4_0900_bin DEFAULT NULL,
+  `error` text COLLATE utf8mb4_0900_bin,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `media_enhance_quota` (`user_id`,`kind`,`uses_free_allowance`,`status`),
+  KEY `media_enhance_source` (`user_id`,`shoot_id`,`shoot_file_id`,`source_version`),
+  CONSTRAINT `media_enhancements_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+/*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `message_channels`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
@@ -9468,4 +9494,5 @@ INSERT INTO `migrations` (`id`,`migration`,`batch`) VALUES
 (425,'2026_11_21_100000_create_standing_editor_notes_table',196),
 (426,'2026_11_22_120200_preserve_iguide_lab_project_deletion',196),
 (427,'2026_11_22_180000_preserve_full_iguide_case_labels',196),
-(428,'2026_11_25_140000_add_replay_identity_to_recruit_application_receipts',196);
+(428,'2026_11_25_140000_add_replay_identity_to_recruit_application_receipts',196),
+(429,'2026_11_30_120000_create_media_enhancements',197);
