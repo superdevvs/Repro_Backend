@@ -47,6 +47,28 @@ class LeftoverTransactionCleanupTest extends TestCase
         config(['database.repro_leftover_transactions' => $mode]);
     }
 
+    public function test_completion_events_reach_later_listeners_when_no_transaction_leaks(): void
+    {
+        $job = $this->job();
+        $task = new ScheduledEvent(Mockery::mock(EventMutex::class), 'php artisan inspire');
+        $failure = new RuntimeException('Synthetic failure');
+        $pairs = [
+            [new JobProcessing('database', $job), new JobProcessed('database', $job)],
+            [new JobProcessing('database', $job), new JobExceptionOccurred('database', $job, $failure)],
+            [new ScheduledTaskStarting($task), new ScheduledTaskFinished($task, 0.1)],
+            [new ScheduledTaskStarting($task), new ScheduledTaskFailed($task, $failure)],
+        ];
+        foreach ($pairs as [$started, $finished]) {
+            $received = [];
+            app('events')->listen($finished::class, function ($event) use (&$received): void {
+                $received[] = $event;
+            });
+            event($started);
+            event($finished);
+            $this->assertSame([$finished], $received, $finished::class);
+        }
+    }
+
     public function test_a_job_that_leaves_a_transaction_open_is_rolled_back_to_its_starting_depth(): void
     {
         $this->useMode('rollback');

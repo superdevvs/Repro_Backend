@@ -36,13 +36,15 @@ final class LeftoverTransactions
     public function register(Dispatcher $events): void
     {
         $events->listen(JobProcessing::class, fn (JobProcessing $event) => $this->started($event->job));
-        $events->listen([JobProcessed::class, JobExceptionOccurred::class],
-            fn ($event) => $this->finished($event->job, 'A queued job', ['job' => $event->job->resolveName()]));
+        $events->listen([JobProcessed::class, JobExceptionOccurred::class], function ($event): void {
+            $this->finished($event->job, 'A queued job', ['job' => $event->job->resolveName()]);
+        });
         $events->listen(JobFailed::class, fn (JobFailed $event) => $this->failed($event->job));
         $events->listen(Looping::class, fn () => $this->settleAll('Something before this worker loop'));
         $events->listen(ScheduledTaskStarting::class, fn (ScheduledTaskStarting $event) => $this->started($event->task));
-        $events->listen([ScheduledTaskFinished::class, ScheduledTaskFailed::class],
-            fn ($event) => $this->finished($event->task, 'A scheduled task', ['task' => $event->task->getSummaryForDisplay()]));
+        $events->listen([ScheduledTaskFinished::class, ScheduledTaskFailed::class], function ($event): void {
+            $this->finished($event->task, 'A scheduled task', ['task' => $event->task->getSummaryForDisplay()]);
+        });
     }
 
     public function started(object $unit): void
