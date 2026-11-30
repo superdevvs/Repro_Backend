@@ -168,6 +168,8 @@ class MysqlReopenTests(unittest.TestCase):
                      expected_engine="mysql", activation_raw=self.host.path("activation").read_bytes())
 
     def test_a_stale_pool_cannot_reopen_mysql(self):
+        original = self.host.pool_started.stat()
+        self.addCleanup(os.utime, self.host.pool_started, ns=(original.st_atime_ns, original.st_mtime_ns))
         before_switch = self.host.record("switch_record")["switch_at"] - 1
         os.utime(self.host.pool_started, (before_switch, before_switch))
         with self.assertRaisesRegex(UnsafeCutover, "OPcache started before"):
