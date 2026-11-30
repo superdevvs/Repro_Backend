@@ -148,6 +148,7 @@ class MediaEnhancementWorkerTest extends TestCase
                     $this->assertSame('Proteus', $request['model']);
                     $this->assertEquals(1, $request['upscale_factor']);
                     $this->assertTrue($request['H264_output']);
+                    $this->assertTrue(\Illuminate\Support\Facades\URL::hasValidSignature(\Illuminate\Http\Request::create($request['video_url'])));
                     return Http::response(['request_id' => 'received']);
                 }
                 if (str_ends_with($request->url(), '/status')) return Http::response(['status' => 'COMPLETED']);
@@ -158,10 +159,12 @@ class MediaEnhancementWorkerTest extends TestCase
             $this->tick();
             $this->assertSame('ready', $this->row->status);
             $path = Storage::disk('media_enhancements')->path($this->row->preview_path);
-            $probe = new Process(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', $path]);
+            $probe = new Process(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type,width,height,avg_frame_rate', '-of', 'json', $path]);
             $probe->mustRun();
-            $this->assertStringContainsString('video', $probe->getOutput());
-            $this->assertStringContainsString('audio', $probe->getOutput());
+            $streams = collect(json_decode($probe->getOutput(), true, flags: JSON_THROW_ON_ERROR)['streams']);
+            $this->assertNotNull($streams->firstWhere('codec_type', 'audio'));
+            $video = $streams->firstWhere('codec_type', 'video');
+            $this->assertSame([64, 48, '24/1'], [$video['width'], $video['height'], $video['avg_frame_rate']]);
             $this->row->update(['destination' => 'private', 'status' => 'applying']);
             $this->tick();
             $this->assertSame($this->row->preview_path, $this->row->final_path);
