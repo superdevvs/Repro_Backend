@@ -62,6 +62,23 @@ class WebsiteLedgerExportTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare(capture, replay | {'rows': replay['rows'][1:]})
 
+    def test_office_email_with_the_same_booking_reference_needs_its_own_receiver_effect(self):
+        notification = dict(self.rows[0], producer='booking_notification', state='uncertain', request='{"type":"booking"}')
+        booking = dict(self.rows[0], state='pending')
+        self.source.write_text(json.dumps({'site_commit': 'a'*40, 'freeze_sha256': 'b'*64, 'rows': [booking, notification]}))
+        summary = self.run_export()
+        capture = protected_ledger(self.dir/'capture.json', summary['capture_sha256'])
+        self.assertEqual(summary['counts'], {'booking': 1, 'booking_notification': 1})
+        references = json.loads((self.dir/'references.json').read_text())['rows']
+        self.assertEqual(references, [{'producer': p, 'reference': booking['reference']} for p in ('booking', 'booking_notification')])
+        rows = [r | {'verified_business_effects': 1} for r in capture['rows']]
+        replay = capture | {'schema': 'repro.website-replay.v1', 'rows': rows}
+        self.assertEqual(compare(capture, replay)['producer_counts']['booking_notification'], 1)
+        for wrong in (rows[:1], [rows[0], rows[1] | {'verified_business_effects': 0}],
+                      [rows[0], rows[1] | {'verified_business_effects': 2}]):
+            with self.assertRaises(ValueError):
+                compare(capture, replay | {'rows': wrong})
+
     def test_refuses_to_overwrite_and_rejects_unknown_producers_or_duplicates(self):
         self.run_export()
         with self.assertRaises(FileExistsError):

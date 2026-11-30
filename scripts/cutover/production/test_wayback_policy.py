@@ -79,7 +79,8 @@ class HeldInitializationTests(unittest.TestCase):
             cli.dispatch(cli.arguments(["init"]), self.runner, self.adapter)
         self.assertHeld()
 
-        def verify_fpm(*args):
+        def verify_fpm(*args, started_after):
+            self.assertIsNone(started_after)
             self.assertHeld()
             with self.assertRaises(ControllerBusy), self.journal.acquire():
                 self.fail("initialization released control during the private FastCGI check")
@@ -145,7 +146,8 @@ class HeldInitializationTests(unittest.TestCase):
             self.init()
         self.adapter.paths["policy"].write_bytes(self.adapter.policy_raw)
 
-        def replace_file(*args):
+        def replace_file(*args, started_after):
+            self.assertIsNone(started_after)
             replacement = self.adapter.database.with_suffix(".other")
             replacement.write_bytes(self.adapter.database.read_bytes())
             replacement.replace(self.adapter.database)

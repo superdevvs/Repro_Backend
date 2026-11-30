@@ -202,7 +202,11 @@ SYSTEMCTL = RECORD + """try:
         settings = json.load(stream)
 except FileNotFoundError:
     settings = {{}}
-sys.exit(settings.get("systemctl", {{}}).get(sys.argv[1] if len(sys.argv) > 1 else "", 0))
+verb = sys.argv[1] if len(sys.argv) > 1 else ""
+code = settings.get("systemctl", {{}}).get(verb, 0)
+if code == 0 and verb == "restart" and sys.argv[2:] == [{unit!r}]:
+    os.utime({pool_started!r})
+sys.exit(code)
 """
 RUNUSER = RECORD + """os.execv("/usr/sbin/runuser", ["/usr/sbin/runuser", *sys.argv[1:]])
 """
@@ -421,6 +425,7 @@ class FpmStandIn:
         listener.listen(8)
         listener.settimeout(0.1)
         self.listener = listener
+        self.host.pool_started.touch()
         self.thread = threading.Thread(target=self.serve, args=(listener,), daemon=True)
         self.thread.start()
 
@@ -462,7 +467,7 @@ class FpmStandIn:
         report = {"version": 1, "probe": "fpm-engine", "ok": True, "sapi": "fpm-fcgi", "pid": os.getpid(),
                   **engine_report(config, path, {"server_uuid": self.host.target}, process),
                   # A pool that started now, with an empty OPcache (design 3.2 step 9).
-                  "opcache": {**OPCACHE, "start_time": int(time.time())}, "elapsed_ms": 4}
+                  "opcache": {**OPCACHE, "start_time": int(self.host.pool_started.stat().st_mtime)}, "elapsed_ms": 4}
         report = _changed(report, settings.get("changes", {}))
         if "ok" not in settings.get("changes", {}):
             report["ok"] = not report["problems"]
@@ -584,7 +589,8 @@ class PrepareHost:
     def _programs(self):
         self.php_path = self._program("php", FAKE_PHP)
         self.recorders = self.etc / "recorders.json"
-        self._program("systemctl", SYSTEMCTL, settings=str(self.recorders))
+        self.pool_started = self.root / "fpm" / "pool-start"
+        self._program("systemctl", SYSTEMCTL, settings=str(self.recorders), pool_started=str(self.pool_started), unit=UNIT)
         self._program("runuser", RUNUSER)
         self.identity_fields = self.etc / "identity-fields.json"
         self._program("identity-probe", IDENTITY_PROBE, fields=str(self.identity_fields))
@@ -2797,6 +2803,8 @@ if code == 0 and sys.argv[2:] == [{unit!r}]:
     with open({fpm!r}) as stream:
         fpm = json.load(stream)
     if verb in ("start", "restart"):
+        if verb == "restart" or not fpm["running"]:
+            os.utime({pool_started!r})
         fpm["running"] = True
     elif verb == "stop":
         fpm["running"] = False
@@ -2873,7 +2881,7 @@ class UndoHost(PrepareHost):
         self.fpm_state = self.etc / "fpm.json"
         self.fpm_state.write_text(json.dumps({"running": True, "reloads": []}), encoding="utf-8")
         self._program("systemctl", FPM_SYSTEMCTL, settings=str(self.recorders), fpm=str(self.fpm_state), unit=UNIT,
-                      app=str(self.app))
+                      app=str(self.app), pool_started=str(self.pool_started))
         self._program("fpm-stop", FPM_STOP, fpm=str(self.fpm_state))
         self._program("fpm-drain", FPM_DRAIN, report=json.dumps(drain_report("drained")))
         self.business = self.etc / "business"

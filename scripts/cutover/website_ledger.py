@@ -1,6 +1,6 @@
 """Turn a read-only website export into the operator replay ledger (P2-06).
 
-The website exports, read-only, every booking, contact and recruiting row that
+The website exports, read-only, each booking, office booking notification, contact and recruiting row that
 was saved during or near the freeze, with its exact original request encoding
 (see docs/mysql-lanes/producer-replay.md for the export query). This keeps only
 rows the website has not confirmed and writes three new files:
@@ -22,7 +22,8 @@ from pathlib import Path
 from scripts.cutover.runner import is_sha256
 
 # The only states that need no replay. Everything else goes to the ledger.
-SETTLED = {'booking': {'confirmed'}, 'contact': {'delivered'}, 'recruiting': {'delivered'}}
+SETTLED = {'booking': {'confirmed'}, 'contact': {'delivered'}, 'recruiting': {'delivered'},
+           'booking_notification': {'delivered'}}
 
 
 def require(condition, message):
@@ -76,7 +77,7 @@ def export(source, capture_path, private_path, references_path):
         csv.writer(handle).writerows(lines)
 
     write_new(references_path, json.dumps({'rows': [{'producer': row['producer'], 'reference': row['reference']}
-                                                    for row in pending if row['producer'] in ('booking', 'contact')]}))
+                                                    for row in pending if row['producer'] in ('booking', 'contact', 'booking_notification')]}))
 
     counts = {}
     for row in pending:

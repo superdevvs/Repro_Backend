@@ -29,7 +29,7 @@ class CrmWebsiteLedger extends Command
     protected $signature = 'crm:website-ledger
         {--sqlite= : Path to a SQLite copy of the Dashboard database (opened read-only)}
         {--connection= : Or a configured connection with a read-only account}
-        {--references= : JSON file {"rows":[{"producer":"booking|contact","reference":"..."}]} from the website export}
+        {--references= : JSON file {"rows":[{"producer":"booking|booking_notification|contact","reference":"..."}]} from the website export}
         {--since= : Only list reference-less website bookings created after this time (ISO 8601)}
         {--show-references : Include the raw references; by default only their SHA-256 is printed}
         {--json : Print the report as JSON}';
@@ -58,7 +58,7 @@ class CrmWebsiteLedger extends Command
         try {
             $rows = [];
             foreach ($references as [$producer, $reference]) {
-                $rows[] = $producer === 'booking' ? $this->booking($db, $reference) : $this->contact($db, $reference);
+                $rows[] = $producer === 'booking' ? $this->booking($db, $reference) : $this->email($db, $producer, $reference);
             }
             $manual = $this->withoutReference($db, $since);
         } finally {
@@ -92,7 +92,7 @@ class CrmWebsiteLedger extends Command
         foreach ($data['rows'] as $row) {
             $producer = $row['producer'] ?? null;
             $reference = strtolower(trim((string) ($row['reference'] ?? '')));
-            if (! in_array($producer, ['booking', 'contact'], true) || $reference === '' || strlen($reference) > 120) {
+            if (! in_array($producer, ['booking', 'contact', 'booking_notification'], true) || $reference === '' || strlen($reference) > 120) {
                 return null;
             }
             $out[] = [$producer, $reference];
@@ -157,9 +157,10 @@ class CrmWebsiteLedger extends Command
             'email_status' => $this->emailStatus($db, 'booking', $reference), 'crm_receipt' => $this->receipt($db, 'booking', $reference)];
     }
 
-    private function contact(ConnectionInterface $db, string $reference): array
+    private function email(ConnectionInterface $db, string $producer, string $reference): array
     {
-        $status = $this->emailStatus($db, 'contact', $reference);
+        $type = $producer === 'booking_notification' ? 'booking' : 'contact';
+        $status = $this->emailStatus($db, $type, $reference);
         $disposition = match ($status) {
             'delivered' => 'delivered',
             'sending', 'uncertain' => 'uncertain',
@@ -167,8 +168,9 @@ class CrmWebsiteLedger extends Command
             default => 'not_delivered',
         };
 
-        return $this->identity('contact', $reference) + ['disposition' => $disposition, 'email_status' => $status,
-            'crm_receipt' => $this->receipt($db, 'inquiry', $reference)];
+        $row = $this->identity($producer, $reference) + ['disposition' => $disposition, 'email_status' => $status];
+
+        return $producer === 'contact' ? $row + ['crm_receipt' => $this->receipt($db, 'inquiry', $reference)] : $row;
     }
 
     private function emailStatus(ConnectionInterface $db, string $type, string $reference): ?string

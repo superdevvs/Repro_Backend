@@ -1330,7 +1330,7 @@ class ProductionAdapterTests(unittest.TestCase):
             adapter.refresh()
             # The gate remains closed and names the right UUID. Advance only its position
             # after the new SQLite workers start, immediately before public opening.
-            self.fpm_probe.side_effect = lambda *args: setattr(live, "return_value", advanced)
+            self.fpm_probe.side_effect = lambda *args, **kwargs: setattr(live, "return_value", advanced)
             before = len(self.commands())
             with self.assertRaisesRegex(UnsafeCutover, "coordinate changed"):
                 adapter.reopen()
@@ -1373,7 +1373,8 @@ class ProductionAdapterTests(unittest.TestCase):
             self.assertEqual("sqlite", expected["engine"])
             events.append(("profile", ingress.exists()))
 
-        def fastcgi(expected, deadline):
+        def fastcgi(expected, deadline, *, started_after):
+            self.assertIsNone(started_after)
             self.assertEqual(["start"], self.commands()[-1])
             self.assertEqual(SQLITE_CONFIG["route_sha256"], expected["route_sha256"])
             events.append(("fastcgi", ingress.exists()))

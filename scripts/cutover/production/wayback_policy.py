@@ -95,7 +95,7 @@ def held_preflight(adapter, lease):
     expected = adapter._sqlite_reopen_checks({"phase": "planned"})
     deadline = adapter.clock() + adapter.config["command_seconds"]
     adapter._run(adapter.config["commands"]["fpm_start"], deadline)
-    adapter._fastcgi_probe(expected, deadline)
+    adapter._fastcgi_probe(expected, deadline, started_after=None)
     guard.require(adapter.observe().sealed("sqlite"), "Restored-host fence changed while starting FPM")
     require_clean_sidecars(adapter.database)
     guard.require(file_stamp(adapter.database) == before, "The restored SQLite file changed during the application check")

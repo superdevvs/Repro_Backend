@@ -1402,11 +1402,11 @@ class ProductionAdapter:
                 "group": context["group"], "cwd": context["cwd"], "umask": context["umask"], "env": context["env"],
                 **values, "ok": True}
 
-    def _fastcgi_probe(self, expected: dict, deadline: float, *, started_after: int | None = None) -> dict:
+    def _fastcgi_probe(self, expected: dict, deadline: float, *, started_after: int | None) -> dict:
         """fpm-engine.php through FPM's own socket (design 5.3), once the socket of step 9's FPM listens (bounded by
         FPM_SOCKET_SECONDS: step 9 does not wait for it). prepare's step 11 gives started_after, its switch_at, so
-        the pool must have started after step 8's build (evidence.fastcgi_check, review D11R-4); a reopen has no such
-        build and checks the SAPI and OPcache state only."""
+        the pool must have started at or after the recorded switch. MySQL reopen uses that same switch time.
+        SQLite reopen has no corresponding MySQL build and checks the SAPI and OPcache state only."""
         socket_path = self.config["fpm"]["socket"]
         limit = min(deadline, self.clock() + FPM_SOCKET_SECONDS)
         not_listening = f"The FPM socket {socket_path} is still not listening before the step 9 deadline"
@@ -2372,7 +2372,7 @@ class ProductionAdapter:
                 self._run(commands["queue_resume"] + [queue], deadline)
             for argv in commands["start_workers"]:
                 self._run(argv, deadline)
-            self._fastcgi_probe(expected, deadline)
+            self._fastcgi_probe(expected, deadline, started_after=None)
             if recovery is not None:
                 wayback_policy.first_reopen(self, state)
             _write_atomic(self.paths["ingress_open"], {"version": 1, "engine": "sqlite"}, 0o644)

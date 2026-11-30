@@ -186,7 +186,7 @@ def reopen(adapter, *, hold_scheduler: bool) -> None:
             for argv in commands["start_workers"]:
                 adapter._run(argv, deadline)
             worker_start.verify(adapter.proc, adapter.config["writer_processes"], switch_at)
-            adapter._fastcgi_probe(expected, deadline)
+            adapter._fastcgi_probe(expected, deadline, started_after=switch_at)
             _require(adapter._verify_authority("mysql") == (journal, proof), "MySQL authority changed during reopening")
             live(adapter, state, opened=False)
             _require(adapter._protected(adapter.paths["wrappers"], "active profiles") == mysql_profiles,

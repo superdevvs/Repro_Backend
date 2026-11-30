@@ -121,10 +121,11 @@ class MysqlReopenTests(unittest.TestCase):
         return check
 
     def fpm(self, actual):
-        def probe(expected, deadline):
+        def probe(expected, deadline, *, started_after):
             self.step("fastcgi")
             self.assertFalse(self.host.path("ingress_open").exists())
-            return actual(expected, deadline)
+            self.assertEqual(started_after, self.host.record("switch_record")["switch_at"])
+            return actual(expected, deadline, started_after=started_after)
         return probe
 
     def run_command(self, actual):
@@ -165,6 +166,14 @@ class MysqlReopenTests(unittest.TestCase):
         guard.verify(self.adapter.policy_raw, self.journal.path.read_bytes(), self.host.path("evidence").read_bytes(),
                      machine_sha=self.adapter._machine_sha(), boot_id=self.adapter.boot_id(), action="deploy",
                      expected_engine="mysql", activation_raw=self.host.path("activation").read_bytes())
+
+    def test_a_stale_pool_cannot_reopen_mysql(self):
+        before_switch = self.host.record("switch_record")["switch_at"] - 1
+        os.utime(self.host.pool_started, (before_switch, before_switch))
+        with self.assertRaisesRegex(UnsafeCutover, "OPcache started before"):
+            cli.dispatch(cli.arguments(["reopen"]), self.runner, self.adapter)
+        self.assertFalse(self.host.path("ingress_open").exists())
+        self.assertFalse(self.host.path("scheduler_release").exists())
 
     def test_failure_at_each_step_closes_again_with_sqlite_wrappers(self):
         for fail in ("status", "token", "smoke", "replay1", "resume", "start", "workers fresh", "fastcgi",

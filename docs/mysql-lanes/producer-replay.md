@@ -101,6 +101,9 @@ production needs its own approval.
    run, from the repository root,
    `python3 -B -m scripts.cutover.website_ledger --export <export.json> --capture <capture.json> --private-csv <private.csv> --references <refs.json>`
    (the three output paths must be new).
+   Use `booking_notification` for the office email and `booking` for the shoot,
+   even when both have the same reference. The email needs its own captured request
+   and receiver disposition. An existing shoot cannot settle an uncertain email.
    Then `php artisan crm:website-ledger --sqlite=<copy> --references=<refs.json> --json`,
    where `<copy>` is a fresh online backup of the live SQLite file.
    `config/database.php` defines no read-only connection, so

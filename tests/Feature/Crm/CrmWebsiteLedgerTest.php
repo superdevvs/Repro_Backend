@@ -196,6 +196,25 @@ class CrmWebsiteLedgerTest extends CrmTestCase
         $this->assertSame(0, $exit, 'Every website booking is settled.');
     }
 
+    public function test_confirmed_booking_and_office_notification_have_independent_dispositions(): void
+    {
+        [$refs] = $this->seedLedger();
+        $reference = $refs['confirmed'];
+        $path = $this->directory.'/office-references.json';
+        file_put_contents($path, json_encode(['rows' => [
+            ['producer' => 'booking', 'reference' => $reference],
+            ['producer' => 'booking_notification', 'reference' => $reference],
+        ]]));
+        foreach (['uncertain', 'delivered'] as $status) {
+            DB::table('website_email_deliveries')->where('type', 'booking')->where('reference', $reference)->update(['status' => $status]);
+            Artisan::call('crm:website-ledger', ['--connection' => DB::getDefaultConnection(), '--references' => $path, '--json' => true]);
+            $rows = collect(json_decode(Artisan::output(), true)['rows'])->keyBy('producer');
+            $this->assertSame('in_dashboard', $rows['booking']['disposition']);
+            $this->assertSame($status, $rows['booking_notification']['disposition']);
+            $this->assertSame($rows['booking']['reference_sha256'], $rows['booking_notification']['reference_sha256']);
+        }
+    }
+
     public function test_it_refuses_to_run_without_a_database_or_references(): void
     {
         [$refs] = $this->seedLedger();

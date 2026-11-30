@@ -9,7 +9,7 @@ from pathlib import Path
 from scripts.cutover.runner import is_sha256
 
 
-PRODUCERS = {'contact', 'booking', 'recruiting'}
+PRODUCERS = {'contact', 'booking', 'recruiting', 'booking_notification'}
 IDENTITY = {'site_commit', 'freeze_sha256'}
 COMMON = {'producer', 'reference_sha256', 'payload_sha256', 'attachment_sha256s'}
 
@@ -50,7 +50,8 @@ def compare(capture, replay):
             and is_sha256(capture['freeze_sha256'])
             and all(capture[name] == replay[name] for name in IDENTITY), 'Website release or freeze differs')
     require(before.keys() == after.keys(), 'Capture and replay references differ')
-    counts = Counter(dict.fromkeys(PRODUCERS, 0))
+    # Preserve the summary shape for earlier three-producer captures.
+    counts = Counter(dict.fromkeys(('contact', 'booking', 'recruiting'), 0))
     for key, source in before.items():
         result = after[key]
         require(source['payload_sha256'] == result['payload_sha256'], 'The replay payload differs from capture')
