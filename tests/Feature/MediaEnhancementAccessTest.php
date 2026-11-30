@@ -251,6 +251,23 @@ class MediaEnhancementAccessTest extends TestCase
         }
     }
 
+    public function test_photo_preview_reports_the_recorded_worker_phase_on_poll(): void
+    {
+        Sanctum::actingAs($this->manager);
+        $url = $this->routeFor();
+        $id = $this->postJson($url)->assertAccepted()->assertJsonPath('data.job.phase', 'queued')->json('data.job.id');
+        $poll = $url.'?job_id='.$id;
+        $job = MediaEnhancement::findOrFail($id);
+        $state = $job->provider_state + ['photo_phase' => 'merging'];
+        $job->update(['status' => 'processing', 'provider_state' => $state]);
+        $this->getJson($poll)->assertOk()->assertJsonPath('data.job.phase', 'merging');
+        $job->update(['provider_state' => $state + ['preview' => ['started_at' => now()->timestamp]]]);
+        $this->getJson($poll)->assertOk()->assertJsonPath('data.job.phase', 'enhancing')->assertJsonMissingPath('data.job.provider_state');
+        $job->update(['status' => 'ready']);
+        $this->getJson($poll)->assertOk()->assertJsonMissingPath('data.job.phase');
+        Queue::assertPushed(ProcessMediaEnhancement::class, 1);
+    }
+
     public function test_legacy_untagged_burst_is_inferred_and_unrelated_ids_are_rejected(): void
     {
         $this->shoot->update(['bracket_mode' => null]);

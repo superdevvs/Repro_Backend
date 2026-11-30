@@ -142,12 +142,23 @@ class MediaEnhancementRequests
         $pro = $this->access->hasPro($user);
 
         $available = in_array($job?->status, ['ready', 'applying', 'applied'], true) || $this->enabled($kind);
+        $details = $job?->only(['id', 'shoot_file_id', 'status', 'error', 'version_id']);
+        if ($job) {
+            $details['can_retry'] = ! data_get($job->provider_state, 'needs_reconciliation');
+            if ($kind === 'photo' && in_array($job->status, ['pending', 'processing'], true)) {
+                $details['phase'] = match (true) {
+                    isset($job->provider_state['preview']['started_at']) => 'enhancing',
+                    ($job->provider_state['photo_phase'] ?? null) === 'merging' => 'merging',
+                    $job->status === 'processing' => 'enhancing',
+                    default => 'queued',
+                };
+            }
+        }
         return ['kind' => $kind, 'enabled' => $available, 'pro' => $pro,
             ...($kind === 'video' ? ['max_duration_seconds' => TopazVideo::maxDurationSeconds($pro)] : []),
             'limit' => $pro ? null : self::LIMITS[$kind], 'remaining' => $pro ? null : $this->remaining($user, $kind),
             'can_apply' => true,
             'destination' => $job?->destination ?? ($this->access->canPublish($user, $file->shoot, $file) ? 'version' : 'private'),
-            'job' => $job ? $job->only(['id', 'shoot_file_id', 'status', 'error', 'version_id'])
-                + ['can_retry' => ! data_get($job->provider_state, 'needs_reconciliation')] : null];
+            'job' => $details];
     }
 }
