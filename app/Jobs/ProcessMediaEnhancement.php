@@ -6,13 +6,14 @@ use App\Exceptions\FalTerminalException;
 use App\Exceptions\EnhancementInputException;
 use App\Models\{MediaEnhancement, Shoot, ShootFile, ShootFileVersion, User};
 use App\Services\MediaEnhance\{PhotoEnhancement, TopazVideo};
-use App\Services\Shoots\{MediaEnhancementAccess, MediaVersionPublisher};
+use App\Services\Shoots\{MediaEnhancementAccess, MediaEnhancementStack, MediaVersionPublisher};
 use App\Support\LockedWrite;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\{Cache, Log, Storage};
 use Illuminate\Support\Str;
 
@@ -25,9 +26,17 @@ class ProcessMediaEnhancement implements ShouldQueue
     public int $timeout = 600;
     public array $backoff = [8, 20, 45];
 
-    public function __construct(public int $enhancementId) { $this->onQueue('default'); }
+    public function __construct(public int $enhancementId, bool $stackedPhoto = false)
+    {
+        if ($stackedPhoto) {
+            $this->timeout = 1800;
+            $this->onConnection(config('services.fal.workspace_queue_connection', 'studio'))->onQueue('studio');
+        } else {
+            $this->onQueue('default');
+        }
+    }
 
-    public function handle(PhotoEnhancement $photos, TopazVideo $videos, MediaEnhancementAccess $access, MediaVersionPublisher $publisher): void
+    public function handle(PhotoEnhancement $photos, TopazVideo $videos, MediaEnhancementAccess $access, MediaEnhancementStack $stacks, MediaVersionPublisher $publisher): void
     {
         $lock = Cache::lock('media-enhancement:'.$this->enhancementId, $this->timeout + 10);
         if (! $lock->get()) { $this->release(10); return; }
@@ -44,10 +53,8 @@ class ProcessMediaEnhancement implements ShouldQueue
                 $this->update($row, ['version_id' => $version->id, 'status' => 'applied', 'error' => null]);
                 return;
             }
-            if (! $this->allowed($row, $user, $shoot, $file, $access, $apply)) {
-                $this->reject($row, 'The source or your access has changed. Reopen the current file.');
-                return;
-            }
+            $members = $this->sources($row, $user, $shoot, $file, $access, $stacks, $apply);
+            $freshSources = fn () => $this->sources($row, $user->fresh(), $shoot->fresh(), $file->fresh(), $access, $stacks, $apply);
 
             $phase = $apply ? 'final' : 'preview';
             $video = $row->kind === 'video';
@@ -64,13 +71,15 @@ class ProcessMediaEnhancement implements ShouldQueue
             }
             if (! $receipt) {
                 // Persist intent before the network call. An ambiguous timeout must never resubmit it.
-                $beforeSubmission = function () use (&$state, $phase, $row, $apply) {
+                $beforeSubmission = function () use (&$state, $phase, $row, $apply, $video, $freshSources) {
+                    // HDR fusion can take minutes, during which an exposure can be regrouped, hidden or replaced.
+                    if (! $video) $freshSources();
                     $state[$phase] = ['started_at' => now()->timestamp];
                     $this->update($row, ['status' => $apply ? 'applying' : 'processing', 'provider_state' => $state]);
                 };
                 // The reservation records the requesting account's entitlement, including on jobs enqueued before duration tiers.
                 $submitted = $video ? $videos->submit($file, $beforeSubmission, $videoProvider, $state['workspace'] ?? '', ! $row->uses_free_allowance)
-                    : $photos->submit($file, ! $apply, $beforeSubmission);
+                    : $photos->submit($file, $members, ! $apply, $beforeSubmission);
                 $receipt = $state[$phase] += $submitted;
                 $this->update($row, ['provider_state' => $state]);
             }
@@ -98,11 +107,14 @@ class ProcessMediaEnhancement implements ShouldQueue
                     }
                     return;
                 }
+                if (! $video && $apply) $freshSources(); // The full-size Autoenhance download can spend a credit.
                 $path = $this->storeResult($row, $file, $receipt['id'], $apply, $photos, $videos);
-            }
-            if (! $this->allowed($row, $user->fresh(), $shoot->fresh(), $file->fresh(), $access, $apply)) {
-                $this->reject($row, 'The source or your access has changed. Reopen the current file.');
-                return;
+                try {
+                    $members = $freshSources();
+                } catch (EnhancementInputException $e) {
+                    Storage::disk('media_enhancements')->delete($path);
+                    throw $e;
+                }
             }
             if (! $apply) {
                 $this->update($row, ['status' => 'ready', 'preview_path' => $path, 'error' => null]);
@@ -113,7 +125,8 @@ class ProcessMediaEnhancement implements ShouldQueue
             if ($row->destination === 'version') {
                 $name = pathinfo($file->filename, PATHINFO_FILENAME).($video ? '.mp4' : '.jpg');
                 $version = $publisher->stage($file, Storage::disk('media_enhancements')->path($path), $name, $row->source_version, $user,
-                    $requestKey, ['origin' => 'ai', 'ai_editing_metadata' => ['service' => 'enhance', 'provider' => $video ? 'topaz' : 'autoenhance']]);
+                    $requestKey, ['origin' => 'ai', 'ai_editing_metadata' => ['service' => 'enhance', 'provider' => $video ? 'topaz' : 'autoenhance']]
+                    + ($video ? [] : ['raw_enhancement_id' => $row->id, 'source_versions' => $members->pluck('content_version', 'id')->all()]));
             }
             $this->update($row, ['status' => 'applied', 'version_id' => $version?->id, 'error' => null]);
         } catch (EnhancementInputException $e) {
@@ -125,12 +138,25 @@ class ProcessMediaEnhancement implements ShouldQueue
         }
     }
 
-    private function allowed(MediaEnhancement $row, ?User $user, ?Shoot $shoot, ?ShootFile $file, MediaEnhancementAccess $access, bool $apply): bool
+    private function sources(MediaEnhancement $row, ?User $user, ?Shoot $shoot, ?ShootFile $file, MediaEnhancementAccess $access,
+        MediaEnhancementStack $stacks, bool $apply): Collection
     {
-        if (! $user || ! $shoot || ! $file || (int) $file->content_version !== (int) $row->source_version) return false;
-        if (! $apply) return $access->canUse($user, $shoot, $file);
-        return $access->canApply($user, $shoot, $file) && ($row->destination === 'private' ||
-            ($row->destination === 'version' && $access->canPublish($user, $shoot, $file)));
+        if (! $user || ! $shoot || ! $file || (int) $file->content_version !== (int) $row->source_version) {
+            throw new EnhancementInputException('The source or your access has changed. Reopen the current file.');
+        }
+        if ($apply && (! $access->canApply($user, $shoot, $file) || ! match ($row->destination) {
+            'private' => true, 'version' => $access->canPublish($user, $shoot, $file), default => false,
+        })) {
+            throw new EnhancementInputException('You can no longer save this enhancement.');
+        }
+        if ($row->kind === 'video') {
+            if (! $apply && ! $access->canUse($user, $shoot, $file)) {
+                throw new EnhancementInputException('The source or your access has changed. Reopen the current file.');
+            }
+            return collect([$file]);
+        }
+        return $stacks->forJob($row, $user, $shoot, $file)
+            ?? throw new EnhancementInputException('The raw photo stack or your access has changed. Reopen the current file.');
     }
 
     private function storeResult(MediaEnhancement $row, ShootFile $file, string $id, bool $apply, PhotoEnhancement $photos, TopazVideo $videos): string

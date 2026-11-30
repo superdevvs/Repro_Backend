@@ -114,7 +114,8 @@ class RawThumbnailService
 
                 if ($jpegData && strlen($jpegData) >= self::MIN_THUMBNAIL_SIZE) {
                     file_put_contents($output, $jpegData);
-                    if ($this->isValidThumbnail($output)) {
+                    clearstatcache(true, $output);
+                    if ($this->isValidThumbnail($output) && (@getimagesize($output)[2] ?? null) === IMAGETYPE_JPEG) {
                         Log::info('RawThumbnailService: Extracted full-size JPEG via exiftool', [
                             'source' => basename($sourcePath),
                             'tag' => $tag,
@@ -133,10 +134,11 @@ class RawThumbnailService
                 '%s %s -quality 92 %s',
                 $convertCmd,
                 escapeshellarg($sourcePath . '[0]'),
-                escapeshellarg($output)
+                escapeshellarg('jpeg:'.$output)
             );
             exec($cmd, $out, $code);
-            if ($code === 0 && $this->isValidThumbnail($output)) {
+            clearstatcache(true, $output);
+            if ($code === 0 && $this->isValidThumbnail($output) && (@getimagesize($output)[2] ?? null) === IMAGETYPE_JPEG) {
                 Log::info('RawThumbnailService: Extracted full-size JPEG via ImageMagick', [
                     'source' => basename($sourcePath),
                 ]);

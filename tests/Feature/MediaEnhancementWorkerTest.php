@@ -3,10 +3,11 @@
 namespace Tests\Feature;
 
 use App\Jobs\ProcessMediaEnhancement;
-use App\Models\{MediaEnhancement, Shoot, ShootFile, User};
+use App\Models\{MediaEnhancement, Shoot, ShootFile, ShootFileVersion, User};
 use App\Services\MediaEnhance\TopazVideo;
 use App\Services\Media\MediaStorage;
-use App\Services\Shoots\MediaEnhancementAccess;
+use App\Services\Shoots\{MediaEnhancementAccess, MediaEnhancementStack};
+use App\Services\Studio\HdrExposureFusion;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\UploadedFile;
@@ -45,12 +46,13 @@ class MediaEnhancementWorkerTest extends TestCase
         $media->put('fixture/web.jpg', $this->web);
         $this->file = ShootFile::create(['shoot_id' => $shoot->id, 'filename' => 'kitchen.jpg', 'stored_filename' => 'original.jpg',
             'path' => 'fixture/original.jpg', 'storage_path' => 'fixture/original.jpg', 'web_path' => 'fixture/web.jpg', 'file_type' => 'image/jpeg',
-            'mime_type' => 'image/jpeg', 'file_size' => strlen($this->original), 'media_type' => 'edited', 'workflow_stage' => 'verified',
+            'mime_type' => 'image/jpeg', 'file_size' => strlen($this->original), 'media_type' => 'raw', 'workflow_stage' => 'todo',
             'scan_status' => 'clean', 'uploaded_by' => $user->id])->fresh();
         $this->row = MediaEnhancement::create(['user_id' => $user->id, 'shoot_id' => $shoot->id, 'shoot_file_id' => $this->file->id,
             'source_version' => $this->file->content_version, 'kind' => 'photo', 'status' => 'pending', 'uses_free_allowance' => true]);
         $this->mock(MediaEnhancementAccess::class, function ($access) {
             $access->shouldReceive('canUse', 'canApply', 'canPublish')->andReturnTrue();
+            $access->shouldReceive('kind')->andReturn('photo');
         });
     }
 
@@ -58,6 +60,81 @@ class MediaEnhancementWorkerTest extends TestCase
     {
         app()->call([new ProcessMediaEnhancement($this->row->id), 'handle']);
         $this->row->refresh();
+    }
+
+    private function makeBracket(): ShootFile
+    {
+        $this->file->update(['bracket_group' => 1, 'sequence' => 1]);
+        $second = $this->file->replicate();
+        $second->forceFill(['filename' => 'kitchen-2.jpg', 'storage_path' => 'fixture/second.jpg', 'path' => 'fixture/second.jpg', 'sequence' => 2])->save();
+        app(MediaStorage::class)->put('fixture/second.jpg', $this->web);
+        $this->file->shoot->update(['bracket_mode' => 2]);
+        $snapshot = app(MediaEnhancementStack::class)->snapshot(collect([$this->file->fresh(), $second->fresh()]));
+        $this->row->update(['provider_state' => ['photo_stack' => $snapshot]]);
+        return $second;
+    }
+
+    public function test_stack_uses_each_original_in_order_and_reuses_one_merged_upload_for_review_and_export(): void
+    {
+        $second = $this->makeBracket();
+        $merged = UploadedFile::fake()->image('fused.jpg', 76, 60)->getContent();
+        $this->mock(HdrExposureFusion::class)->shouldReceive('merge')->once()->andReturnUsing(function ($frames, $maxEdge) use ($merged) {
+            $this->assertNull($maxEdge);
+            $this->assertSame([$this->original, $this->web], iterator_to_array($frames));
+            return $merged;
+        });
+        $uploads = [];
+        $downloads = [];
+        Http::fake(function (Request $request) use (&$uploads, &$downloads) {
+            if ($request->method() === 'POST') return Http::response(['image_id' => 'one-hdr', 'upload_url' => 'https://api.autoenhance.ai/uploads/hdr']);
+            if ($request->method() === 'PUT') {
+                $uploads[] = $request->body();
+                return Http::response([]);
+            }
+            if (str_ends_with(parse_url($request->url(), PHP_URL_PATH), '/enhanced')) {
+                parse_str(parse_url($request->url(), PHP_URL_QUERY), $params);
+                $downloads[] = $params['preview'];
+                return Http::response($this->original, 200, ['Content-Type' => 'image/jpeg']);
+            }
+            return Http::response(['status' => 'processed']);
+        });
+        $this->tick();
+        $this->tick();
+        $this->assertSame('ready', $this->row->status);
+        $this->assertSame(['true'], $downloads);
+        $this->row->update(['status' => 'applying', 'destination' => 'version']);
+        $this->tick();
+        $this->tick();
+        $this->assertSame('applied', $this->row->status);
+        $this->assertSame([$merged], $uploads);
+        $this->assertSame(['true', 'false'], $downloads);
+        $this->assertSame('one-hdr', $this->row->provider_state['final']['id']);
+        $version = ShootFileVersion::findOrFail($this->row->version_id);
+        $this->assertNull($version->target_file_id, 'A merged edit must never overwrite a raw exposure.');
+        $this->assertSame([$this->file->id => 1, $second->id => 1], $version->metadata['source_versions']);
+        $second->update(['bracket_group' => 2]);
+        $version->update(['status' => 'ready']);
+        app(\App\Services\Shoots\MediaVersionPublisher::class)->publish($version);
+        $this->assertSame('source_changed', $version->fresh()->error_code);
+        $this->assertSame(2, ShootFile::where('shoot_id', $this->row->shoot_id)->count());
+        $job = new ProcessMediaEnhancement($this->row->id, true);
+        $this->assertSame('studio', $job->queue);
+        $this->assertSame(config('services.fal.workspace_queue_connection'), $job->connection);
+        Http::assertSentCount(6);
+    }
+
+    public function test_an_exposure_changed_during_fusion_is_rejected_before_provider_intent_or_upload(): void
+    {
+        $second = $this->makeBracket();
+        $this->mock(HdrExposureFusion::class)->shouldReceive('merge')->once()->andReturnUsing(function () use ($second) {
+            $second->increment('content_version');
+            return $this->original;
+        });
+        Http::fake();
+        $this->tick();
+        $this->assertSame('failed', $this->row->status);
+        $this->assertArrayNotHasKey('preview', $this->row->provider_state);
+        Http::assertNothingSent();
     }
 
     public function test_private_review_and_accept_upload_different_sources_and_only_accept_purchases(): void

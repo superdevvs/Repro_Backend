@@ -10,7 +10,8 @@ use Symfony\Component\Process\Process;
 
 class HdrExposureFusion
 {
-    public function merge(array $sources): string
+    /** Studio previews are bounded. Pass null to merge the original exposures at their decoded resolution. */
+    public function merge(iterable $sources, ?int $maxEdge = 4096): string
     {
         $finder = new ExecutableFinder;
         $align = $finder->find('align_image_stack');
@@ -24,20 +25,23 @@ class HdrExposureFusion
             $inputs = [];
             $images = ImageManager::gd();
             foreach ($sources as $index => $bytes) {
-                $image = $images->read($bytes)->orient()->scaleDown(width: 4096, height: 4096);
+                $image = $images->read($bytes)->orient();
+                if ($maxEdge !== null) $image->scaleDown(width: $maxEdge, height: $maxEdge);
                 $path = $directory.'/source-'.$index.'.png';
                 $image->toPng()->save($path);
+                unset($image);
                 $inputs[] = $path;
             }
             $prefix = $directory.'/aligned-';
-            $this->run([$align, '-a', $prefix, '-C', '-m', '--use-given-order', ...$inputs]);
+            $timeout = $maxEdge === null ? 600 : 240;
+            $this->run([$align, '-a', $prefix, '-C', '-m', '--use-given-order', ...$inputs], $timeout);
             $aligned = glob($prefix.'*.tif') ?: [];
             sort($aligned);
-            if (count($aligned) !== count($sources)) {
+            if (count($aligned) !== count($inputs)) {
                 throw new RuntimeException('HDR alignment did not produce all exposures.');
             }
             $output = $directory.'/merged.png';
-            $this->run([$enfuse, '--exposure-weight=1', '--saturation-weight=0.2', '--contrast-weight=0.2', '--output='.$output, ...$aligned]);
+            $this->run([$enfuse, '--exposure-weight=1', '--saturation-weight=0.2', '--contrast-weight=0.2', '--output='.$output, ...$aligned], $timeout);
 
             return (string) $images->read($output)->toJpeg(96);
         } finally {
@@ -45,8 +49,8 @@ class HdrExposureFusion
         }
     }
 
-    protected function run(array $command): void
+    protected function run(array $command, int $timeout): void
     {
-        (new Process($command, null, ['OMP_NUM_THREADS' => '2'], null, 240))->mustRun();
+        (new Process($command, null, ['OMP_NUM_THREADS' => '2'], null, $timeout))->mustRun();
     }
 }

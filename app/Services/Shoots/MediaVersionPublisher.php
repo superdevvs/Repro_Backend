@@ -3,6 +3,7 @@
 namespace App\Services\Shoots;
 
 use App\Jobs\ProcessMediaVersion;
+use App\Models\MediaEnhancement;
 use App\Models\ShootFile;
 use App\Models\ShootFileVersion;
 use App\Models\User;
@@ -67,7 +68,8 @@ class MediaVersionPublisher
                     && (! $target || (app(ShootUploadTargetPolicy::class)->accepts($target, $video ? 'video' : 'photo', 'edited')
                         && app(ShootUploadTargetPolicy::class)->canUploadFamilies($shoot, $actor, $target, [$video ? 'video' : 'photo']))), 403, 'Your editing assignment changed before this replacement was saved.');
             }
-            $raw = $fresh->workflow_stage === ShootFile::STAGE_TODO;
+            // Lightbox photo edits originate from a raw exposure, including legacy files without a workflow stage.
+            $raw = $fresh->workflow_stage === ShootFile::STAGE_TODO || isset($metadata['raw_enhancement_id']);
             $version = ShootFileVersion::create(['id' => $id, 'shoot_id' => $source->shoot_id, 'source_file_id' => $source->id,
                 'target_file_id' => $raw ? null : $source->id, 'expected_version' => $expectedVersion, 'request_key' => $requestKey,
                 'sha256' => $hash, 'status' => 'queued', 'snapshot' => $snapshot, 'metadata' => $metadata + ['source_was_raw' => $raw, 'requested_version' => $expectedVersion, 'source_service_id' => $source->shoot_service_id],
@@ -107,6 +109,16 @@ class MediaVersionPublisher
             if (($target && ($target->workflow_stage === ShootFile::STAGE_TODO || $target->is_hidden)) || $source->is_hidden) {
                 $version->update(['status' => 'failed', 'error_code' => 'source_unavailable', 'error' => 'The source is no longer available for this edit. The returned bytes are preserved.']);
                 return $version;
+            }
+            if (isset($version->metadata['raw_enhancement_id']) && empty($version->metadata['save_as_copy'])) {
+                $enhancement = MediaEnhancement::find($version->metadata['raw_enhancement_id']);
+                $user = User::find($version->created_by);
+                if (! $enhancement || ! $user || ! $source->shoot
+                    || ! app(MediaEnhancementStack::class)->forJob($enhancement, $user, $source->shoot, $source)) {
+                    $version->update(['status' => 'conflict', 'error_code' => 'source_changed',
+                        'error' => 'The source exposures changed before the edited photo was published. Review the returned edit.']);
+                    return $version;
+                }
             }
             $sourcesChanged = collect($version->metadata['source_versions'] ?? [])->contains(function ($expected, $id) {
                 $file = ShootFile::find($id);

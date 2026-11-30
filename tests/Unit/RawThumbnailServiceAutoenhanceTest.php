@@ -60,6 +60,29 @@ class RawThumbnailServiceAutoenhanceTest extends TestCase
     }
 
     #[Test]
+    public function its_imagemagick_fallback_writes_jpeg_even_when_the_temporary_paths_have_no_extension(): void
+    {
+        $finder = new \Symfony\Component\Process\ExecutableFinder;
+        if (! $finder->find('magick') && ! $finder->find('convert')) $this->markTestSkipped('Requires ImageMagick.');
+        // A source without an embedded JPEG exercises the same conversion path as a camera DNG.
+        $source = tempnam(sys_get_temp_dir(), 'raw-decode-test-');
+        $image = imagecreatetruecolor(640, 480);
+        for ($x = 0; $x < 640; $x++) {
+            imageline($image, $x, 0, 639 - $x, 479, ($x * 130433) % 0xffffff);
+        }
+        imagepng($image, $source);
+        $jpeg = null;
+        try {
+            $jpeg = $this->service->extractFullSizeJpeg($source);
+            $this->assertNotNull($jpeg);
+            $this->assertSame([640, 480, IMAGETYPE_JPEG], array_slice(getimagesize($jpeg), 0, 3));
+        } finally {
+            unlink($source);
+            if ($jpeg) unlink($jpeg);
+        }
+    }
+
+    #[Test]
     public function it_detects_unsupported_high_efficiency_nef_and_extracts_a_valid_jpeg(): void
     {
         $image = imagecreatetruecolor(1200, 800);
