@@ -51,11 +51,9 @@ class ProcessMediaEnhancement implements ShouldQueue
 
             $phase = $apply ? 'final' : 'preview';
             $video = $row->kind === 'video';
-            if ($video && ! TopazVideo::enabled()) {
-                $this->reject($row, 'Video enhancement is awaiting provider setup.');
-                return;
-            }
             $state = $row->provider_state ?? [];
+            // Older video jobs were submitted exclusively to fal.
+            $videoProvider = $state['provider'] ?? 'fal';
             $receipt = $state[$phase] ?? null;
             // If preview used the original, download the full export for the same provider ID.
             if (! $receipt && $apply && ! empty($state['preview']['original'])) {
@@ -70,7 +68,8 @@ class ProcessMediaEnhancement implements ShouldQueue
                     $state[$phase] = ['started_at' => now()->timestamp];
                     $this->update($row, ['status' => $apply ? 'applying' : 'processing', 'provider_state' => $state]);
                 };
-                $submitted = $video ? $videos->submit($file, $beforeSubmission) : $photos->submit($file, ! $apply, $beforeSubmission);
+                $submitted = $video ? $videos->submit($file, $beforeSubmission, $videoProvider, $state['workspace'] ?? '')
+                    : $photos->submit($file, ! $apply, $beforeSubmission);
                 $receipt = $state[$phase] += $submitted;
                 $this->update($row, ['provider_state' => $state]);
             }
@@ -81,8 +80,11 @@ class ProcessMediaEnhancement implements ShouldQueue
             $path = $apply ? $row->final_path : $row->preview_path;
             if (! $path && $video && $apply) $path = $row->preview_path; // Already a verified full-size MP4.
             if (! $path) {
-                $provider = $video ? $videos : $photos;
-                $status = $provider->status($receipt['id']);
+                $status = $video ? $videos->status($receipt['id'], $videoProvider, $receipt['workspace'] ?? '') : $photos->status($receipt['id']);
+                if ($status === 'unresolved') {
+                    $this->ambiguous($row);
+                    return;
+                }
                 if ($status === 'failed') {
                     $this->reject($row, 'The provider could not enhance this file.');
                     return;
@@ -139,7 +141,7 @@ class ProcessMediaEnhancement implements ShouldQueue
             $disk->put($path, $photos->jpeg($id, ! $apply));
         } else {
             $path = $name.'.mp4';
-            $temp = $videos->download($id, $file);
+            $temp = $videos->download($id, $file, $row->provider_state['provider'] ?? 'fal', $row->provider_state['preview']['workspace'] ?? '');
             try {
                 $stream = fopen($temp, 'rb');
                 try { $disk->put($path, $stream); } finally { fclose($stream); }

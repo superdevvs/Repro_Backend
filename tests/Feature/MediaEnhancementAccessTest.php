@@ -75,6 +75,30 @@ class MediaEnhancementAccessTest extends TestCase
         $this->getJson($url)->assertOk()->assertJsonPath('data.remaining', 10);
     }
 
+    public function test_ultra_reserves_workspace_and_enforces_one_active_job_across_users(): void
+    {
+        $workspace = '22222222-2222-4222-8222-222222222222';
+        config(['services.topaz.enabled' => true, 'services.topaz.provider' => 'higgsfield',
+            'services.topaz.higgsfield_workspace' => $workspace, 'services.topaz.higgsfield_concurrency' => 1,
+            'services.topaz.ffmpeg_path' => PHP_BINARY, 'services.topaz.ffprobe_path' => PHP_BINARY]);
+        $this->mock(\App\Services\MediaEnhance\HiggsfieldConnection::class, fn ($connection) => $connection->shouldReceive('connected')->andReturn(true));
+        $file = $this->newFile(['filename' => 'tour.mp4', 'file_type' => 'video/mp4']);
+        $url = $this->routeFor($file);
+        Sanctum::actingAs($this->client);
+        $id = $this->postJson($url)->assertAccepted()->assertJsonPath('data.remaining', 0)->json('data.job.id');
+        $row = MediaEnhancement::findOrFail($id);
+        $this->assertSame(['provider' => 'higgsfield', 'workspace' => $workspace], $row->provider_state);
+        $this->postJson($url)->assertAccepted()->assertJsonPath('data.job.id', $id);
+        Sanctum::actingAs($this->manager);
+        $this->postJson($url)->assertStatus(429);
+        $this->getJson($url)->assertJsonPath('data.remaining', 1);
+        $row->update(['status' => 'ready', 'preview_path' => 'private/ready.mp4']);
+        $this->postJson($url)->assertAccepted();
+        config(['services.topaz.enabled' => false]);
+        Sanctum::actingAs($this->client);
+        $this->getJson($url)->assertOk()->assertJsonPath('data.enabled', true);
+    }
+
     public function test_results_follow_the_account_and_revoked_file_access_and_never_publish_a_client_copy(): void
     {
         Storage::fake('media_enhancements');

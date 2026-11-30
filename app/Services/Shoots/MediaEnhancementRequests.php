@@ -60,9 +60,19 @@ class MediaEnhancementRequests
 
             $pro = $this->access->hasPro($user);
             abort_if(! $pro && $this->remaining($user, $kind) < 1, 422, 'Your free enhancements for this media type are used.');
+            $provider = $kind === 'video' ? TopazVideo::selectedProvider() : null;
+            $providerState = $provider ? ['provider' => $provider] : null;
+            if ($provider === 'higgsfield') {
+                $providerState['workspace'] = config('services.topaz.higgsfield_workspace');
+                // This runs inside the same retried SQLite transaction as the reservation.
+                $inFlight = MediaEnhancement::where('kind', 'video')->whereIn('status', ['pending', 'processing'])
+                    ->where('provider_state->provider', 'higgsfield')->count();
+                abort_if($inFlight >= config('services.topaz.higgsfield_concurrency'), 429, 'Video enhancement is busy. Try again shortly.');
+            }
             $job = MediaEnhancement::create([
                 'user_id' => $user->id, 'shoot_id' => $file->shoot_id, 'shoot_file_id' => $file->id,
                 'source_version' => $file->content_version, 'kind' => $kind, 'status' => 'pending', 'uses_free_allowance' => ! $pro,
+                'provider_state' => $providerState,
             ]);
             ProcessMediaEnhancement::dispatch($job->id)->beforeCommit();
 
@@ -93,7 +103,8 @@ class MediaEnhancementRequests
         $kind = $this->access->kind($file);
         $pro = $this->access->hasPro($user);
 
-        return ['kind' => $kind, 'enabled' => $this->enabled($kind), 'pro' => $pro,
+        $available = ($kind === 'video' && in_array($job?->status, ['ready', 'applying', 'applied'], true)) || $this->enabled($kind);
+        return ['kind' => $kind, 'enabled' => $available, 'pro' => $pro,
             'limit' => $pro ? null : self::LIMITS[$kind], 'remaining' => $pro ? null : $this->remaining($user, $kind),
             'can_apply' => true,
             'destination' => $job?->destination ?? ($this->access->canPublish($user, $file->shoot, $file) ? 'version' : 'private'),

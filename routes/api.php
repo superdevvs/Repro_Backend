@@ -1643,3 +1643,4 @@ Route::middleware(['auth:sanctum', 'role:admin,superadmin', 'permission:accounti
 });
 
 require __DIR__.'/listing-studio-processing.php';
+require __DIR__.'/higgsfield-connection.php';
