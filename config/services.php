@@ -284,6 +284,10 @@ return [
     ],
 
     // fal.ai Listing Video Generation Integration
+    'topaz' => [
+        'enabled' => env('MEDIA_ENHANCE_TOPAZ_ENABLED', false),
+    ],
+
     'fal' => [
         'key' => env('FAL_KEY'),
         'model' => env('FAL_MODEL', 'fal-ai/wan-pro/image-to-video'),
