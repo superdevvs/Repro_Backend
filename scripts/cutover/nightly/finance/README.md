@@ -7,7 +7,7 @@ The nightly finance step takes the dated SQLite snapshot, its digest, the exact 
 Build the worker packet from the reviewed tooling checkout and a full, reachable application commit. This command uses local files and writes a new archive. Review its printed SHA-256. The packet includes the application archive, its embedded Git commit, the fixed driver wheel and the worker code. Supply a separately verified archive with `vendor/` containing the production dependencies in that commit's `composer.lock`. The worker compares every package version and source/dist reference with the lock.
 
 ```sh
-python3 scripts/cutover/nightly/finance/package.py \
+python3 -B scripts/cutover/nightly/finance/package.py \
   --repo /local/backend --release "$REVIEWED_RELEASE" \
   --wheel /private/pymysql-1.1.2-py3-none-any.whl --output /private/finance-worker.tar.gz
 ```
