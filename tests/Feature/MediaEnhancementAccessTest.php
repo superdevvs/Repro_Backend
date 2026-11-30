@@ -53,7 +53,8 @@ class MediaEnhancementAccessTest extends TestCase
     {
         Sanctum::actingAs($this->client);
         $url = $this->routeFor();
-        $this->getJson($url)->assertOk()->assertJsonPath('data.remaining', 10)->assertJsonPath('data.destination', 'private');
+        $this->getJson($url)->assertOk()->assertJsonPath('data.remaining', 10)->assertJsonPath('data.destination', 'private')
+            ->assertJsonMissingPath('data.max_duration_seconds');
         $id = $this->postJson($url)->assertAccepted()->assertJsonPath('data.remaining', 9)->json('data.job.id');
         $this->postJson($url)->assertAccepted()->assertJsonPath('data.job.id', $id)->assertJsonPath('data.remaining', 9);
         Queue::assertPushed(ProcessMediaEnhancement::class, 1);
@@ -68,7 +69,8 @@ class MediaEnhancementAccessTest extends TestCase
         }
         $this->postJson($url)->assertUnprocessable();
         $video = $this->newFile(['filename' => 'Tour.mp4', 'file_type' => 'video/mp4', 'media_type' => 'video']);
-        $this->getJson($this->routeFor($video))->assertOk()->assertJsonPath('data.remaining', 1)->assertJsonPath('data.enabled', false);
+        $this->getJson($this->routeFor($video))->assertOk()->assertJsonPath('data.remaining', 1)->assertJsonPath('data.enabled', false)
+            ->assertJsonPath('data.max_duration_seconds', 15);
         $this->postJson($this->routeFor($video))->assertConflict();
         $this->assertDatabaseMissing('media_enhancements', ['kind' => 'video']);
         Sanctum::actingAs($this->manager);
@@ -85,13 +87,14 @@ class MediaEnhancementAccessTest extends TestCase
         $file = $this->newFile(['filename' => 'tour.mp4', 'file_type' => 'video/mp4']);
         $url = $this->routeFor($file);
         Sanctum::actingAs($this->client);
-        $id = $this->postJson($url)->assertAccepted()->assertJsonPath('data.remaining', 0)->json('data.job.id');
+        $id = $this->postJson($url)->assertAccepted()->assertJsonPath('data.remaining', 0)
+            ->assertJsonPath('data.max_duration_seconds', 15)->json('data.job.id');
         $row = MediaEnhancement::findOrFail($id);
         $this->assertSame(['provider' => 'higgsfield', 'workspace' => $workspace], $row->provider_state);
         $this->postJson($url)->assertAccepted()->assertJsonPath('data.job.id', $id);
         Sanctum::actingAs($this->manager);
         $this->postJson($url)->assertStatus(429);
-        $this->getJson($url)->assertJsonPath('data.remaining', 1);
+        $this->getJson($url)->assertJsonPath('data.remaining', 1)->assertJsonPath('data.max_duration_seconds', 15);
         $row->update(['status' => 'ready', 'preview_path' => 'private/ready.mp4']);
         $this->postJson($url)->assertAccepted();
         config(['services.topaz.enabled' => false]);
@@ -130,6 +133,8 @@ class MediaEnhancementAccessTest extends TestCase
 
     public function test_only_current_paid_live_pro_or_studio_is_unmetered(): void
     {
+        config(['services.topaz.provider' => 'higgsfield', 'services.topaz.higgsfield_max_seconds' => 300]);
+        $video = $this->routeFor($this->newFile(['filename' => 'Tour.mp4', 'file_type' => 'video/mp4']));
         $plan = ListingStudioSubscription::create(['client_id' => $this->client->id,
             'stripe_account_id' => 'acct_example', 'livemode' => false, 'stripe_customer_id' => 'cus_owner',
             'stripe_subscription_id' => 'sub_owner', 'stripe_price_id' => 'price_pro', 'plan_code' => 'pro', 'plan_name' => 'Pro',
@@ -137,12 +142,20 @@ class MediaEnhancementAccessTest extends TestCase
             'current_period_start' => now()->subDay(), 'current_period_end' => now()->addDays(29)]);
         Sanctum::actingAs($this->client);
         $this->getJson($this->routeFor())->assertOk()->assertJsonPath('data.pro', false);
+        $this->getJson($video)->assertOk()->assertJsonPath('data.max_duration_seconds', 15);
         $plan->update(['livemode' => true]);
         $this->postJson($this->routeFor())->assertAccepted()->assertJsonPath('data.pro', true)->assertJsonPath('data.remaining', null);
+        $this->getJson($video)->assertOk()->assertJsonPath('data.max_duration_seconds', 120);
         $plan->update(['plan_code' => 'studio']);
         $this->getJson($this->routeFor())->assertOk()->assertJsonPath('data.pro', true);
+        $this->getJson($video)->assertOk()->assertJsonPath('data.max_duration_seconds', 120);
+        config(['services.topaz.higgsfield_max_seconds' => 60]);
+        $this->getJson($video)->assertOk()->assertJsonPath('data.max_duration_seconds', 60);
+        config(['services.topaz.provider' => 'fal']);
+        $this->getJson($video)->assertOk()->assertJsonPath('data.max_duration_seconds', 120);
         $plan->update(['current_period_end' => now()->subMinute()]);
         $this->getJson($this->routeFor())->assertOk()->assertJsonPath('data.pro', false)->assertJsonPath('data.remaining', 10);
+        $this->getJson($video)->assertOk()->assertJsonPath('data.max_duration_seconds', 15);
     }
 
     public function test_version_changes_and_non_photographic_sources_are_rejected(): void

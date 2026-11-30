@@ -174,5 +174,34 @@ class MediaEnhancementWorkerTest extends TestCase
             @unlink($silent);
         }
     }
+
+    public function test_fal_keeps_its_provider_settings_and_enforces_the_requesting_accounts_tier(): void
+    {
+        config(['services.fal.key' => 'fixture-key', 'services.topaz.enabled' => true, 'services.topaz.provider' => 'fal',
+            'services.topaz.higgsfield_max_seconds' => 1]);
+        if (! TopazVideo::enabled()) $this->markTestSkipped('Requires ffmpeg and ffprobe.');
+        $source = tempnam(sys_get_temp_dir(), 'enhance-tier-');
+        try {
+            (new Process(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=blue:s=64x48:r=1',
+                '-t', '16', '-c:v', 'libx264', '-f', 'mp4', $source]))->mustRun();
+            app(MediaStorage::class)->put('fixture/tier.mp4', file_get_contents($source));
+        } finally {
+            @unlink($source);
+        }
+        $this->file->update(['filename' => 'tour.mp4', 'storage_path' => 'fixture/tier.mp4', 'path' => 'fixture/tier.mp4']);
+        $this->row->update(['kind' => 'video']);
+        Http::fake(['https://queue.fal.run/topaz/upscale/video/precision' => Http::response(['request_id' => 'fal-receipt']),
+            'https://queue.fal.run/topaz/upscale/requests/fal-receipt/status' => Http::response(['status' => 'IN_QUEUE'])]);
+        $this->tick();
+        $this->assertSame('failed', $this->row->status);
+        $this->assertStringContainsString('15 seconds', $this->row->error);
+        Http::assertNothingSent();
+
+        $this->row->update(['status' => 'pending', 'uses_free_allowance' => false]);
+        $this->tick();
+        $this->assertSame('processing', $this->row->status);
+        $this->assertSame('fal-receipt', $this->row->provider_state['preview']['id']);
+        Http::assertSentCount(2);
+    }
 }
 

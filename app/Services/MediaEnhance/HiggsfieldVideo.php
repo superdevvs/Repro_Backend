@@ -33,9 +33,9 @@ class HiggsfieldVideo
         return ['plan' => 'ultra', 'workspace_id' => $workspace];
     }
 
-    public function submit(string $path, string $sourceName, array $probe, string $workspace, callable $beforeSubmission): array
+    public function submit(string $path, string $sourceName, array $probe, string $workspace, callable $beforeSubmission, ?bool $pro = null): array
     {
-        $limit = min(300, (int) config('services.topaz.higgsfield_max_seconds'));
+        $limit = TopazVideo::maxDurationSeconds($pro, 'higgsfield');
         if ($probe['duration'] > $limit) throw new EnhancementInputException("Higgsfield enhancement supports clips up to {$limit} seconds.");
         $edges = [$probe['width'], $probe['height']];
         sort($edges);

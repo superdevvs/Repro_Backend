@@ -68,7 +68,8 @@ class ProcessMediaEnhancement implements ShouldQueue
                     $state[$phase] = ['started_at' => now()->timestamp];
                     $this->update($row, ['status' => $apply ? 'applying' : 'processing', 'provider_state' => $state]);
                 };
-                $submitted = $video ? $videos->submit($file, $beforeSubmission, $videoProvider, $state['workspace'] ?? '')
+                // The reservation records the requesting account's entitlement, including on jobs enqueued before duration tiers.
+                $submitted = $video ? $videos->submit($file, $beforeSubmission, $videoProvider, $state['workspace'] ?? '', ! $row->uses_free_allowance)
                     : $photos->submit($file, ! $apply, $beforeSubmission);
                 $receipt = $state[$phase] += $submitted;
                 $this->update($row, ['provider_state' => $state]);

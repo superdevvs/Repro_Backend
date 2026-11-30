@@ -289,7 +289,7 @@ return [
         'ffmpeg_path' => env('MEDIA_ENHANCE_FFMPEG_PATH'),
         'ffprobe_path' => env('MEDIA_ENHANCE_FFPROBE_PATH'),
         'higgsfield_workspace' => env('MEDIA_ENHANCE_HIGGSFIELD_WORKSPACE_ID'),
-        'higgsfield_max_seconds' => (int) env('MEDIA_ENHANCE_HIGGSFIELD_MAX_SECONDS', 10),
+        'higgsfield_max_seconds' => (int) env('MEDIA_ENHANCE_HIGGSFIELD_MAX_SECONDS', 120),
         'higgsfield_concurrency' => (int) env('MEDIA_ENHANCE_HIGGSFIELD_CONCURRENCY', 1),
         'higgsfield_4k' => env('MEDIA_ENHANCE_HIGGSFIELD_4K', false),
         'higgsfield_upload_hosts' => ['upload.higgsfield.ai'],

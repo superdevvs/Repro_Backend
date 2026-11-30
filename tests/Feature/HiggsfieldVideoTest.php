@@ -3,16 +3,22 @@
 namespace Tests\Feature;
 
 use App\Exceptions\EnhancementInputException;
-use App\Models\ShootFile;
+use App\Jobs\ProcessMediaEnhancement;
+use App\Models\{MediaEnhancement, Shoot, ShootFile, User};
 use App\Services\Media\MediaStorage;
 use App\Services\MediaEnhance\{HiggsfieldConnection, HiggsfieldVideo, TopazVideo};
+use App\Services\Shoots\{MediaEnhancementAccess, MediaEnhancementRequests};
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\{Http, Storage};
+use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
 class HiggsfieldVideoTest extends TestCase
 {
+    use RefreshDatabase;
+
     private const WORKSPACE = '22222222-2222-4222-8222-222222222222';
     private const MEDIA = '33333333-3333-4333-8333-333333333333';
     private const JOB = '44444444-4444-4444-8444-444444444444';
@@ -23,6 +29,8 @@ class HiggsfieldVideoTest extends TestCase
     private bool $requireReceipt = false;
     private bool $intent = false;
     private bool $hasModel = true;
+    private string $jobStatus = 'completed';
+    private ?int $workerRowId = null;
 
     protected function setUp(): void
     {
@@ -71,7 +79,7 @@ class HiggsfieldVideoTest extends TestCase
                     'media_upload' => ['uploads' => [['method' => 'PUT', 'media_id' => self::MEDIA, 'upload_url' => 'https://upload.higgsfield.ai/test']]],
                     'media_confirm' => ['results' => [['media_id' => self::MEDIA, 'status' => 'confirmed']]],
                     'generate_video' => $this->generate($args),
-                    'jobs_wait' => ['jobs' => [['job_id' => self::JOB, 'status' => 'completed', 'result_url' => 'https://d8j0ntlcm91z4.cloudfront.net/test']]],
+                    'jobs_wait' => ['jobs' => [['job_id' => self::JOB, 'status' => $this->jobStatus, 'result_url' => 'https://d8j0ntlcm91z4.cloudfront.net/test']]],
                 };
                 $result = ['content' => [['type' => 'text', 'text' => json_encode($data)]]];
             }
@@ -82,7 +90,11 @@ class HiggsfieldVideoTest extends TestCase
 
     private function generate(array $args): array
     {
-        $this->assertTrue($this->intent);
+        if ($this->workerRowId) {
+            $this->assertNotNull(MediaEnhancement::findOrFail($this->workerRowId)->provider_state['preview']['started_at']);
+        } else {
+            $this->assertTrue($this->intent);
+        }
         $this->assertSame('1080p', $args['params']['resolution']);
         $this->assertSame(['model' => 'prob-4'], $args['params']['enhancement']);
         $this->assertSame([['role' => 'video', 'value' => self::MEDIA]], $args['params']['medias']);
@@ -118,6 +130,58 @@ class HiggsfieldVideoTest extends TestCase
         Http::assertNothingSent();
         $this->expectExceptionMessage('1080p');
         app(HiggsfieldVideo::class)->submit('', 'file.mp4', ['duration' => 2, 'width' => 640, 'height' => 360], self::WORKSPACE, fn () => null);
+    }
+
+    public static function durationCases(): array
+    {
+        return [
+            'free inclusive' => [true, 15, 120, true],
+            'free half second over' => [true, 15.5, 120, false],
+            'Pro inclusive' => [false, 120, 120, true],
+            'Pro half second over' => [false, 120.5, 120, false],
+            'lowered operator ceiling' => [false, 10.5, 10, false],
+        ];
+    }
+
+    #[DataProvider('durationCases')]
+    public function test_worker_enforces_reserved_tier_before_upload_or_charge(bool $free, float $duration, int $ceiling, bool $accepted): void
+    {
+        config(['services.topaz.higgsfield_max_seconds' => $ceiling]);
+        if (! TopazVideo::enabled()) $this->markTestSkipped('Requires ffmpeg and ffprobe.');
+        $user = User::factory()->create(['role' => 'admin']);
+        $shoot = Shoot::factory()->create();
+        $this->mock(MediaEnhancementAccess::class)->shouldReceive('canUse')->andReturnTrue();
+        $source = tempnam(sys_get_temp_dir(), 'hf-duration-');
+        try {
+            (new Process(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=blue:s=1920x1080:r=2',
+                '-t', (string) $duration, '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '2', '-f', 'mp4', $source]))->mustRun();
+            app(MediaStorage::class)->put('fixture/tour.mp4', file_get_contents($source));
+        } finally {
+            @unlink($source);
+        }
+        $file = ShootFile::create(['shoot_id' => $shoot->id, 'filename' => 'tour.mp4', 'stored_filename' => 'tour.mp4',
+            'path' => 'fixture/tour.mp4', 'file_type' => 'video/mp4', 'file_size' => 1000, 'uploaded_by' => $user->id])->fresh();
+        $row = MediaEnhancement::create(['user_id' => $user->id, 'shoot_id' => $shoot->id, 'shoot_file_id' => $file->id,
+            'source_version' => $file->content_version, 'kind' => 'video', 'status' => 'pending', 'uses_free_allowance' => $free,
+            'provider_state' => ['provider' => 'higgsfield', 'workspace' => self::WORKSPACE]]);
+        $this->requireReceipt = true;
+        $this->jobStatus = 'processing';
+        $this->workerRowId = $row->id;
+        $job = new ProcessMediaEnhancement($row->id);
+        app()->call([$job, 'handle']);
+        app()->call([$job, 'handle']);
+        $row->refresh();
+        if ($accepted) {
+            $this->assertSame('processing', $row->status);
+            $this->assertSame(self::JOB, $row->provider_state['preview']['id']);
+            $this->assertSame(1, array_count_values($this->tools)['generate_video']);
+        } else {
+            $this->assertSame('failed', $row->status);
+            $this->assertStringContainsString(TopazVideo::maxDurationSeconds(! $free).' seconds', $row->error);
+            $this->assertArrayNotHasKey('preview', $row->provider_state);
+            $this->assertSame(1, app(MediaEnhancementRequests::class)->remaining($user, 'video'));
+            Http::assertNothingSent();
+        }
     }
 
     public function test_real_hevc_result_is_delivered_as_browser_h264_with_source_audio_and_frame_count(): void

@@ -105,6 +105,7 @@ class MediaEnhancementRequests
 
         $available = ($kind === 'video' && in_array($job?->status, ['ready', 'applying', 'applied'], true)) || $this->enabled($kind);
         return ['kind' => $kind, 'enabled' => $available, 'pro' => $pro,
+            ...($kind === 'video' ? ['max_duration_seconds' => TopazVideo::maxDurationSeconds($pro)] : []),
             'limit' => $pro ? null : self::LIMITS[$kind], 'remaining' => $pro ? null : $this->remaining($user, $kind),
             'can_apply' => true,
             'destination' => $job?->destination ?? ($this->access->canPublish($user, $file->shoot, $file) ? 'version' : 'private'),

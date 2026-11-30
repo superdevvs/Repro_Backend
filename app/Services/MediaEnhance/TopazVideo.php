@@ -15,6 +15,9 @@ class TopazVideo
 {
     private const MODEL = 'topaz/upscale/video/precision';
     private const MAX_BYTES = 1073741824;
+    private const MAX_SECONDS = 300;
+    private const FREE_MAX_SECONDS = 15;
+    private const PRO_MAX_SECONDS = 120;
 
     public function __construct(private FalService $fal, private EnhancementSource $source, private MediaStorage $media,
         private HiggsfieldVideo $higgsfield) {}
@@ -22,6 +25,19 @@ class TopazVideo
     public static function selectedProvider(): string
     {
         return (string) config('services.topaz.provider', 'fal');
+    }
+
+    public static function maxDurationSeconds(?bool $pro, ?string $provider = null): int
+    {
+        $limit = match ($pro) {
+            true => self::PRO_MAX_SECONDS,
+            false => self::FREE_MAX_SECONDS,
+            null => self::MAX_SECONDS, // Internal calls without a customer reservation.
+        };
+        if (($provider ?? self::selectedProvider()) === 'higgsfield') {
+            return min($limit, max(0, (int) config('services.topaz.higgsfield_max_seconds')));
+        }
+        return $limit;
     }
 
     private static function binary(string $name): string
@@ -51,17 +67,18 @@ class TopazVideo
         return true;
     }
 
-    public function submit(ShootFile $file, callable $beforeSubmission, string $provider = 'fal', string $workspace = ''): array
+    public function submit(ShootFile $file, callable $beforeSubmission, string $provider = 'fal', string $workspace = '', ?bool $pro = null): array
     {
         if ($provider !== self::selectedProvider() || ! self::enabled()
             || ($provider === 'higgsfield' && $workspace !== config('services.topaz.higgsfield_workspace'))) {
             throw new EnhancementInputException('Video enhancement is awaiting provider setup.');
         }
-        return $this->source->read($file, false, function (string $path, string $key) use ($file, $beforeSubmission, $provider, $workspace) {
+        return $this->source->read($file, false, function (string $path, string $key) use ($file, $beforeSubmission, $provider, $workspace, $pro) {
             try { $probe = $this->inspect($path); }
             catch (\Throwable) { throw new EnhancementInputException('The video could not be read. Check the source file before retrying.'); }
-            if ($probe['duration'] > 300) throw new EnhancementInputException('Video enhancement supports clips up to five minutes.');
-            if ($provider === 'higgsfield') return $this->higgsfield->submit($path, $file->filename, $probe, $workspace, $beforeSubmission);
+            if ($provider === 'higgsfield') return $this->higgsfield->submit($path, $file->filename, $probe, $workspace, $beforeSubmission, $pro);
+            $limit = self::maxDurationSeconds($pro, $provider);
+            if ($probe['duration'] > $limit) throw new EnhancementInputException("Video enhancement supports clips up to {$limit} seconds.");
             $url = $this->media->signedAppUrl($key, 3600);
             $beforeSubmission();
             $id = $this->fal->submitModel(self::MODEL, [
@@ -135,7 +152,9 @@ class TopazVideo
                 $command = new Process([self::binary('ffmpeg'), '-nostdin', '-v', 'error', '-y',
                     '-protocol_whitelist', 'file,pipe', '-i', $download, '-protocol_whitelist', 'file,pipe', '-i', $original,
                     '-map', '0:v:0', '-map', '1:a?', ...$videoEncoding, ...$audioEncoding, '-movflags', '+faststart', '-f', 'mp4', $result]);
-                $command->setTimeout(120)->mustRun();
+                // Higgsfield outputs require H.264 encoding. Leave at least six minutes of the ten-minute job for I/O and verification.
+                $timeout = $higgsfield ? min(240, max(120, (int) ceil($source['duration'] * 2))) : 120;
+                $command->setTimeout($timeout)->mustRun();
                 $final = $this->inspect($result);
                 if (filesize($result) > self::MAX_BYTES || $final['codec'] !== 'h264' || $final['audio'] !== $source['audio']
                     || ! $this->matchingVideo($source, $final)) {
