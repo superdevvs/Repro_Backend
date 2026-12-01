@@ -8,6 +8,7 @@ use App\Services\Messaging\AutomationService;
 use App\Services\Messaging\AutomationWorkflowExecutor;
 use App\Services\Messaging\ClientNotificationDeliveryWindow;
 use App\Services\Messaging\MessagingService;
+use App\Services\Messaging\InvoicePaymentReminderSupport;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -58,7 +59,7 @@ class DispatchScheduledMessages implements ShouldBeUnique, ShouldQueue
      *
      * Only `pending` reminders are considered, so a reminder already marked `sent`/`cancelled`
      * is never picked up again — this is the no-duplicate guard per `(shoot_id, scheduled_date)`
-     * (Req 12.15). A per-reminder cache lock serializes delivery without holding a SQLite
+     * (Req 12.15). A per-shoot cache lock also coordinates manual reminders without holding a SQLite
      * write transaction while an external provider responds.
      */
     private function dispatchDuePaymentReminders(AutomationService $automation): void
@@ -87,7 +88,7 @@ class DispatchScheduledMessages implements ShouldBeUnique, ShouldQueue
      */
     private function dispatchPaymentReminder(PaymentReminder $reminder, AutomationService $automation): void
     {
-        Cache::lock('payment-reminder:'.$reminder->getKey(), 300)->get(function () use ($reminder, $automation) {
+        Cache::lock(InvoicePaymentReminderSupport::lockName((int) $reminder->shoot_id), InvoicePaymentReminderSupport::LOCK_SECONDS)->get(function () use ($reminder, $automation) {
             $locked = PaymentReminder::query()
                 ->whereKey($reminder->getKey())
                 ->first();
@@ -112,6 +113,13 @@ class DispatchScheduledMessages implements ShouldBeUnique, ShouldQueue
             }
 
             if (! $automation->paymentReminderIsCurrent($locked)) {
+                return;
+            }
+
+            // A manual reminder may have satisfied today's follow-up while an older row was due.
+            if ($existing = app(InvoicePaymentReminderSupport::class)->lastAcceptedReminder($shoot, true)) {
+                $locked->forceFill(['status' => PaymentReminder::STATUS_SENT,
+                    'message_id' => $existing->message_id, 'sent_at' => $existing->sent_at])->save();
                 return;
             }
 

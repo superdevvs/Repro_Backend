@@ -7,128 +7,86 @@ use App\Models\Invoice;
 use App\Models\PaymentReminder;
 use App\Models\Shoot;
 use App\Services\Messaging\AutomationService;
+use App\Services\Messaging\InvoicePaymentReminderSupport;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Cache;
 
-/**
- * Send a payment reminder for an invoice, on demand.
- *
- * Meeting 26 Jul 2026 [00:15:28]: an overdue invoice offered no action at all.
- * The frontend had a `Send reminder` handler that only raised a toast, and no
- * endpoint existed behind it.
- *
- * This deliberately delegates to the same AutomationService the scheduled
- * reminder sweep uses, so a manual send and an automatic one deliver identical
- * messages and both leave a PaymentReminder row behind.
- */
+/** Manual reminders share the scheduled reminder sender and its delivery history. */
 class InvoiceReminderController extends Controller
 {
     public function __construct(private AutomationService $automationService)
     {
     }
 
-    public function send(Request $request, Invoice $invoice): JsonResponse
+    public function send(Request $request, Invoice $invoice, InvoicePaymentReminderSupport $support): JsonResponse
     {
-        $shoot = $this->resolveShoot($invoice);
-
-        if ($shoot === null) {
-            return response()->json([
-                'message' => 'This invoice is not linked to a shoot, so no reminder can be sent.',
-            ], 422);
+        $input = $request->validate(['shoot_id' => ['sometimes', 'integer', 'min:1']]);
+        $shootIds = $support->shootIds($invoice);
+        // Existing Accounting callers use the primary/first linked shoot; overdue rows supply an exact target.
+        $shootId = $input['shoot_id'] ?? ($shootIds[0] ?? null);
+        if (! $shootId || ! in_array((int) $shootId, $shootIds, true)) {
+            return response()->json(['message' => 'Select a shoot linked to this invoice before sending a reminder.'], 422);
         }
+        $shoot = Shoot::with('client')->findOrFail($shootId);
+        abort_unless($request->user() && $support->canSendInvoice($request->user(), $invoice, $shoot), 403);
 
-        if ($shoot->client === null) {
-            return response()->json([
-                'message' => 'This shoot has no client to remind.',
-            ], 422);
+        $lock = Cache::lock(InvoicePaymentReminderSupport::lockName((int) $shoot->id), InvoicePaymentReminderSupport::LOCK_SECONDS);
+        if (! $lock->get()) {
+            return response()->json(['message' => 'A reminder is already being processed. Please wait.'], 409);
         }
-
-        // Nothing owed means nothing to chase. Checking here keeps a stale list
-        // in the browser from sending a client a reminder they have already paid.
-        $summary = $shoot->syncPaymentStatusFromRecords();
-        if (($summary['remaining_balance'] ?? 0) <= 0.01) {
-            return response()->json([
-                'message' => 'This shoot is fully paid — no reminder sent.',
-                'payment_status' => $summary['payment_status'] ?? null,
-            ], 422);
-        }
-
         try {
-            $message = $this->automationService->sendPaymentReminder($shoot);
-        } catch (\Throwable $exception) {
-            \App\Services\ApiErrorResponder::log($exception, 'error');
-
-            return response()->json([
-                'message' => 'The reminder could not be sent. Please try again.',
-            ], 500);
-        }
-
-        if ($message === null) {
-            return response()->json([
-                'message' => 'No reminder was sent — the client has no reachable email or phone on file.',
-            ], 422);
-        }
-
-        // Record the manual send so the invoice has an audit trail and the
-        // reminder history is complete regardless of how it was triggered.
-        //
-        // Keyed on (shoot_id, scheduled_date) because the table carries a unique
-        // index on that pair: a plain create() threw a constraint violation the
-        // second time a reminder was sent for a shoot on the same day, or when
-        // the automated cadence had already scheduled one for today. Updating the
-        // existing row records the send instead of failing the request.
-        PaymentReminder::updateOrCreate(
-            [
-                'shoot_id' => $shoot->id,
-                'scheduled_date' => now()->toDateString(),
-            ],
-            [
-                'scheduled_at' => now(),
-                'status' => PaymentReminder::STATUS_SENT,
-                'message_id' => $message->id ?? null,
-                'sent_at' => now(),
-            ]
-        );
-
-        $invoice->recordAuditEvent(
-            'payment_reminder_sent',
-            $request->user(),
-            'Payment reminder sent to the client.',
-            [
-                'shoot_id' => $shoot->id,
-                'remaining_balance' => $summary['remaining_balance'] ?? null,
-            ]
-        );
-
-        return response()->json([
-            'message' => 'Payment reminder sent.',
-            'shoot_id' => $shoot->id,
-            'sent_at' => now()->toIso8601String(),
-        ]);
-    }
-
-    /**
-     * An invoice may reference its shoot directly or through its line items.
-     */
-    private function resolveShoot(Invoice $invoice): ?Shoot
-    {
-        if ($invoice->shoot_id) {
-            $shoot = Shoot::with('client')->find($invoice->shoot_id);
-            if ($shoot) {
-                return $shoot;
+            $invoice->refresh();
+            $shoot->refresh()->load('client');
+            if (! in_array((int) $shoot->id, $support->shootIds($invoice), true)) {
+                return response()->json(['message' => 'This shoot is no longer linked to the invoice. Refresh and try again.'], 422);
             }
+            abort_unless($support->canSendInvoice($request->user(), $invoice, $shoot), 403);
+            if ($reason = $support->invoiceUnavailableReason($invoice, $shoot)) {
+                return response()->json(['message' => $reason], 422);
+            }
+            // Recheck payment records without triggering a separate settlement email.
+            $summary = $shoot->syncPaymentStatusFromRecords(null, false);
+            if ($reason = $support->shootUnavailableReason($shoot)) {
+                return response()->json(['message' => $reason], 422);
+            }
+            // Manual and automated reminders share one accepted reminder per shoot/day.
+            if ($existing = $support->lastAcceptedReminder($shoot, true)) {
+                return response()->json([
+                    'message' => 'A reminder has already been sent or queued today.',
+                    'shoot_id' => $shoot->id, 'already_sent' => true,
+                    'sent_at' => $existing->sent_at?->toIso8601String(),
+                    'status' => $existing->message?->status ?? 'SENT',
+                ]);
+            }
+            try {
+                $message = $this->automationService->sendPaymentReminder($shoot);
+            } catch (\Throwable $exception) {
+                \App\Services\ApiErrorResponder::log($exception, 'error');
+                return response()->json(['message' => 'The reminder could not be sent. Please try again.'], 500);
+            }
+            if (! $message || ! in_array(strtoupper((string) $message->status), ['SENT', 'DELIVERED', 'QUEUED', 'SCHEDULED'], true)) {
+                return response()->json(['message' => 'No reminder was sent. Check the client’s notification settings and contact details.'], 422);
+            }
+
+            $queued = in_array(strtoupper((string) $message->status), ['QUEUED', 'SCHEDULED'], true);
+            $acceptedAt = now();
+            PaymentReminder::updateOrCreate(
+                ['shoot_id' => $shoot->id, 'scheduled_date' => $acceptedAt->toDateString()],
+                ['scheduled_at' => $acceptedAt, 'status' => PaymentReminder::STATUS_SENT,
+                    'message_id' => $message->id, 'sent_at' => $acceptedAt]
+            );
+            $invoice->recordAuditEvent('payment_reminder_sent', $request->user(),
+                $queued ? 'Payment reminder queued for the client.' : 'Payment reminder sent to the client.',
+                ['shoot_id' => $shoot->id, 'remaining_balance' => $summary['remaining_balance'] ?? null, 'message_status' => $message->status]
+            );
+            return response()->json([
+                'message' => $queued ? 'Payment reminder queued for delivery.' : 'Payment reminder sent.',
+                'shoot_id' => $shoot->id, 'status' => $message->status, 'already_sent' => false,
+                'sent_at' => $acceptedAt->toIso8601String(),
+            ]);
+        } finally {
+            $lock->release();
         }
-
-        $invoice->loadMissing(['shoots.client', 'items']);
-
-        $shoot = $invoice->shoots->first();
-        if ($shoot) {
-            return $shoot;
-        }
-
-        $shootId = $invoice->items->pluck('shoot_id')->filter()->first();
-
-        return $shootId ? Shoot::with('client')->find($shootId) : null;
     }
 }

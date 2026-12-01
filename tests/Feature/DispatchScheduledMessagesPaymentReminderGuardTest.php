@@ -148,7 +148,7 @@ class DispatchScheduledMessagesPaymentReminderGuardTest extends TestCase
         $automation = Mockery::mock(AutomationService::class);
         $automation->shouldNotReceive('sendPaymentReminder');
         $this->app->instance(AutomationService::class, $automation);
-        $lock = Cache::lock('payment-reminder:'.$reminder->id, 300);
+        $lock = Cache::lock(\App\Services\Messaging\InvoicePaymentReminderSupport::lockName((int) $reminder->shoot_id), 300);
         $lock->get();
         try {
             $this->runJob();

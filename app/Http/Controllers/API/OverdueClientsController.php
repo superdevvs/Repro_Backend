@@ -5,6 +5,7 @@ namespace App\Http\Controllers\API;
 use App\Http\Controllers\Controller;
 use App\Models\Shoot;
 use App\Services\Messaging\ShootPaymentReminderEligibility;
+use App\Services\Messaging\InvoicePaymentReminderSupport;
 use App\Services\Shoots\ShootSalesRepResolver;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
@@ -85,9 +86,17 @@ class OverdueClientsController extends Controller
         $perPage = 15;
         $lastPage = max(1, (int) ceil($clients->count() / $perPage));
         $page = min((int) ($filters['page'] ?? 1), $lastPage);
+        $pageClients = $clients->forPage($page, $perPage)->values();
+        $pageShoots = Shoot::with(['client', 'rep', 'payments.refunds'])
+            ->whereIn('id', $pageClients->flatMap(fn ($client) => array_column($client['shoots'], 'id')))->get()->keyBy('id');
+        $reminders = app(InvoicePaymentReminderSupport::class);
+        $pageClients = $pageClients->map(function ($client) use ($pageShoots, $reminders, $user) {
+            $client['shoots'] = array_map(fn ($row) => $row + $reminders->actionForShoot($pageShoots->get($row['id']), $user), $client['shoots']);
+            return $client;
+        });
 
         return response()->json([
-            'data' => $clients->forPage($page, $perPage)->values(),
+            'data' => $pageClients,
             'meta' => [
                 'total' => $clients->count(),
                 'page' => $page,
