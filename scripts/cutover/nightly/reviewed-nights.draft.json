@@ -1,0 +1,6 @@
+{
+  "schema": "repro.nightly-data-parity.manifest.v2",
+  "identity_sha256": null,
+  "nightly_scope_sha256": "ca93df20be209987b32620e21e430610330e516800bc77dfea026a6fdfac85b7",
+  "nights": []
+}
