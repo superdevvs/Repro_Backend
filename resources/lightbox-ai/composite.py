@@ -1,0 +1,343 @@
+"""Local, queue-only Lightbox composition. Requires Pillow, NumPy and OpenCV with SIFT."""
+import json
+import math
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageOps
+
+
+class Hold(Exception):
+    """A photo or its registration cannot be used without corrupting source detail."""
+
+
+def read_photo(path):
+    with Image.open(path) as photo:
+        if photo.format not in ("JPEG", "PNG", "WEBP") or photo.width * photo.height > 100_000_000:
+            raise Hold("format")
+        if max(photo.size) >= 32767 or min(photo.size) < 48:
+            raise Hold("format")
+        if "A" in photo.getbands() or "transparency" in photo.info:
+            if photo.convert("RGBA").getchannel("A").getextrema()[0] != 255:
+                raise Hold("format")
+        return ImageOps.exif_transpose(photo).convert("RGB")
+
+
+def scaled_size(size, maximum):
+    scale = min(1, maximum / max(size))
+    return tuple(max(1, round(dimension * scale)) for dimension in size)
+
+
+def points(regions, width, height):
+    contours = []
+    for region in regions:
+        polygon = np.asarray(region, dtype=np.float64)
+        if polygon.ndim != 2 or polygon.shape[1] != 2 or not 3 <= len(polygon) <= 256:
+            raise Hold("region")
+        if not np.isfinite(polygon).all() or polygon.min() < 0 or polygon.max() > 1:
+            raise Hold("region")
+        contour = np.rint(polygon * [width - 1, height - 1]).astype(np.int32)
+        if abs(cv2.contourArea(contour)) < 1:
+            raise Hold("region")
+        contours.append(contour)
+    return contours
+
+
+def fill_union(shape, contours, offset=(0, 0)):
+    mask = np.zeros(shape, np.uint8)
+    # Filling separate contours keeps the intersection of overlapping user regions selected.
+    for contour in contours:
+        cv2.fillPoly(mask, [contour], 255, offset=offset)
+    return mask
+
+
+def features(image, size, mask=None):
+    rgb = np.asarray(image.resize(size, Image.Resampling.LANCZOS))
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    return cv2.SIFT_create(nfeatures=8000, contrastThreshold=.022).detectAndCompute(gray, mask)
+
+
+def scale_matrix(old_size, new_size):
+    return np.diag([new_size[0] / old_size[0], new_size[1] / old_size[1], 1.0])
+
+
+def registration(source, guide, regions, lawn=None):
+    width, height = size = scaled_size(source.size, 1400)
+    if abs(math.log((source.width / source.height) / (guide.width / guide.height))) > .035:
+        raise Hold("alignment")
+    protected = None
+    if lawn is not None:
+        selected = np.array(lawn.resize(size, Image.Resampling.NEAREST))
+        protected = np.uint8(selected <= 8) * 255
+    elif regions:
+        edited = fill_union((height, width), points(regions, width, height))
+        protected = cv2.bitwise_not(cv2.dilate(edited, np.ones((7, 7), np.uint8)))
+    source_keys, source_desc = features(source, size, protected)
+    guide_keys, guide_desc = features(guide, size)
+    if source_desc is None or guide_desc is None or min(len(source_keys), len(guide_keys)) < 24:
+        raise Hold("alignment")
+
+    candidates = cv2.BFMatcher().knnMatch(guide_desc, source_desc, k=2)
+    matches = sorted((m for m, n in candidates if m.distance < .72 * n.distance), key=lambda m: m.distance)
+    unique = {}
+    for match in matches:
+        unique.setdefault(match.trainIdx, match)
+    if len(unique) < 24:
+        raise Hold("alignment")
+    a = np.float32([guide_keys[m.queryIdx].pt for m in unique.values()])
+    b = np.float32([source_keys[m.trainIdx].pt for m in unique.values()])
+    H, inliers = cv2.findHomography(a, b, cv2.RANSAC, 3, maxIters=3500, confidence=.999)
+    if H is None or not np.isfinite(H).all():
+        raise Hold("alignment")
+    good = inliers.ravel().astype(bool)
+    if good.sum() < 22 or good.mean() < .45:
+        raise Hold("alignment")
+    residual = np.linalg.norm(cv2.perspectiveTransform(a[good, None], H)[:, 0] - b[good], axis=1)
+    hull = cv2.contourArea(cv2.convexHull(b[good])) / (width * height)
+    if hull < .075 or np.median(residual) > 1.65:
+        raise Hold("alignment")
+    frame = np.float32([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]])
+    corners = cv2.perspectiveTransform(frame[:, None], H)[:, 0]
+    movement = np.linalg.norm(corners - frame, axis=1)
+    sides = np.linalg.norm(np.roll(corners, -1, axis=0) - corners, axis=1)
+    original_sides = np.linalg.norm(np.roll(frame, -1, axis=0) - frame, axis=1)
+    if (not cv2.isContourConvex(corners) or movement.max() > .055 * max(size)
+            or np.any(np.abs(sides / original_sides - 1) > .085)):
+        raise Hold("alignment")
+    return np.linalg.inv(scale_matrix(source.size, size)) @ H @ scale_matrix(guide.size, size)
+
+
+def compose_regions(source, guide, matrix, regions):
+    """Match original coordinates. Feather inward only; alpha outside is always zero."""
+    contours = points(regions, *source.size)
+    source_out = source.copy()
+    donor = np.asarray(guide)
+    left, top, width, height = cv2.boundingRect(np.concatenate(contours))
+    feather = max(1, min(8, round(max(source.size) / 650)))
+    # Work in strips, including a halo for the distance transform at strip boundaries.
+    inverse = np.linalg.inv(matrix)
+    for y in range(top, top + height, 256):
+        bottom = min(y + 256, top + height)
+        start = max(0, y - feather - 2)
+        end = min(source.height, bottom + feather + 2)
+        mask = fill_union((end - start, width), contours, (-left, -start))
+        if not mask.any():
+            continue
+        padded = cv2.copyMakeBorder(mask, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+        distance = cv2.distanceTransform(padded, cv2.DIST_L2, 5)[1:-1, 1:-1]
+        alpha = distance[y - start:bottom - start]
+        alpha = np.clip(alpha / feather, 0, 1)
+        selected = alpha > 0
+        if not selected.any():
+            continue
+        mapped = inverse @ np.array([[1, 0, left], [0, 1, y], [0, 0, 1]])
+        sy, sx = np.where(selected)
+        coords = cv2.perspectiveTransform(np.column_stack([sx, sy]).astype(np.float32)[:, None], mapped)[:, 0]
+        if ((coords < -.5).any() or (coords[:, 0] > guide.width - .5).any()
+                or (coords[:, 1] > guide.height - .5).any()):
+            raise Hold("region")
+        aligned = cv2.warpPerspective(donor, mapped, (width, bottom-y), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                                      borderMode=cv2.BORDER_REPLICATE)
+        box = (left, y, left + width, bottom)
+        source_tile = np.array(source.crop(box))
+        weight = alpha[selected, None]
+        source_tile[selected] = np.rint(source_tile[selected] * (1-weight) + aligned[selected] * weight).astype(np.uint8)
+        source_out.paste(Image.fromarray(source_tile), box)
+    return source_out
+
+
+def linear(rgb):
+    rgb = rgb.astype(np.float32) / 255
+    return np.where(rgb <= .04045, rgb / 12.92, ((rgb + .055) / 1.055) ** 2.4)
+
+
+def blur(a, sigma):
+    return cv2.GaussianBlur(a, (0, 0), sigma)
+
+
+def sample_strip(field, size, top, bottom):
+    height, width = field.shape[:2]
+    xmap = (np.arange(size[0], dtype=np.float32) + .5) * (width / size[0]) - .5
+    ymap = (np.arange(top, bottom, dtype=np.float32) + .5) * (height / size[1]) - .5
+    x, y = np.meshgrid(xmap.astype(np.float32), ymap.astype(np.float32))
+    return cv2.remap(field, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
+def compose_lighting(source, guide, matrix):
+    """Apply only smooth luminance/chroma gain. Donor pixels are never substituted."""
+    width, height = size = scaled_size(source.size, 2400)
+    source_s = np.array(source.resize(size, Image.Resampling.LANCZOS))
+    guide_size = scaled_size(guide.size, 2400)
+    guide_s = np.asarray(guide.resize(guide_size, Image.Resampling.LANCZOS))
+    H = scale_matrix(source.size, size) @ matrix @ np.linalg.inv(scale_matrix(guide.size, guide_size))
+    aligned = cv2.warpPerspective(guide_s, H, size, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    s, g = linear(source_s), linear(aligned)
+    weights = np.float32([.2126, .7152, .0722])
+    sy, gy = s @ weights, g @ weights
+    ev = np.log2((blur(gy, 2.2) + .002) / (blur(sy, 2.2) + .002))
+    ev = blur(cv2.medianBlur(np.clip(ev, -3, 3), 3), 3.5)
+    ev = cv2.bilateralFilter(ev, 9, .18, 4)
+    color = np.log2((g + .008) / (gy[..., None] + .008)) - np.log2((s + .008) / (sy[..., None] + .008))
+    color = blur(np.clip(color, -1.2, 1.2), 13)
+    paint = np.clip((46 - np.ptp(source_s.astype(np.float32), axis=2)) / 20, 0, 1)
+    paint *= np.clip((source_s.mean(axis=2) - 102) / 46, 0, 1)
+    color *= 1 - .23 * blur(paint.astype(np.float32), 9)[..., None]
+    field = ev[..., None] + color
+    available = cv2.warpPerspective(np.ones(guide_s.shape[:2], np.uint8), H, size, flags=cv2.INTER_NEAREST)
+    if not available.all():
+        # Extend measured illumination across the narrow uncovered edge. A fade
+        # back to daylight produces a conspicuous bright frame at twilight.
+        valid = cv2.erode(available, np.ones((9, 9), np.uint8)).astype(bool)
+        _, labels = cv2.distanceTransformWithLabels(
+            np.uint8(~valid), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL
+        )
+        measured = np.empty((int(labels.max()) + 1, 3), np.float32)
+        measured[labels[valid]] = field[valid]
+        field[~valid] = measured[labels[~valid]]
+    # Strip-wise interpolation retains native detail without full-resolution floating-point frames.
+    result = Image.new("RGB", source.size)
+    for top in range(0, source.height, 192):
+        end = min(source.height, top + 192)
+        gain = sample_strip(field, source.size, top, end)
+        box = (0, top, source.width, end)
+        rgb = linear(np.asarray(source.crop(box))) * np.exp2(gain)
+        peak = rgb.max(axis=2, keepdims=True)
+        shoulder = .91 + .09 * (1 - np.exp(-np.maximum(peak - .91, 0) / .09))
+        rgb *= np.where(peak > .91, shoulder, peak) / np.maximum(peak, 1e-8)
+        encoded = np.where(rgb <= .0031308, 12.92 * rgb, 1.055 * np.maximum(rgb, 0) ** (1/2.4) - .055)
+        tile = np.uint8(np.rint(np.clip(encoded, 0, 1) * 255))
+        result.paste(Image.fromarray(tile), box)
+    return result
+
+
+def lawn_selection(size, regions, mask_path):
+    if regions:
+        mask = Image.new("L", size, 0)
+        draw = ImageDraw.Draw(mask)
+        for contour in points(regions, *size):
+            draw.polygon([tuple(map(int, vertex)) for vertex in contour], fill=255)
+        return mask
+    if not mask_path:
+        raise Hold("lawn")
+    try:
+        with Image.open(mask_path) as encoded:
+            if (encoded.format != "PNG" or min(encoded.size) < 24 or encoded.width * encoded.height > 100_000_000
+                    or abs(math.log((encoded.width / encoded.height) / (size[0] / size[1]))) > .01):
+                raise Hold("lawn")
+            if encoded.mode in ("1", "L") and "transparency" not in encoded.info:
+                mask = encoded.convert("L")
+            else:
+                rgba = np.array(encoded.convert("RGBA"))
+                if np.any(rgba[:, :, 3] != 255) or np.any(rgba[:, :, :2] != rgba[:, :, 1:3]):
+                    raise Hold("lawn")
+                mask = Image.fromarray(rgba[:, :, 0])
+            # A source pixel mapped to black remains protected even with a lower-resolution segmentation.
+            return mask if mask.size == size else mask.resize(size, Image.Resampling.NEAREST)
+    except (OSError, Image.DecompressionBombError):
+        raise Hold("lawn") from None
+
+
+def turf_weight(rgb):
+    red, green, blue = rgb.astype(np.float32).transpose(2, 0, 1)
+    hue, sat, _ = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV).astype(np.float32).transpose(2, 0, 1)
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    local = gray.astype(np.float32) - cv2.medianBlur(gray, 9).astype(np.float32)
+    ramp = lambda x: np.clip(x, 0, 1)
+    orange_leaf = ramp((20.5-hue)/5) * ramp((sat-45)/50) * ramp((red-green-9)/22)
+    pale_leaf = ramp((local-8)/22) * ramp((37-(green-blue))/22) * ramp((145-sat)/95)
+    warm_leaf = ramp((local-17)/24) * ramp((26-hue)/7) * ramp((red-green+3)/24)
+    debris = np.maximum.reduce([orange_leaf, pale_leaf, warm_leaf])
+    # Neutral pavement, extremely dark fixtures and saturated orange leaf litter
+    # cannot acquire color even if a broad user selection passes over them.
+    turf = ramp((green-blue-1)/9) * ramp((sat-9)/16) * ramp((green-9)/21)
+    turf *= np.where(debris > .77, 0, 1-debris)
+    return turf
+
+
+def validate_lawn(mask):
+    sample = np.asarray(mask.resize(scaled_size(mask.size, 600), Image.Resampling.NEAREST))
+    good = sample > 166
+    if good.mean() < .0007 or good.mean() > .96 or good.sum() < .4 * (sample > 12).sum():
+        raise Hold("lawn")
+
+
+def compose_grass(source, guide, matrix, lawn):
+    size = scaled_size(source.size, 1800)
+    base = np.array(source.resize(size, Image.Resampling.LANCZOS))
+    guide_size = scaled_size(guide.size, 1800)
+    donor_small = np.asarray(guide.resize(guide_size, Image.Resampling.LANCZOS))
+    H = scale_matrix(source.size, size) @ matrix @ np.linalg.inv(scale_matrix(guide.size, guide_size))
+    donor = cv2.warpPerspective(donor_small, H, size, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    alpha = np.array(lawn.resize(size, Image.Resampling.NEAREST)).astype(np.float32) / 255
+    good = alpha > .65
+    sl = cv2.cvtColor(base.astype(np.float32)/255, cv2.COLOR_RGB2LAB)
+    gl = cv2.cvtColor(donor.astype(np.float32)/255, cv2.COLOR_RGB2LAB)
+    green = (gl[:, :, 1] < -8) & (gl[:, :, 2] > 7)
+    confirmed = good & green & (turf_weight(base) > .35)
+    if confirmed.sum() < max(64, .4 * good.sum()) or np.median((gl[:, :, 1]-sl[:, :, 1])[confirmed]) > -2.5:
+        raise Hold("lawn")
+    support = np.float32(confirmed)
+    sigma = max(3., 10 * size[0] / 1400)
+    weight = blur(support, sigma)
+    delta = blur((gl-sl) * support[:, :, None], sigma) / np.maximum(weight[:, :, None], 1e-6)
+    delta[:, :, 0] = np.clip(.69 * delta[:, :, 0], -24, 15)
+    delta[:, :, 1] = np.clip(1.04 * delta[:, :, 1], -39, 0)
+    delta[:, :, 2] = np.clip(delta[:, :, 2], -21, 17)
+    # An isolated surface which the guide cannot confirm as grass retains its source appearance.
+    delta *= np.clip(weight / .16, 0, 1)[:, :, None]
+    result = source.copy()
+    feather = max(1., min(6., source.width / 700))
+    halo = max(6, int(math.ceil(feather)))
+    for top in range(0, source.height, 192):
+        end = min(source.height, top+192)
+        first, last = max(0, top-halo), min(source.height, end+halo)
+        box = (0, first, source.width, last)
+        mask = np.array(lawn.crop(box))
+        if not mask.any():
+            continue
+        tile = np.array(source.crop(box))
+        boundary = cv2.distanceTransform(np.uint8(mask > 0), cv2.DIST_L2, 5)
+        effective = (mask.astype(np.float32)/255) * np.clip(boundary/feather, 0, 1) * turf_weight(tile)
+        rows = slice(top-first, end-first)
+        tile, effective = tile[rows], effective[rows]
+        sampled = sample_strip(delta, source.size, top, end)
+        lab = cv2.cvtColor(tile.astype(np.float32)/255, cv2.COLOR_RGB2LAB)
+        adjusted = cv2.cvtColor(lab + sampled * effective[:, :, None], cv2.COLOR_LAB2RGB)
+        pixels = np.rint(np.clip(adjusted, 0, 1)*255).astype(np.uint8)
+        pixels[effective == 0] = tile[effective == 0]
+        result.paste(Image.fromarray(pixels), (0, top))
+    return result
+
+
+def main():
+    mode, source_file, guide_file, region_file, output, *mask_path = sys.argv[1:]
+    cv2.setNumThreads(1)
+    cv2.setRNGSeed(0)
+    source, guide = read_photo(source_file), read_photo(guide_file)
+    regions = json.loads(Path(region_file).read_text(encoding="utf-8"))
+    if mode not in ("regions", "lighting", "grass") or (mode == "regions" and not regions):
+        raise Hold("region")
+    lawn = lawn_selection(source.size, regions, next(iter(mask_path), None)) if mode == "grass" else None
+    if lawn is not None:
+        validate_lawn(lawn)
+    matrix = registration(source, guide, regions, lawn)
+    if mode == "regions":
+        result = compose_regions(source, guide, matrix, regions)
+    elif mode == "grass":
+        result = compose_grass(source, guide, matrix, lawn)
+    else:
+        result = compose_lighting(source, guide, matrix)
+    result.save(output, "PNG", compress_level=4)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Hold as error:
+        print(str(error))
+        sys.exit(2)
+    except (Image.UnidentifiedImageError, Image.DecompressionBombError, OSError):
+        print("format")
+        sys.exit(2)
