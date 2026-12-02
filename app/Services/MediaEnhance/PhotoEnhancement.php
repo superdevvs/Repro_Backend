@@ -30,13 +30,7 @@ class PhotoEnhancement
         }
 
         // Read/decode one original at a time. Never mix a web derivative or a thumbnail into an HDR stack.
-        $exposures = $members->lazy()->map(fn (ShootFile $member) => $this->withSource($member, false, true, function ($path) {
-            $bytes = file_get_contents($path);
-            if ($bytes === false || ! @getimagesizefromstring($bytes)) {
-                throw new EnhancementInputException('An exposure in this stack could not be decoded.');
-            }
-            return $bytes;
-        }));
+        $exposures = $members->lazy()->map(fn (ShootFile $member) => $this->readFullExposure($member));
         $merged = $this->fusion->merge($exposures, maxEdge: null);
         $temporary = tempnam(sys_get_temp_dir(), 'enhance-hdr-');
         if ($temporary === false) throw new RuntimeException('Could not prepare the merged photo.');
@@ -50,6 +44,17 @@ class PhotoEnhancement
         } finally {
             @unlink($temporary);
         }
+    }
+
+    public function readFullExposure(ShootFile $file): string
+    {
+        return $this->withSource($file, false, true, function (string $path): string {
+            $bytes = file_get_contents($path);
+            if ($bytes === false || ! @getimagesizefromstring($bytes)) {
+                throw new EnhancementInputException('An exposure in this stack could not be decoded.');
+            }
+            return $bytes;
+        });
     }
 
     private function withSource(ShootFile $file, bool $preferWeb, bool $decodeRaw, callable $callback): mixed

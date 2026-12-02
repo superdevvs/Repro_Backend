@@ -1,0 +1,79 @@
+<?php
+
+namespace App\Services\LightboxAi;
+
+use App\Exceptions\EnhancementInputException;
+use App\Models\LightboxAiEdit;
+
+class RenderEdit
+{
+    public function __construct(private EditAccess $access, private EditSources $sources, private EditArtifacts $artifacts,
+        private EditAutoenhance $autoenhance, private EditGeneration $generation) {}
+
+    /** Process one provider polling step; false releases the studio worker until the next check. */
+    public function advance(EditProgress $progress): bool
+    {
+        $edit = $progress->edit;
+        $members = $this->access->assertCurrent($edit);
+        $disk = EditFiles::disk();
+        $state = $edit->provider_state ?? [];
+        $source = $state['source_preview_path'] ?? null;
+        if (! $source || ! $disk->exists($source)) {
+            $progress->write(['status' => 'processing', 'phase' => $members->count() > 1 && ! $edit->parent_id ? 'merging' : 'preparing']);
+            if ($edit->parent_id) {
+                $parent = LightboxAiEdit::whereKey($edit->parent_id)->where('actor_id', $edit->actor_id)
+                    ->where('shoot_id', $edit->shoot_id)->where('shoot_file_id', $edit->shoot_file_id)
+                    ->where('source_kind', $edit->source_kind)->first();
+                if (! $parent) throw new EnhancementInputException('The previous edit is unavailable.');
+                $source = $this->artifacts->clean($parent);
+            } else {
+                $source = $this->sources->neutral($edit, $members);
+            }
+            $this->access->assertCurrent($edit);
+            [$width, $height] = getimagesize($disk->path($source));
+            $state = array_merge($state, ['source_preview_path' => $source, 'source_width' => $width, 'source_height' => $height]);
+            $progress->write(['provider_state' => $state, 'phase' => 'processing']);
+        }
+        $sky = $edit->tool === 'sky-replacement';
+        $clean = EditFiles::path($edit->id, 'clean.jpg');
+        $preview = EditFiles::path($edit->id, 'preview.jpg');
+        $full = $sky ? EditFiles::path($edit->id, 'proof.jpg') : $clean;
+        if (! $disk->exists($full)) {
+            $this->access->assertCurrent($edit);
+            $progress->write(['phase' => 'processing']);
+            if ($sky) {
+                $bytes = $this->autoenhance->prepare($progress, $source, true);
+                if ($bytes === null) return false;
+            } else {
+                if (in_array($edit->tool, ['green-grass', 'twilight'], true)) {
+                    $prepared = EditFiles::path($edit->id, 'prepared.jpg');
+                    if (! $disk->exists($prepared)) {
+                        $bytes = $this->autoenhance->prepare($progress, $source, false);
+                        if ($bytes === null) return false;
+                        EditFiles::put($prepared, $bytes);
+                    }
+                    $source = $prepared;
+                }
+                $native = EditFiles::path($edit->id, 'native');
+                if (! $disk->exists($native)) {
+                    $bytes = $this->generation->run($progress, $source);
+                    if ($bytes === null) return false;
+                    EditFiles::put($native, $bytes);
+                } else {
+                    $bytes = $disk->get($native);
+                }
+            }
+            $this->access->assertCurrent($edit);
+            EditFiles::put($full, EditFiles::jpeg($bytes));
+        }
+        [$width, $height] = getimagesize($disk->path($full));
+        if (! $disk->exists($preview)) EditFiles::put($preview, EditFiles::jpeg($disk->get($full), 1600));
+        $this->access->assertCurrent($edit);
+        $progress->write(['status' => 'ready', 'phase' => 'ready', 'preview_path' => $preview,
+            'result_path' => $sky ? null : $clean, 'width' => $width, 'height' => $height,
+            'preview_mime' => 'image/jpeg', 'result_mime' => 'image/jpeg', 'expires_at' => now()->addDays(30),
+            'provider_state' => array_replace($edit->provider_state ?? [], ['review_width' => $width, 'review_height' => $height]),
+            'error' => null, 'quota_state' => 'consumed']);
+        return true;
+    }
+}
