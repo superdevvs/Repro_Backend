@@ -14,7 +14,7 @@ class EditPresentation
                 ->where('published_file_id', $edit->shoot_file_id)->where('version', $currentVersion)->exists();
         $original = $edit->provider_state['source_preview_path'] ?? null;
 
-        return $edit->only(['id', 'shoot_file_id', 'source_version', 'parent_id', 'tool', 'lineage', 'phase',
+        return $edit->only(['id', 'shoot_file_id', 'source_version', 'source_signature', 'parent_id', 'tool', 'lineage', 'phase',
             'width', 'height', 'expires_at', 'published_at', 'undone_at', 'error', 'version_id', 'created_at', 'recipe_version'])
             + ['settings' => (object) array_diff_key($edit->options ?? [], ['source_scene' => true]), 'status' => $edit->expired() ? 'expired' : $edit->status,
                 'source_scene' => $edit->options['source_scene'] ?? null,

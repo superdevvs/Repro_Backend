@@ -150,7 +150,11 @@ class LightboxAiEditApiTest extends TestCase
         $job->update(['status' => 'ready', 'quota_state' => 'consumed', 'preview_path' => 'proof.jpg',
             'result_path' => 'clean.jpg', 'expires_at' => now()->addDays(30), 'provider_state' => ['source_preview_path' => 'source.jpg']]);
         foreach (['proof.jpg', 'clean.jpg', 'source.jpg'] as $name) Storage::disk(LightboxAiEdit::DISK)->put($name, $name);
-        $this->getJson($url.'/'.$id)->assertJsonPath('data.has_original', true)->assertJsonMissingPath('data.provider_state');
+        $catalog = $this->getJson($url)->assertOk()->json('data');
+        $this->assertSame($job->source_signature, $catalog['source']['signature']);
+        $this->assertSame($catalog['source']['signature'], collect($catalog['jobs'])->firstWhere('id', $id)['source_signature']);
+        $this->getJson($url.'/'.$id)->assertJsonPath('data.source_signature', $catalog['source']['signature'])
+            ->assertJsonPath('data.has_original', true)->assertJsonMissingPath('data.provider_state');
         $this->get($url.'/'.$id.'/preview')->assertOk()->assertStreamedContent('proof.jpg');
         $this->get($url.'/'.$id.'/download')->assertOk()->assertStreamedContent('clean.jpg');
         $this->get($url.'/'.$id.'/original')->assertOk()->assertStreamedContent('source.jpg');
