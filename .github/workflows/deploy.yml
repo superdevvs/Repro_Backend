@@ -87,7 +87,8 @@ jobs:
       - name: Install media rendering dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y poppler-utils imagemagick ffmpeg fonts-dejavu-core
+          sudo apt-get install --no-install-recommends -y poppler-utils imagemagick ffmpeg fonts-dejavu-core python3-opencv python3-numpy python3-pil
+          /usr/bin/python3 -c 'import cv2, numpy, PIL; cv2.SIFT_create()'
 
       - name: Wait for ClamAV
         shell: bash
@@ -130,6 +131,7 @@ jobs:
           QUEUE_CONNECTION: sync
           SESSION_DRIVER: array
           MAIL_MAILER: array
+          LIGHTBOX_AI_COMPOSITE_PYTHON: /usr/bin/python3
           CLAMAV_SOCKET: ''
           CLAMAV_HOST: 127.0.0.1
           CLAMAV_PORT: 3310
