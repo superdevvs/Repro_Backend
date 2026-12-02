@@ -43,7 +43,7 @@ class WorkspaceSceneClassifier
         $schema = ['type' => 'object', 'properties' => $properties, 'required' => array_keys($properties), 'additionalProperties' => false];
         $provider = config('studio_providers.scene_classifier.provider', 'openai');
         if ($provider === 'gemini' && filled($key = config('studio_providers.scene_classifier.gemini_api_key'))) {
-            $decoded = $this->geminiJson($data, $key, $prompt, $schema);
+            $decoded = $this->geminiJson($data, $key, $prompt, $schema, 256);
         } elseif ($provider === 'openai' && filled(config('services.openai.api_key'))) {
             $response = app(LlmClient::class)->chatCompletion([
                 ['role' => 'system', 'content' => $prompt.' Use exactly these keys: '.implode(', ', array_keys($properties)).'.'],
@@ -64,12 +64,12 @@ class WorkspaceSceneClassifier
     {
         $decoded = $this->geminiJson($data, $key, self::PROMPT, ['type' => 'object', 'properties' => [
             'scene' => ['type' => 'string', 'enum' => ['interior', 'exterior']],
-        ], 'required' => ['scene'], 'additionalProperties' => false]);
+        ], 'required' => ['scene'], 'additionalProperties' => false], 128);
 
         return is_string($decoded['scene'] ?? null) ? $decoded['scene'] : null;
     }
 
-    private function geminiJson(#[\SensitiveParameter] string $data, #[\SensitiveParameter] string $key, string $prompt, array $schema): ?array
+    private function geminiJson(#[\SensitiveParameter] string $data, #[\SensitiveParameter] string $key, string $prompt, array $schema, int $maxOutputTokens): ?array
     {
         $model = config('studio_providers.scene_classifier.gemini_model', 'gemini-3.5-flash-lite');
         if (! is_string($model) || ! preg_match('/^gemini-[a-z0-9.-]+$/', $model)) {
@@ -85,7 +85,7 @@ class WorkspaceSceneClassifier
                         ['text' => 'Return the photo scene type.'],
                     ]]],
                     'generationConfig' => [
-                        'maxOutputTokens' => 256,
+                        'maxOutputTokens' => $maxOutputTokens,
                         'thinkingConfig' => ['thinkingLevel' => 'MINIMAL'],
                         'responseMimeType' => 'application/json',
                         'responseJsonSchema' => $schema,
