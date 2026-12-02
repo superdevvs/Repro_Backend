@@ -1,0 +1,281 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Jobs\{DetectLightboxScene, ProcessLightboxAiEdit};
+use App\Models\{LightboxAiEdit, ListingStudioSubscription, Shoot, ShootFile, User};
+use App\Services\LightboxAi\EditAllowance;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\{Queue, Storage};
+use Illuminate\Support\Str;
+use Laravel\Sanctum\Sanctum;
+use Tests\TestCase;
+use Illuminate\Support\Facades\DB;
+use Symfony\Component\Process\Process;
+
+class LightboxAiEditApiTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private User $client;
+    private User $manager;
+    private Shoot $shoot;
+    private ShootFile $file;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['lightbox-ai.enabled' => true, 'lightbox-ai.tools.golden-hour.enabled' => true,
+            'lightbox-ai.tools.extend-vertically.enabled' => true, 'services.fal.key' => 'fixture-key']);
+        Queue::fake();
+        Storage::fake(LightboxAiEdit::DISK);
+        $this->manager = User::factory()->create(['role' => 'editing_manager']);
+        $this->client = User::factory()->create(['role' => 'client', 'secondary_roles' => []]);
+        $this->shoot = Shoot::factory()->create(['client_id' => $this->client->id, 'status' => 'delivered',
+            'workflow_status' => 'delivered', 'payment_status' => 'paid', 'total_quote' => 400]);
+        $this->file = $this->file();
+        Sanctum::actingAs($this->client);
+    }
+
+    private function file(array $attributes = []): ShootFile
+    {
+        return ShootFile::create($attributes + ['shoot_id' => $this->shoot->id, 'filename' => 'Exterior.jpg',
+            'stored_filename' => 'exterior.jpg', 'path' => 'test/exterior.jpg', 'file_type' => 'image/jpeg',
+            'file_size' => 800, 'media_type' => 'edited', 'workflow_stage' => 'verified', 'uploaded_by' => $this->manager->id,
+            'scan_status' => 'clean', 'content_version' => 1, 'metadata' => ['width' => 1200, 'height' => 800]])->fresh();
+    }
+
+    private function url(?ShootFile $file = null): string
+    {
+        return '/api/shoots/'.$this->shoot->id.'/files/'.($file ?? $this->file)->id.'/ai-edits';
+    }
+
+    private function correct(?ShootFile $file = null, array $extra = []): void
+    {
+        $this->postJson($this->url($file).'/scene', $extra + ['scene' => 'exterior',
+            'signals' => ['daylight' => true, 'portraitSuitable' => true]])->assertOk();
+    }
+
+    private function request(array $extra = []): array
+    {
+        return $extra + ['idempotency_key' => (string) Str::uuid(), 'source_version' => 1, 'tool' => 'golden-hour'];
+    }
+
+    public function test_eligibility_flags_scene_constraints_and_user_settings_are_enforced_before_reserving(): void
+    {
+        $url = $this->url();
+        $this->getJson($url)->assertOk()->assertJsonCount(7, 'data.tools')->assertJsonPath('data.scene.status', 'pending');
+        $this->getJson($url)->assertOk();
+        Queue::assertPushed(DetectLightboxScene::class, 1);
+        $this->postJson($url, $this->request())->assertUnprocessable();
+        $this->correct();
+        $this->postJson($url, $this->request(['settings' => ['endpoint' => 'untrusted']]))->assertUnprocessable();
+        $this->postJson($url, $this->request(['tool' => 'twilight']))->assertStatus(503);
+        $this->postJson($url, $this->request(['tool' => 'extend-vertically', 'settings' => ['ratio' => '1:1']]))->assertUnprocessable();
+        config(['services.fal.key' => '']);
+        $this->postJson($url, $this->request())->assertStatus(503);
+        $this->assertDatabaseCount('lightbox_ai_edits', 0);
+        Queue::assertNotPushed(ProcessLightboxAiEdit::class);
+        config(['lightbox-ai.enabled' => false]);
+        $this->getJson($url)->assertNotFound();
+    }
+
+    public function test_duplicate_requests_variations_and_reopens_share_only_the_intended_reservations(): void
+    {
+        $this->correct();
+        $url = $this->url();
+        $input = $this->request();
+        $id = $this->postJson($url, $input)->assertAccepted()->json('data.id');
+        $retry = $this->request();
+        $this->postJson($url, $retry)->assertAccepted()->assertJsonPath('data.id', $id);
+        $this->postJson($url, $input)->assertAccepted()->assertJsonPath('data.id', $id);
+        $this->postJson($url, ['tool' => 'extend-vertically'] + $retry)->assertConflict();
+        $variant = $this->request(['variation' => true]);
+        $second = $this->postJson($url, $variant)->assertAccepted()->json('data.id');
+        $this->assertNotSame($id, $second);
+        $this->postJson($url, $variant)->assertAccepted()->assertJsonPath('data.id', $second);
+        $third = $this->postJson($url, $this->request(['variation' => true]))->assertAccepted()->json('data.id');
+        $this->postJson($url, $this->request(['variation' => true]))->assertStatus(429);
+        $this->postJson($url, $this->request())->assertAccepted()->assertJsonPath('data.id', $third);
+        $this->postJson($url, $this->request(['tool' => 'extend-vertically']))->assertAccepted();
+        Queue::assertPushed(ProcessLightboxAiEdit::class, 4);
+        $job = LightboxAiEdit::findOrFail($id);
+        $job->update(['status' => 'ready', 'quota_state' => 'consumed', 'preview_path' => 'proof.jpg',
+            'result_path' => 'clean.jpg', 'expires_at' => now()->addDays(30), 'provider_state' => ['source_preview_path' => 'source.jpg']]);
+        foreach (['proof.jpg', 'clean.jpg', 'source.jpg'] as $name) Storage::disk(LightboxAiEdit::DISK)->put($name, $name);
+        $this->getJson($url.'/'.$id)->assertJsonPath('data.has_original', true)->assertJsonMissingPath('data.provider_state');
+        $this->get($url.'/'.$id.'/preview')->assertOk()->assertStreamedContent('proof.jpg');
+        $this->get($url.'/'.$id.'/download')->assertOk()->assertStreamedContent('clean.jpg');
+        $this->get($url.'/'.$id.'/original')->assertOk()->assertStreamedContent('source.jpg');
+        Sanctum::actingAs($this->manager);
+        $this->getJson($url.'/'.$id)->assertNotFound();
+        $this->getJson($url.'/'.$id.'/original')->assertNotFound();
+        $this->postJson($url.'/'.$id.'/publish', ['expected_version' => 1])->assertNotFound();
+        $this->correct();
+        $this->postJson($url, $this->request())->assertAccepted();
+        $this->assertDatabaseHas('lightbox_ai_edits', ['actor_id' => $this->manager->id, 'quota_owner_id' => $this->manager->id]);
+        Sanctum::actingAs($this->client);
+        $this->shoot->update(['payment_status' => 'unpaid']);
+        $this->getJson($url.'/'.$id.'/download')->assertForbidden();
+        $this->postJson($url.'/'.$id.'/publish', ['expected_version' => 1])->assertForbidden();
+    }
+
+    public function test_bracket_canonicalization_protects_every_exposure_and_detects_mid_stack_replacement(): void
+    {
+        $this->shoot->update(['bracket_mode' => 3]);
+        $frames = collect([1, 2, 3])->map(fn ($i) => $this->file(['workflow_stage' => 'todo', 'media_type' => 'raw',
+            'bracket_group' => 2, 'sequence' => $i, 'filename' => 'DSC_00'.$i.'.CR3']));
+        $url = $this->url($frames[2]);
+        $this->getJson($url)->assertForbidden();
+        Sanctum::actingAs($this->manager);
+        $this->correct($frames[1]);
+        $signature = $this->getJson($url)->assertOk()->assertJsonPath('data.destination', 'versions')->json('data.source.signature');
+        $id = $this->postJson($url, $this->request(['source_signature' => $signature, 'stack_file_ids' => $frames->pluck('id')->all()]))
+            ->assertAccepted()->assertJsonPath('data.shoot_file_id', $frames[0]->id)->json('data.id');
+        $this->postJson($this->url($frames[1]), $this->request())->assertAccepted()->assertJsonPath('data.id', $id);
+        $frames[1]->update(['content_version' => 2]);
+        $this->postJson($url, $this->request(['source_signature' => $signature]))->assertConflict();
+        $frames[1]->update(['is_hidden' => true]);
+        $this->getJson($url.'/'.$id)->assertForbidden();
+        $this->postJson($url, $this->request())->assertForbidden();
+        Queue::assertPushed(ProcessLightboxAiEdit::class, 1);
+    }
+
+    public function test_gallery_eligibility_stale_scene_reconciliation_and_disclosure_survive_reopening(): void
+    {
+        foreach ([['media_type' => 'floorplan'], ['is_hidden' => true], ['scan_status' => 'infected'],
+            ['file_type' => 'video/mp4', 'filename' => 'tour.mp4'], ['is_extra' => true]] as $change) {
+            $this->getJson($this->url($this->file($change)))->assertForbidden();
+        }
+        Sanctum::actingAs(User::factory()->create(['role' => 'client']));
+        $this->getJson($this->url())->assertForbidden();
+        Sanctum::actingAs($this->client);
+        $this->file->update(['treatment' => 'virtual_staging']);
+        $this->correct();
+        $url = $this->url();
+        $this->postJson($url.'/scene', ['scene' => 'interior', 'source_signature' => str_repeat('0', 64)])->assertConflict();
+        $id = $this->postJson($url, $this->request())->assertAccepted()->assertJsonPath('data.lineage', ['virtual-staging', 'golden-hour'])->json('data.id');
+        $edit = LightboxAiEdit::findOrFail($id);
+        $edit->update(['status' => 'reconciling']);
+        $this->postJson($url, $this->request(['variation' => true]))->assertConflict();
+        $edit->update(['status' => 'published', 'quota_state' => 'consumed', 'published_at' => now(), 'expires_at' => now()->subMonth()]);
+        $this->artisan('lightbox-ai:maintain')->assertSuccessful();
+        $this->getJson($url)->assertOk()->assertJsonPath('data.jobs.0.id', $id)->assertJsonPath('data.jobs.0.status', 'published');
+        Queue::assertPushed(ProcessLightboxAiEdit::class, 1);
+    }
+
+    public function test_expiry_refunds_unconfirmed_jobs_and_keeps_the_charge_for_completed_previews(): void
+    {
+        $this->correct();
+        $url = $this->url();
+        $id = $this->postJson($url, $this->request())->assertAccepted()->json('data.id');
+        $parent = LightboxAiEdit::findOrFail($id);
+        $path = 'lightbox-edit-'.$id.'-clean.jpg';
+        Storage::disk(LightboxAiEdit::DISK)->put($path, 'clean');
+        $parent->update(['status' => 'ready', 'quota_state' => 'consumed', 'expires_at' => now()->addMinute(), 'result_path' => $path]);
+        $this->correct(null, ['parent_id' => $id]);
+        $child = $this->postJson($url, $this->request(['parent_id' => $id, 'tool' => 'extend-vertically']))->assertAccepted()
+            ->assertJsonPath('data.lineage', ['golden-hour', 'extend-vertically'])->json('data.id');
+        $this->postJson($url, $this->request(['parent_id' => $id]))->assertUnprocessable();
+        $this->travel(2)->minutes();
+        $this->getJson($url.'/'.$id.'/download')->assertStatus(410);
+        $this->postJson($url, $this->request(['parent_id' => $id]))->assertStatus(410);
+        $this->artisan('lightbox-ai:maintain')->assertSuccessful();
+        Storage::disk(LightboxAiEdit::DISK)->assertExists($path);
+        $this->travel(25)->hours();
+        $this->artisan('lightbox-ai:maintain')->assertSuccessful();
+        $this->assertDatabaseHas('lightbox_ai_edits', ['id' => $child, 'status' => 'failed', 'quota_state' => 'released']);
+        $this->assertDatabaseHas('lightbox_ai_edits', ['id' => $id, 'status' => 'expired', 'quota_state' => 'consumed']);
+        Storage::disk(LightboxAiEdit::DISK)->assertMissing($path);
+        $data = collect($this->getJson($url)->assertOk()->json('data.tools'))->keyBy('id');
+        $this->assertSame(2, $data['golden-hour']['remaining']);
+        $this->assertSame(3, $data['extend-vertically']['remaining']);
+    }
+
+    public function test_only_live_settled_months_receive_paid_pool_and_reset_on_anniversary(): void
+    {
+        $this->travelTo(\Illuminate\Support\Carbon::parse('2026-02-28 10:00:00 UTC'));
+        $subscription = ListingStudioSubscription::create(['client_id' => $this->client->id, 'stripe_account_id' => 'acct_fixture',
+            'livemode' => false, 'stripe_customer_id' => 'cus_test', 'stripe_subscription_id' => 'sub_annual',
+            'stripe_price_id' => 'annual', 'plan_code' => 'studio', 'plan_name' => 'Studio', 'status' => 'active',
+            'sync_status' => 'synced', 'last_paid_at' => now()->subMonth(), 'latest_invoice_status' => 'paid',
+            'current_period_start' => '2026-01-31 09:00:00', 'current_period_end' => '2027-01-31 09:00:00']);
+        $allowance = app(EditAllowance::class);
+        $this->assertSame('free-lifetime', $allowance->period($this->client)['bucket']);
+        $subscription->update(['livemode' => true]);
+        $period = $allowance->period($this->client);
+        $this->assertSame('2026-03-31T09:00:00.000000Z', $period['resets_at']);
+        $this->assertSame(10, $allowance->balances($this->client, $period)['golden-hour']['limit']);
+        $this->correct();
+        $this->postJson($this->url(), $this->request())->assertAccepted();
+        $this->assertSame(9, $allowance->balances($this->client, $period)['golden-hour']['remaining']);
+        $this->travelTo(\Illuminate\Support\Carbon::parse('2026-03-31 09:00:00 UTC'));
+        $this->assertSame(10, $allowance->balances($this->client, $allowance->period($this->client))['golden-hour']['remaining']);
+        $subscription->update(['latest_invoice_status' => 'open']);
+        $this->assertSame('free', $allowance->period($this->client)['plan']);
+    }
+
+    public function test_simultaneous_sqlite_requests_deduplicate_and_cannot_overspend_the_last_use(): void
+    {
+        $this->correct();
+        $dir = sys_get_temp_dir().'/lightbox-race-'.bin2hex(random_bytes(8));
+        mkdir($dir, 0700);
+        $path = $dir.'/isolated.sqlite';
+        $db = new \PDO('sqlite:'.$path);
+        $db->exec('PRAGMA journal_mode=WAL');
+        $workers = [];
+        try {
+            foreach (DB::select("SELECT sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'") as $definition) {
+                $db->exec($definition->sql);
+            }
+            foreach (['users', 'shoots', 'shoot_files', 'lightbox_ai_scenes'] as $table) {
+                foreach (DB::table($table)->get() as $row) {
+                    $values = (array) $row;
+                    $columns = implode(',', array_map(fn ($key) => '"'.$key.'"', array_keys($values)));
+                    $statement = $db->prepare('INSERT INTO '.$table.' ('.$columns.') VALUES ('.implode(',', array_fill(0, count($values), '?')).')');
+                    $statement->execute(array_values($values));
+                }
+            }
+            foreach (['deduplicate', 'quota'] as $mode) {
+                $barrier = $dir.'/'.$mode;
+                $workers = [];
+                foreach (['a', 'b'] as $key) {
+                    $process = new Process([PHP_BINARY, base_path('tests/Fixtures/lightbox-edit-reservation-worker.php'),
+                        $path, $barrier, $key, $mode, (string) $this->client->id, (string) $this->shoot->id, (string) $this->file->id], base_path());
+                    $process->start();
+                    $workers[] = $process;
+                }
+                $deadline = microtime(true) + 30;
+                while (! is_file($barrier.'.a') || ! is_file($barrier.'.b')) {
+                    foreach ($workers as $worker) {
+                        if (! $worker->isRunning()) $this->fail($worker->getOutput().$worker->getErrorOutput());
+                    }
+                    if (microtime(true) >= $deadline) $this->fail('Reservation workers did not start.');
+                    usleep(10000);
+                }
+                $db->exec('BEGIN IMMEDIATE');
+                touch($barrier);
+                usleep(120000);
+                $db->exec('COMMIT');
+                $responses = [];
+                foreach ($workers as $worker) {
+                    $worker->wait();
+                    $this->assertTrue($worker->isSuccessful(), $worker->getErrorOutput().$worker->getOutput());
+                    $responses[] = json_decode($worker->getOutput(), true, 512, JSON_THROW_ON_ERROR);
+                }
+                $statuses = array_column($responses, 'status');
+                sort($statuses);
+                $this->assertSame($mode === 'quota' ? [202, 429] : [202, 202], $statuses);
+                $this->assertSame(1, (int) $db->query('SELECT COUNT(*) FROM lightbox_ai_edits')->fetchColumn());
+                if ($mode === 'deduplicate') $this->assertSame($responses[0]['id'], $responses[1]['id']);
+                $db->exec('DELETE FROM lightbox_ai_edits');
+                $db->exec('DELETE FROM lightbox_ai_edit_requests');
+            }
+        } finally {
+            foreach ($workers as $worker) if ($worker->isRunning()) $worker->stop();
+            $statement = $db = null;
+            foreach (glob($dir.'/*') ?: [] as $fixture) unlink($fixture);
+            rmdir($dir);
+        }
+    }
+}

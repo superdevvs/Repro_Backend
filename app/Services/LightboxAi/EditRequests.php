@@ -1,0 +1,141 @@
+<?php
+
+namespace App\Services\LightboxAi;
+
+use App\Jobs\ProcessLightboxAiEdit;
+use App\Models\{LightboxAiEdit, Shoot, ShootFile, User};
+use App\Services\Studio\StudioProviderSettings;
+use App\Support\LockedWrite;
+use Illuminate\Support\Facades\DB;
+
+class EditRequests
+{
+    public function __construct(private EditAccess $access, private EditScenes $scenes,
+        private EditTools $tools, private EditAllowance $allowance, private StudioProviderSettings $providers) {}
+
+    public function source(User $actor, Shoot $shoot, ShootFile $file, array $input): array
+    {
+        $members = $this->access->members($actor, $shoot, $file, array_map('intval', $input['stack_file_ids'] ?? []));
+        $canonical = $members->first();
+        $signature = $this->access->snapshot($members)['signature'];
+        $parent = null;
+        if (isset($input['parent_id'])) {
+            $parent = LightboxAiEdit::where('actor_id', $actor->id)->where('shoot_id', $shoot->id)
+                ->where('shoot_file_id', $canonical->id)->findOrFail($input['parent_id']);
+            $this->access->authorizeJob($actor, $shoot, $file, $parent);
+            abort_if($parent->expired(), 410, 'This draft has expired.');
+            abort_unless($parent->usable(), 409, 'Wait for the parent preview to finish.');
+            $this->access->assertCurrent($parent);
+        }
+
+        return [$members, $canonical, $signature, $parent];
+    }
+
+    public function catalog(User $actor, Shoot $shoot, ShootFile $file, array $input): array
+    {
+        [$members, $canonical, $signature, $parent] = $this->source($actor, $shoot, $file, $input);
+        $scene = $this->scenes->catalog($actor, $shoot, $canonical, $members, $signature, $parent);
+        $period = $this->allowance->period($actor);
+        $tools = $this->tools->catalog($scene, $this->allowance->balances($actor, $period));
+        $enabled = collect($tools)->where('enabled', true)->pluck('id')->all();
+        $scene['suggestions'] = array_slice(array_values(array_intersect($scene['tools'], $enabled)), 0, 2);
+        $version = (int) ($canonical->content_version ?? 1);
+        $kind = $this->access->kind($canonical);
+        [$width, $height] = app(EditPublisher::class)->dimensions($canonical);
+        $jobs = LightboxAiEdit::where('actor_id', $actor->id)->where('shoot_id', $shoot->id)
+            ->where('shoot_file_id', $canonical->id)->where('source_kind', $kind)
+            ->whereNull('private_bytes_deleted_at')->where('status', '!=', 'expired')
+            ->latest('id')->limit(100)->get()
+            ->filter(fn ($job) => $job->source_ids === $members->pluck('id')->all() && ! $job->expired());
+
+        return ['source' => ['kind' => $kind, 'version' => $version, 'signature' => $signature,
+                'width' => $width, 'height' => $height],
+            'destination' => $kind === 'raw' ? 'versions' : 'gallery', 'scene' => $scene,
+            'tools' => $tools,
+            'jobs' => $jobs->map(fn ($job) => EditPresentation::job($job, $version))->values()->all()];
+    }
+
+    public function correct(User $actor, Shoot $shoot, ShootFile $file, array $input): array
+    {
+        [$members, $canonical, $signature, $parent] = $this->source($actor, $shoot, $file, $input);
+        abort_if(isset($input['source_signature']) && $input['source_signature'] !== $signature, 409, 'The source has changed.');
+        $signals = array_map(fn ($value) => (bool) $value, $input['signals'] ?? []);
+        $this->scenes->correct($actor, $shoot, $canonical, $members, $signature, $parent, $input['scene'], $signals);
+        return $this->catalog($actor, $shoot, $file, $input);
+    }
+
+    public function start(User $actor, Shoot $shoot, ShootFile $file, array $input): LightboxAiEdit
+    {
+        [$members, $canonical, $signature, $parent] = $this->source($actor, $shoot, $file, $input);
+        $tool = $input['tool'];
+        $definition = config('lightbox-ai.tools')[$tool];
+        $options = $this->tools->options($tool, $input['settings'] ?? []);
+        $version = (int) ($canonical->content_version ?? 1);
+        $variation = (bool) ($input['variation'] ?? false);
+        abort_if($version !== (int) $input['source_version'] || (isset($input['source_signature']) && $input['source_signature'] !== $signature),
+            409, 'The source has changed. Refresh this photo before previewing.');
+        $identity = hash('sha256', json_encode([$actor->id, $shoot->id, $canonical->id, $signature, $parent?->id,
+            $tool, $definition['recipe_version'], $options], JSON_THROW_ON_ERROR));
+        $key = strtolower($input['idempotency_key']);
+        $fingerprint = hash('sha256', $identity.(int) $variation);
+        if ($known = $this->requested($actor, $key, $fingerprint)) {
+            return $known;
+        }
+
+        // Scene eligibility reads cached classification. An unclassified source may queue one classification.
+        $scene = $this->scenes->catalog($actor, $shoot, $canonical, $members, $signature, $parent);
+        return LockedWrite::run(fn () => DB::transaction(function () use ($actor, $shoot, $file, $input, $signature, $parent,
+            $tool, $definition, $options, $version, $variation, $identity, $key, $fingerprint, $scene) {
+            $actor = User::whereKey($actor->id)->lockForUpdate()->firstOrFail();
+            abort_unless($actor->isAccountEligibleForAuthentication(), 403);
+            if ($known = $this->requested($actor, $key, $fingerprint)) {
+                return $known;
+            }
+            // Recheck every exposure and the selected private parent after serializing the reservation.
+            [$members, $canonical, $current] = $this->source($actor, $shoot->newQuery()->findOrFail($shoot->id),
+                $file->newQuery()->findOrFail($file->id), $input);
+            abort_unless($current === $signature, 409, 'The source has changed.');
+            $existing = $variation ? null : LightboxAiEdit::where('identity_key', $identity)
+                ->whereIn('status', [...LightboxAiEdit::ACTIVE, 'ready', 'publishing', 'published'])
+                ->where(fn ($q) => $q->where('status', '!=', 'ready')->orWhereNull('expires_at')->orWhere('expires_at', '>', now()))
+                ->latest('id')->first();
+            if (! $existing) {
+                abort_if($variation && LightboxAiEdit::where('identity_key', $identity)->where('status', 'reconciling')->exists(),
+                    409, 'A previous request for this edit is still being checked.');
+                abort_unless($this->tools->available($tool, $definition, $this->providers->stored()), 503, 'This edit is currently unavailable.');
+                abort_unless(in_array($tool, $scene['tools'] ?? [], true), 422, 'This edit is unavailable for this scene.');
+                $period = $this->allowance->period($actor);
+                abort_unless($this->allowance->balances($actor, $period)[$tool]['remaining'] > 0, 429, 'No previews remaining for this edit.');
+                $lineage = $parent?->lineage ?? data_get($canonical->ai_editing_metadata, 'lineage', []);
+                $treatment = ShootFile::normalizeTreatment($canonical->treatment);
+                if ($treatment) $lineage[] = str_replace('_', '-', $treatment);
+                $existing = LightboxAiEdit::create([
+                    'actor_id' => $actor->id, 'quota_owner_id' => $actor->id, 'shoot_id' => $shoot->id,
+                    'shoot_file_id' => $canonical->id, 'source_kind' => $this->access->kind($canonical),
+                    'source_version' => $version, 'source_signature' => $signature, 'source_ids' => $members->pluck('id')->all(),
+                    'parent_id' => $parent?->id, 'tool' => $tool, 'options' => $options,
+                    'lineage' => array_values(array_unique([...$lineage, $tool])), 'recipe_version' => $definition['recipe_version'],
+                    'identity_key' => $identity, 'quota_bucket' => $period['bucket'], 'quota_state' => 'reserved',
+                    'status' => 'queued', 'phase' => 'queued', 'provider_state' => [],
+                ]);
+                // The studio queue uses the same database, so the row and its enqueue commit together.
+                ProcessLightboxAiEdit::dispatch($existing->id)->beforeCommit();
+            }
+            DB::table('lightbox_ai_edit_requests')->insert([
+                'actor_id' => $actor->id, 'request_key' => $key, 'fingerprint' => $fingerprint, 'edit_id' => $existing->id,
+            ]);
+
+            return $existing;
+        }), 'lightbox-ai-reserve-preview');
+    }
+
+    private function requested(User $actor, string $key, string $fingerprint): ?LightboxAiEdit
+    {
+        $request = DB::table('lightbox_ai_edit_requests')->where('actor_id', $actor->id)->where('request_key', $key)->first();
+        if (! $request) {
+            return null;
+        }
+        abort_unless(hash_equals($request->fingerprint, $fingerprint), 409, 'This request key was already used for a different edit.');
+        return LightboxAiEdit::where('actor_id', $actor->id)->findOrFail($request->edit_id);
+    }
+}

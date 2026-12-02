@@ -1,0 +1,30 @@
+<?php
+
+$tools = [];
+foreach ([
+    'green-grass' => ['Green grass', 'fal'],
+    'virtual-staging' => ['Virtual staging', 'virtualstagingai'],
+    'twilight' => ['Twilight', 'fal'],
+    'golden-hour' => ['Golden hour', 'fal'],
+    'extend-vertically' => ['Extend vertically', 'fal'],
+    'sky-replacement' => ['Sky replacement', 'autoenhance'],
+    'declutter' => ['Declutter', 'fal'],
+] as $id => [$label, $provider]) {
+    $prefix = 'LIGHTBOX_AI_'.strtoupper(str_replace('-', '_', $id));
+    $tools[$id] = [
+        'label' => $label,
+        'provider' => $provider,
+        'enabled' => (bool) env($prefix.'_ENABLED', false),
+        'recipe_version' => 'lightbox-v1',
+        'limits' => [
+            'free' => (int) env($prefix.'_FREE_LIMIT', 3),
+            'pro' => (int) env($prefix.'_PRO_LIMIT', 10),
+            'studio' => (int) env($prefix.'_STUDIO_LIMIT', 10),
+        ],
+    ];
+}
+
+return [
+    'enabled' => (bool) env('LIGHTBOX_AI_ENABLED', false),
+    'tools' => $tools,
+];

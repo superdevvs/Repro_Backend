@@ -3,6 +3,7 @@
 \Illuminate\Support\Facades\Schedule::command('iguide-lab:tour-monitors')->everyMinute()->withoutOverlapping(5)->runInBackground();
 
 \Illuminate\Support\Facades\Schedule::command('messaging:prune-uploads')->daily()->withoutOverlapping();
+\Illuminate\Support\Facades\Schedule::command('lightbox-ai:maintain')->hourly()->withoutOverlapping();
 
 \Illuminate\Support\Facades\Artisan::command('voice:maintain-voicemail', function (\App\Services\Voice\VoiceVoicemailService $voicemail) {
     $voicemail->maintain();
