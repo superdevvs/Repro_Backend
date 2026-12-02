@@ -4,7 +4,7 @@ namespace Tests\Feature;
 
 use App\Jobs\ProcessLightboxAiEdit;
 use App\Models\{LightboxAiEdit, ShootFile};
-use App\Services\LightboxAi\{EditAccess, EditArtifacts, EditAutoenhance, EditFiles, EditGeneration, EditSources, RenderEdit};
+use App\Services\LightboxAi\{EditAccess, EditArtifacts, EditAutoenhance, EditFiles, EditGeneration, EditRecipes, EditSources, RenderEdit};
 use App\Services\MediaEnhance\PhotoEnhancement;
 use App\Services\Studio\HdrExposureFusion;
 use App\Services\Studio\Providers\OpenAiImageProvider;
@@ -85,6 +85,142 @@ class LightboxAiRenderTest extends TestCase
             $this->assertTrue(EditFiles::disk()->exists(EditFiles::path($edit->id, 'native')));
         }
         if ($tool === 'extend-vertically') $this->assertEqualsWithDelta(9 / 16, $edit->width / $edit->height, .003);
+    }
+
+    public static function approvedTools(): array
+    {
+        $regions = [[[0.2, 0.2], [0.6, 0.25], [0.5, 0.7]]];
+        return [
+            ['twilight', [], EditRecipes::FLARE, 'image/jpeg'],
+            ['green-grass', ['regions' => $regions], EditRecipes::FLARE, 'image/png'],
+            ['golden-hour', ['source_scene' => 'interior'], EditRecipes::FLARE, 'image/png'],
+            ['golden-hour', ['source_scene' => 'exterior'], EditRecipes::NANO_21, 'image/jpeg'],
+            ['declutter', ['regions' => $regions], EditGeneration::NANO, 'image/png'],
+            ['virtual-staging', ['room_type' => 'living', 'style' => 'modern', 'regions' => $regions], 'v2', 'image/png'],
+            ['virtual-staging', ['room_type' => 'living', 'style' => 'modern'], 'v2', 'image/jpeg'],
+            ['extend-vertically', ['ratio' => '4:5'], EditGeneration::OUTPAINT, 'image/png'],
+            ['sky-replacement', ['sky' => 'LOW_CLOUD'], 'v3', 'image/jpeg'],
+        ];
+    }
+
+    #[DataProvider('approvedTools')]
+    public function test_approved_recipe_produces_only_one_provider_submission(string $tool, array $options, string $model, string $mime): void
+    {
+        foreach (array_keys(EditRecipes::REFERENCES) as $name) EditFiles::put(EditRecipes::referencePath($name), $this->jpeg);
+        $this->fakeProviders();
+        $edit = $this->row($tool, $options, ['recipe_version' => 'lightbox-v2']);
+        if (isset($options['regions']) || ($options['source_scene'] ?? null) === 'interior') {
+            $composite = $this->mock(\App\Services\LightboxAi\EditComposite::class);
+            $method = $tool === 'green-grass' ? 'grass' : (isset($options['regions']) ? 'regions' : 'lighting');
+            $composite->shouldReceive($method)->once()->withArgs(function ($original, $native, $regions = null, $automaticMask = null) use ($options) {
+                if (isset($options['regions'])) $this->assertSame($options['regions'], $regions);
+                $this->assertNull($automaticMask);
+                $this->assertNotEmpty($original); $this->assertNotEmpty($native);
+                return true;
+            })->andReturn($this->png);
+        }
+        $this->advance($edit); $this->advance($edit);
+        $edit->refresh();
+        $this->assertSame('ready', $edit->status, $edit->error ?? $edit->phase);
+        $this->assertSame('consumed', $edit->quota_state);
+        $this->assertCount(1, Http::recorded(fn ($r) => $r->method() === 'POST'));
+        $receipt = $edit->provider_state[$tool === 'sky-replacement' ? 'autoenhance' : 'generation'];
+        $this->assertSame($model, $receipt['model']);
+        if ($tool === 'sky-replacement') {
+            Http::assertSent(fn ($r) => ($r['restage']['sky'] ?? '') === 'LOW_CLOUD' && $r['lens_correction'] === false && $r['perspective_correction'] === false);
+            Http::assertSent(fn ($r) => str_contains($r->url(), 'quality=90') && str_contains($r->url(), 'preview=true'));
+            $this->assertNull($edit->result_path);
+        } else {
+            $this->assertSame($mime, $edit->result_mime);
+            $this->assertSame($mime, EditFiles::dimensions(EditFiles::disk()->get($edit->result_path))['mime']);
+            $this->assertTrue(EditFiles::disk()->exists(EditFiles::path($edit->id, 'native')));
+        }
+        if (in_array($tool, ['twilight', 'golden-hour', 'declutter', 'green-grass'], true)) {
+            $post = Http::recorded(fn ($r) => $r->method() === 'POST')->first()[0];
+            $this->assertSame('https://queue.fal.run/'.$model, $post->url());
+            $this->assertCount(2, $post['image_urls']);
+            foreach ($post['image_urls'] as $input) $this->assertStringStartsWith('data:image/jpeg;base64,', $input);
+            if ($model === EditRecipes::FLARE) $this->assertSame('high', $post['quality']);
+            if ($model === EditRecipes::NANO_21) $this->assertSame('4K', $post['resolution']);
+            if ($tool === 'declutter') $this->assertNotSame($post['image_urls'][0], $post['image_urls'][1]);
+        }
+    }
+
+    public function test_unavailable_reference_fails_before_a_paid_request(): void
+    {
+        $this->assertFalse(EditRecipes::referencesReady('twilight'));
+        EditFiles::put(EditRecipes::referencePath('golden-exterior'), $this->jpeg);
+        $this->assertTrue(EditRecipes::referencesReady('golden-hour', 'exterior'));
+        $this->assertFalse(EditRecipes::referencesReady('golden-hour', 'interior'));
+        $edit = $this->row('twilight', [], ['recipe_version' => 'lightbox-v2']);
+        $this->advance($edit);
+        $this->assertSame('released', $edit->fresh()->quota_state);
+        Http::assertNothingSent();
+    }
+
+    public function test_automatic_grass_waits_for_a_mask_before_rendering_and_never_serves_the_native_guide(): void
+    {
+        EditFiles::put(EditRecipes::referencePath('green-grass'), $this->jpeg);
+        $this->fakeProviders();
+        $edit = $this->row('green-grass', [], ['recipe_version' => 'lightbox-v2']);
+        $this->mock(\App\Services\LightboxAi\LawnMask::class)->shouldReceive('detect')->twice()->andReturn(null, $this->png);
+        $protected = imagecreatetruecolor(128, 96);
+        imagefilledrectangle($protected, 0, 0, 60, 50, imagecolorallocate($protected, 60, 110, 40));
+        ob_start(); imagepng($protected); $final = ob_get_clean();
+        $this->mock(\App\Services\LightboxAi\EditComposite::class)->shouldReceive('grass')->once()
+            ->withArgs(fn ($original, $guide, $polygons, $mask) => $guide === $this->png && $polygons === [] && $mask === $this->png)->andReturn($final);
+        $this->advance($edit);
+        Http::assertNothingSent();
+        $this->advance($edit); $this->advance($edit); $edit->refresh();
+        $this->assertSame('ready', $edit->status);
+        $this->assertSame($final, EditFiles::disk()->get($edit->result_path));
+        $this->assertSame($this->png, EditFiles::disk()->get(EditFiles::path($edit->id, 'native')));
+        $this->assertSame($this->png, EditFiles::disk()->get(EditFiles::path($edit->id, 'lawn-mask.png')));
+        $this->assertCount(1, Http::recorded(fn ($r) => $r->method() === 'POST' && str_ends_with($r->url(), EditRecipes::FLARE)));
+    }
+
+    public function test_confirmed_old_model_receipt_is_polled_without_new_recipe_submission(): void
+    {
+        $this->fakeProviders();
+        $edit = $this->row('golden-hour', [], ['recipe_version' => 'lightbox-v2', 'provider_state' => [
+            'generation' => ['model' => EditGeneration::TIME_OF_DAY, 'provider' => 'fal', 'id' => 'already-issued', 'account' => hash('sha256', 'qa-fal')],
+        ]]);
+        $this->advance($edit);
+        $this->assertSame('ready', $edit->fresh()->status);
+        Http::assertNotSent(fn ($r) => $r->method() === 'POST');
+        Http::assertSent(fn ($r) => str_contains($r->url(), '/fal-ai/image-editing/requests/already-issued/status'));
+    }
+
+    public function test_unaligned_protected_edit_preserves_paid_guide_and_releases_usage_without_reposting(): void
+    {
+        $this->fakeProviders();
+        $regions = [[[0.15, 0.2], [0.75, 0.3], [0.5, 0.8]]];
+        $edit = $this->row('declutter', ['regions' => $regions], ['recipe_version' => 'lightbox-v2']);
+        $this->mock(\App\Services\LightboxAi\EditComposite::class)->shouldReceive('regions')
+            ->once()->andThrow(new \App\Exceptions\EnhancementInputException('No reliable registration.'));
+        $this->advance($edit); $this->advance($edit);
+        $edit->refresh();
+        $this->assertSame('failed', $edit->status);
+        $this->assertSame('released', $edit->quota_state);
+        $this->assertNull($edit->result_path);
+        $this->assertTrue(EditFiles::disk()->exists(EditFiles::path($edit->id, 'native')));
+        $this->assertCount(1, Http::recorded(fn ($r) => $r->method() === 'POST'));
+    }
+
+    public function test_grass_processing_retry_reuses_native_guide_and_existing_receipt(): void
+    {
+        EditFiles::put(EditRecipes::referencePath('green-grass'), $this->jpeg);
+        $this->fakeProviders();
+        $edit = $this->row('green-grass', ['regions' => [[[0.1, 0.3], [0.8, 0.7], [0.3, 0.9]]]], ['recipe_version' => 'lightbox-v2']);
+        $composite = $this->mock(\App\Services\LightboxAi\EditComposite::class);
+        $composite->shouldReceive('grass')->once()->ordered()->andThrow(new \RuntimeException('Temporary image processing failure.'));
+        $composite->shouldReceive('grass')->once()->ordered()->andReturn($this->png);
+        $this->advance($edit);
+        $this->assertSame('reserved', $edit->fresh()->quota_state);
+        $this->assertTrue(EditFiles::disk()->exists(EditFiles::path($edit->id, 'native')));
+        $this->advance($edit);
+        $this->assertSame('ready', $edit->fresh()->status);
+        Http::assertSentCount(4); // Submit, status, result, and private guide download.
     }
 
     public function test_cached_merge_uses_every_full_exposure_and_invalidates_on_changed_version(): void

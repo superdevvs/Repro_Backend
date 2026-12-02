@@ -30,7 +30,8 @@ class EditGeneration
         $tool = $edit->tool;
         if ($tool === 'virtual-staging') return $this->stage($progress, $source);
         $extend = $tool === 'extend-vertically';
-        $route = $extend ? $this->settings->route('outpaint') : [];
+        $approved = $edit->recipe_version === 'lightbox-v2';
+        $route = $extend && ! $approved ? $this->settings->route('outpaint') : [];
         $fallback = $extend && ($route['fallback']['provider'] ?? null) === 'openai' && $this->openai->configured();
         $account = (string) ($this->settings->credentials('fal')['api_key'] ?? '');
         $saved = $progress->get('generation');
@@ -39,18 +40,21 @@ class EditGeneration
         }
         if ($account === '' && ! $saved) throw new EnhancementInputException('The image generation account needs configuration.');
         $progress->verifyAccount('generation', hash('sha256', $account));
-        $model = match ($tool) {
+        // Resume the exact model from its receipt even across a recipe or deployment change.
+        $model = $saved['model'] ?? ($approved ? EditRecipes::model($edit) : match ($tool) {
             'golden-hour' => self::TIME_OF_DAY,
             'extend-vertically' => self::OUTPAINT,
             'green-grass', 'twilight', 'declutter' => self::NANO,
             default => throw new EnhancementInputException('Unknown photo edit.'),
-        };
+        });
         if (empty($saved['id'])) {
             if ($saved) throw new StudioProviderException('The image service has not confirmed this request.', true);
             $bytes = EditFiles::disk()->get($source);
             if ($extend) {
-                [$image, $expansion] = $this->layout($bytes, $edit->options['ratio']);
+                [$image, $expansion] = $this->layout($bytes, $edit->options['ratio'], $approved);
                 $payload = $expansion + ['image_url' => $this->data((string) $image->toJpeg(95)), 'auto_crop' => false, 'output_format' => 'jpeg', 'mode' => 'high'];
+            } elseif ($approved) {
+                $payload = EditRecipes::payload($edit, $bytes, $model);
             } else {
                 $input = $this->data(EditFiles::jpeg($bytes, 3072));
                 $payload = $model === self::TIME_OF_DAY
@@ -143,7 +147,7 @@ class EditGeneration
         return $out;
     }
 
-    private function layout(string $bytes, string $ratio): array
+    private function layout(string $bytes, string $ratio, bool $verticalOnly = false): array
     {
         [$rw, $rh] = array_map('intval', explode(':', $ratio));
         $target = $rw / $rh;
@@ -151,6 +155,7 @@ class EditGeneration
         $dx = max(0, (int) ceil($image->height() * $target) - $image->width());
         $dy = max(0, (int) ceil($image->width() / $target) - $image->height());
         if ($dx <= 1 && $dy <= 1) throw new EnhancementInputException('This photo already has the selected aspect ratio.');
+        if ($verticalOnly && $dx > 1) throw new EnhancementInputException('Choose a taller ratio to extend this photo vertically.');
         return [$image, ['expand_left' => intdiv($dx, 2), 'expand_right' => $dx - intdiv($dx, 2), 'expand_top' => intdiv($dy, 2), 'expand_bottom' => $dy - intdiv($dy, 2)]];
     }
 

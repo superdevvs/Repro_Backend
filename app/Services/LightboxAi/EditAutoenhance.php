@@ -99,7 +99,7 @@ class EditAutoenhance
         }
         $api = $this->api($credential, $receipt['version']);
         $response = $api->get($this->base().'/v3/images/'.rawurlencode($receipt['id']).'/enhanced', [
-            'format' => 'jpeg', 'quality' => 96, 'preview' => $preview ? 'true' : 'false',
+            'format' => 'jpeg', 'quality' => 90, 'preview' => $preview ? 'true' : 'false',
         ]);
         $response = $this->downloads->resolve($response);
         if (! $response->successful()) throw new RuntimeException('The saved provider image could not be downloaded.');
