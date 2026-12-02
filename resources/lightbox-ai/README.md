@@ -8,6 +8,8 @@ The queue worker calls `EditComposite::regions` for registered source-space poly
 
 Install Python 3 with NumPy, Pillow and OpenCV with SIFT on the queue worker. The service uses `lightbox-ai.composite_python` when configured, then the existing `iguide-lab.staging_support_python_path` setting (`IGUIDE_LAB_STAGING_SUPPORT_PYTHON`), then the local Python executable. There are no model downloads or network requests. Temporary files are private to the process and removed after composition. The production staging-support Python already supplies these packages.
 
+Set `LIGHTBOX_AI_COMPOSITE_PYTHON` to a Python executable or its virtual-environment link when the worker needs a dedicated interpreter. The compositor invokes it with `-B` to protect the deployed source fingerprint.
+
 The worker estimates framing from corresponding image features. For selected-area edits it measures features outside those areas, rejects untrustworthy registration or an off-canvas selection, and blends inward only. The result retains the decoded source RGB values at every unselected pixel.
 
 Green grass uses `EditComposite::grass` with normalized lawn polygons or an opaque grayscale PNG from segmentation. Polygons take precedence. A reduced-resolution mask must cover the same uncropped source frame and is restored using nearest-neighbor sampling. Automatic work requires a localized, confident lawn selection and a measurably greener registered guide. The worker estimates broad color and exposure changes on confirmed turf and applies them to the original photographed blades, attenuating leaves and debris. It preserves source pixels outside the selection and requests a new selection when support is uncertain.

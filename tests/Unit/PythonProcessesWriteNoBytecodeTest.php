@@ -27,13 +27,13 @@ class PythonProcessesWriteNoBytecodeTest extends TestCase
     private const PHP_TREES = ['app', 'bootstrap', 'config', 'database', 'routes'];
 
     /**
-     * Python process starts the scan saw in the app on 26 Nov 2026, all in app/Services/IguideLab. Raise it
+     * Python process starts in the app, including the lightbox compositor. Raise it
      * when a site is added; never lower it to make the test pass.
      */
-    private const PYTHON_SITES_FLOOR = 34;
+    private const PYTHON_SITES_FLOOR = 35;
 
     /**
-     * Interpreter paths that come from .env, not from the code (config/iguide-lab.php). The scan sees only the
+     * Interpreter paths that come from .env in the iGUIDE and lightbox configurations. The scan sees only the
      * argv the app builds, so each of these must be a real Python interpreter (or a venv link to one), never a
      * wrapper script that adds -E or -I or rebuilds the environment: that would make Python ignore
      * PYTHONDONTWRITEBYTECODE again, and no test here could see it (review W2V-1). The operator checks them on the
@@ -44,6 +44,7 @@ class PythonProcessesWriteNoBytecodeTest extends TestCase
         'IGUIDE_LAB_INTERIOR_ROOM_SUPPORT_PYTHON',
         'IGUIDE_LAB_LIFESTYLE_SUPPORT_PYTHON',
         'IGUIDE_LAB_STAGING_SUPPORT_PYTHON',
+        'LIGHTBOX_AI_COMPOSITE_PYTHON',
     ];
 
     private const COMMAND_FUNCTIONS = ['proc_open', 'exec', 'shell_exec', 'system', 'passthru', 'popen'];
@@ -427,7 +428,7 @@ class PythonProcessesWriteNoBytecodeTest extends TestCase
                 $process->run();
 
                 $this->assertTrue($process->isSuccessful(), $process->getErrorOutput());
-                $this->assertSame("imported\n", $process->getOutput());
+                $this->assertSame('imported'.PHP_EOL, $process->getOutput());
                 $caches[$case] = is_dir($directory.'/__pycache__') ? array_map('basename', glob($directory.'/__pycache__/*') ?: []) : null;
             } finally {
                 foreach (glob($directory.'/__pycache__/*') ?: [] as $file) {

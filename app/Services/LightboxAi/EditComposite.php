@@ -92,6 +92,7 @@ class EditComposite
                 }
             }
             $process = new Process([$python, '-E', '-B', resource_path('lightbox-ai/composite.py'), $mode, ...$files], $scratch, [
+                'PYTHONDONTWRITEBYTECODE' => '1',
                 'OMP_NUM_THREADS' => '1', 'OPENBLAS_NUM_THREADS' => '1', 'MKL_NUM_THREADS' => '1',
             ], null, 180);
             $process->run();
