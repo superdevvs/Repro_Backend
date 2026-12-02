@@ -3,10 +3,12 @@
 namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
+use App\Jobs\PrepareLightboxSelection;
 use App\Models\{LightboxAiEdit, Shoot, ShootFile, User};
-use App\Services\LightboxAi\{EditAccess, EditArtifacts, EditPresentation, EditPublisher, EditRequests};
+use App\Services\LightboxAi\{EditAccess, EditArtifacts, EditFiles, EditPresentation, EditPublisher, EditRequests, EditSources};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Validation\Rule;
 
 class LightboxAiEditController extends Controller
@@ -35,6 +37,24 @@ class LightboxAiEditController extends Controller
             'signals.*' => 'required|boolean',
         ]);
         return response()->json(['data' => $this->edits->correct($actor, $shoot, $file, $input)]);
+    }
+
+    public function selectionSource(Request $request, Shoot $shoot, ShootFile $file)
+    {
+        $actor = $this->actor($request, true);
+        $input = $request->validate(['source_signature' => 'required|string|size:64',
+            'stack_file_ids' => self::SOURCE_RULES['stack_file_ids'], 'stack_file_ids.*' => self::SOURCE_RULES['stack_file_ids.*']]);
+        [, $canonical, $signature] = $this->edits->source($actor, $shoot, $file, $input);
+        abort_unless(hash_equals($signature, $input['source_signature']), 409, 'The photo has changed. Reopen it to mark an area.');
+        $path = EditSources::selectionPath($shoot->id, $signature);
+        $disk = EditFiles::disk();
+        if ($disk->exists($path)) {
+            return $disk->response($path, null, ['Content-Type' => 'image/jpeg', 'Cache-Control' => 'private, no-store']);
+        }
+        $job = new PrepareLightboxSelection($actor->id, $shoot->id, $canonical->id, $signature);
+        abort_if(Cache::store('database')->has($job->failureKey()), 422, 'The source preview could not be prepared. Reopen the photo to retry.');
+        dispatch($job);
+        return response()->json(['data' => ['status' => 'preparing']], 202, ['Cache-Control' => 'private, no-store', 'Retry-After' => '3']);
     }
 
     public function store(Request $request, Shoot $shoot, ShootFile $file)
@@ -72,7 +92,9 @@ class LightboxAiEditController extends Controller
         abort_unless($path && $disk->exists($path), 404);
         $mime = match ($asset) {
             'download' => $edit->result_mime,
-            'original' => 'image/jpeg',
+            'original' => match (strtolower(pathinfo($path, PATHINFO_EXTENSION))) {
+                'png' => 'image/png', 'webp' => 'image/webp', default => 'image/jpeg',
+            },
             default => $edit->preview_mime,
         };
         $extension = match ($mime) {

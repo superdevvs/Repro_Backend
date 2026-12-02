@@ -61,12 +61,14 @@ class ProcessMediaVersion implements ShouldQueue
                     $temporary[] = $previewSource;
                     // Reuse the ImageMagick installation already used for RAW extraction on the worker.
                     // Decode only the first TIFF page, with bounded memory/disk/time.
-                    $conversion = new Process(['convert', '-limit', 'memory', '256MiB', '-limit', 'map', '512MiB', '-limit', 'disk', '1GiB',
+                    $imageMagick = (new \Symfony\Component\Process\ExecutableFinder)->find('magick') ?? 'convert';
+                    $conversion = new Process([$imageMagick, '-limit', 'memory', '256MiB', '-limit', 'map', '512MiB', '-limit', 'disk', '1GiB',
                         $path.'[0]', '-auto-orient', '-colorspace', 'sRGB', '-background', 'white', '-alpha', 'remove', '-quality', '94', 'jpeg:'.$previewSource]);
                     $conversion->setTimeout(60)->mustRun();
                 }
                 $size = @getimagesize($previewSource);
                 if (!$size || $size[0] < 1 || $size[1] < 1 || $size[0] * $size[1] > 100000000) throw new \RuntimeException('Export a valid image with at most 100 megapixels.');
+                $snapshot['image_dimensions'] = ['width' => $size[0], 'height' => $size[1]];
                 // Unique stored names prevent new previews from overwriting a previous version's bytes.
                 $paths = $images->processImageFromPath($version->shoot_id, $snapshot['stored_filename'], $previewSource, $snapshot['media_type'] ?? null);
                 foreach (['thumbnail', 'grid', 'web', 'placeholder'] as $rendition) {
@@ -80,7 +82,7 @@ class ProcessMediaVersion implements ShouldQueue
             }
             $snapshot += ['scan_status' => 'clean', 'scan_result' => 'clean (version scan)', 'scanned_at' => now()->toIso8601String(),
                 'processed_at' => now()->toIso8601String(), 'processing_failed_at' => null, 'processing_error' => null,
-                'is_ai_edited' => ($version->metadata['origin'] ?? '') === 'ai', 'ai_editing_metadata' => $version->metadata['ai_editing_metadata'] ?? null];
+                'is_ai_edited' => $version->metadata['restore_ai_flag'] ?? (($version->metadata['origin'] ?? '') === 'ai'), 'ai_editing_metadata' => $version->metadata['ai_editing_metadata'] ?? null];
             $version->update(['snapshot' => $snapshot, 'status' => !empty($version->metadata['alternative']) ? 'alternative' : 'ready']);
             $publisher->publish($version->fresh());
         } finally {

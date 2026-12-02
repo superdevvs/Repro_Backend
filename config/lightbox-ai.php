@@ -14,8 +14,8 @@ foreach ([
     $tools[$id] = [
         'label' => $label,
         'provider' => $provider,
-        'enabled' => (bool) env($prefix.'_ENABLED', false),
-        'recipe_version' => 'lightbox-v1',
+        'enabled' => (bool) env($prefix.'_ENABLED', true),
+        'recipe_version' => 'lightbox-v2',
         'limits' => [
             'free' => (int) env($prefix.'_FREE_LIMIT', 3),
             'pro' => (int) env($prefix.'_PRO_LIMIT', 10),
@@ -26,5 +26,6 @@ foreach ([
 
 return [
     'enabled' => (bool) env('LIGHTBOX_AI_ENABLED', false),
+    'composite_python' => env('LIGHTBOX_AI_COMPOSITE_PYTHON'),
     'tools' => $tools,
 ];

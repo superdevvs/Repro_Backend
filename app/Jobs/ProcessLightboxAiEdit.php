@@ -2,7 +2,7 @@
 
 namespace App\Jobs;
 
-use App\Exceptions\{EnhancementInputException, FalTerminalException, OpenAiImageException, StudioProviderException};
+use App\Exceptions\{EnhancementInputException, FalTerminalException, LawnSelectionRequired, OpenAiImageException, StudioProviderException};
 use App\Models\LightboxAiEdit;
 use App\Services\LightboxAi\{EditProgress, RenderEdit};
 use App\Support\LockedWrite;
@@ -50,7 +50,7 @@ class ProcessLightboxAiEdit implements ShouldQueue
         } catch (HttpExceptionInterface|ModelNotFoundException) {
             if (isset($progress)) $this->stop($progress, 'The source photo or your access has changed.');
         } catch (EnhancementInputException $e) {
-            if (isset($progress)) $this->stop($progress, $e->getMessage());
+            if (isset($progress)) $this->stop($progress, $e->getMessage(), $e instanceof LawnSelectionRequired);
         } catch (FalTerminalException $e) {
             if (! isset($progress)) throw $e;
             if ($progress->get('generation')['id'] ?? null) {
@@ -65,7 +65,7 @@ class ProcessLightboxAiEdit implements ShouldQueue
             if (! isset($progress)) throw $e;
             $edit->refresh();
             if (! in_array($edit->status, LightboxAiEdit::ACTIVE, true)) return;
-            $hasReceipt = $progress->get('autoenhance') || $progress->get('generation');
+            $hasReceipt = $progress->get('autoenhance') || $progress->get('generation') || $progress->get('lawn_segmentation');
             $failures = ($progress->get('errors')['count'] ?? 0) + 1;
             $progress->receipt('errors', ['count' => $failures]);
             if ($hasReceipt && $failures >= 3) $this->reconcile($progress);
@@ -76,11 +76,13 @@ class ProcessLightboxAiEdit implements ShouldQueue
         }
     }
 
-    private function stop(EditProgress $progress, string $message): void
+    private function stop(EditProgress $progress, string $message, bool $needsRegions = false): void
     {
         $progress->edit->refresh();
         if (in_array($progress->edit->status, LightboxAiEdit::ACTIVE, true)) {
-            $progress->write(['status' => 'failed', 'phase' => 'failed', 'quota_state' => 'released', 'error' => $message]);
+            $failure = ['status' => 'failed', 'phase' => 'failed', 'quota_state' => 'released', 'error' => $message];
+            if ($needsRegions) $failure['provider_state'] = array_replace($progress->edit->provider_state ?? [], ['needs_regions' => true]);
+            $progress->write($failure);
         }
     }
 
@@ -96,7 +98,7 @@ class ProcessLightboxAiEdit implements ShouldQueue
         $row = LightboxAiEdit::find($this->editId);
         if (! $row || ! in_array($row->status, LightboxAiEdit::ACTIVE, true)) return;
         $state = $row->provider_state ?? [];
-        $pending = (isset($state['autoenhance']) || isset($state['generation'])) && $row->created_at->gt(now()->subDay());
+        $pending = (isset($state['autoenhance']) || isset($state['generation']) || isset($state['lawn_segmentation'])) && $row->created_at->gt(now()->subDay());
         LockedWrite::run(fn () => LightboxAiEdit::whereKey($row->id)->whereIn('status', LightboxAiEdit::ACTIVE)
             ->update(['status' => $pending ? 'reconciling' : 'failed', 'phase' => $pending ? 'reconciling' : 'failed',
                 'quota_state' => $pending ? 'reserved' : 'released', 'error' => $pending

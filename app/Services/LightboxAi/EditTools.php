@@ -11,24 +11,15 @@ class EditTools
 {
     public function __construct(private StudioProviderSettings $providers) {}
 
-    public function available(string $id, array $definition, array $credentials): bool
+    public function available(string $id, array $definition, array $credentials, ?string $scene = null): bool
     {
         if (! $definition['enabled']) {
             return false;
         }
-        if ($id === 'extend-vertically') {
-            $route = $this->providers->route('outpaint', $credentials);
-            return in_array($route['provider'] ?? '', ['fal', 'openai'], true)
-                && $this->providers->readiness('outpaint', $route, $credentials)['ready'];
+        if (! EditRecipes::referencesReady($id, $scene)) {
+            return false;
         }
-        $providers = in_array($id, ['green-grass', 'twilight'], true)
-            ? ['autoenhance', 'fal'] : [$definition['provider']];
-        foreach ($providers as $provider) {
-            if (! filled($this->providers->credentials($provider, $credentials)['api_key'] ?? null)) {
-                return false;
-            }
-        }
-        return true;
+        return filled($this->providers->credentials($definition['provider'], $credentials)['api_key'] ?? null);
     }
 
     public function catalog(array $scene, array $balances): array
@@ -37,12 +28,13 @@ class EditTools
         $tools = [];
         foreach (config('lightbox-ai.tools') as $id => $definition) {
             $reason = match (true) {
-                ! $this->available($id, $definition, $stored) => 'This edit is currently unavailable.',
+                ! $this->available($id, $definition, $stored, $scene['scene'] ?? null) => 'This edit is currently unavailable.',
                 ! in_array($id, $scene['tools'] ?? [], true) => 'This edit is unavailable for this scene.',
                 $balances[$id]['remaining'] === 0 => 'No previews remaining.',
                 default => null,
             };
-            $tools[] = ['id' => $id, 'label' => $definition['label'], 'enabled' => $reason === null, 'reason' => $reason] + $balances[$id];
+            $tools[] = ['id' => $id, 'label' => $definition['label'], 'recipe_version' => $definition['recipe_version'],
+                'enabled' => $reason === null, 'reason' => $reason] + $balances[$id];
         }
 
         return $tools;
@@ -50,6 +42,13 @@ class EditTools
 
     public function options(string $tool, array $input): array
     {
+        $regions = null;
+        if (in_array($tool, ['declutter', 'virtual-staging', 'green-grass'], true)) {
+            if (array_key_exists('regions', $input) || $tool === 'declutter') {
+                $regions = $this->regions($input['regions'] ?? null);
+            }
+            unset($input['regions']);
+        }
         $defaults = match ($tool) {
             'virtual-staging' => ['room_type' => 'living', 'style' => 'modern'],
             'extend-vertically' => ['ratio' => '4:5'],
@@ -65,6 +64,36 @@ class EditTools
         foreach ($options as $key => $value) {
             Validator::make([$key => $value], [$key => ['required', 'string', Rule::in($choices[$key])]])->validate();
         }
+        if ($regions !== null) $options['regions'] = $regions;
         return $options;
+    }
+
+    private function regions(mixed $polygons): array
+    {
+        $invalid = fn () => ValidationException::withMessages(['settings.regions' => 'Mark a valid area on the source photo.']);
+        if (! is_array($polygons) || ! array_is_list($polygons) || ! $polygons || count($polygons) > 20) throw $invalid();
+        $count = 0;
+        $regions = [];
+        foreach ($polygons as $polygon) {
+            if (! is_array($polygon) || ! array_is_list($polygon) || count($polygon) < 3 || count($polygon) > 256) throw $invalid();
+            $count += count($polygon);
+            if ($count > 1024) throw $invalid();
+            $points = [];
+            foreach ($polygon as $point) {
+                if (! is_array($point) || ! array_is_list($point) || count($point) !== 2) throw $invalid();
+                foreach ($point as $value) {
+                    if ((! is_int($value) && ! is_float($value)) || ! is_finite((float) $value) || $value < 0 || $value > 1) throw $invalid();
+                }
+                $points[] = [round($point[0], 6), round($point[1], 6)];
+            }
+            $twiceArea = 0.0;
+            foreach ($points as $i => [$x, $y]) {
+                [$nextX, $nextY] = $points[($i + 1) % count($points)];
+                $twiceArea += $x * $nextY - $nextX * $y;
+            }
+            if (abs($twiceArea) < 0.000001) throw $invalid();
+            $regions[] = $points;
+        }
+        return $regions;
     }
 }

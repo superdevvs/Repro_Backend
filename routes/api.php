@@ -843,6 +843,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/', 'index');
         Route::post('/', 'store');
         Route::post('/scene', 'correct');
+        Route::get('/selection-source', 'selectionSource');
         Route::get('/{edit}', 'show')->whereNumber('edit');
         Route::get('/{edit}/{asset}', 'asset')->whereNumber('edit')->whereIn('asset', ['original', 'preview', 'download']);
         Route::post('/{edit}/publish', 'publish')->whereNumber('edit');

@@ -74,8 +74,8 @@ class EditRequests
         $variation = (bool) ($input['variation'] ?? false);
         abort_if($version !== (int) $input['source_version'] || (isset($input['source_signature']) && $input['source_signature'] !== $signature),
             409, 'The source has changed. Refresh this photo before previewing.');
-        $identity = hash('sha256', json_encode([$actor->id, $shoot->id, $canonical->id, $signature, $parent?->id,
-            $tool, $definition['recipe_version'], $options], JSON_THROW_ON_ERROR));
+        $identityData = [$actor->id, $shoot->id, $canonical->id, $signature, $parent?->id, $tool, $definition['recipe_version'], $options];
+        $identity = hash('sha256', json_encode($identityData, JSON_THROW_ON_ERROR));
         $key = strtolower($input['idempotency_key']);
         $fingerprint = hash('sha256', $identity.(int) $variation);
         if ($known = $this->requested($actor, $key, $fingerprint)) {
@@ -84,6 +84,10 @@ class EditRequests
 
         // Scene eligibility reads cached classification. An unclassified source may queue one classification.
         $scene = $this->scenes->catalog($actor, $shoot, $canonical, $members, $signature, $parent);
+        if ($tool === 'golden-hour') {
+            $options['source_scene'] = $scene['scene'];
+            $identity = hash('sha256', json_encode([$identity, $scene['scene']], JSON_THROW_ON_ERROR));
+        }
         return LockedWrite::run(fn () => DB::transaction(function () use ($actor, $shoot, $file, $input, $signature, $parent,
             $tool, $definition, $options, $version, $variation, $identity, $key, $fingerprint, $scene) {
             $actor = User::whereKey($actor->id)->lockForUpdate()->firstOrFail();
@@ -102,7 +106,7 @@ class EditRequests
             if (! $existing) {
                 abort_if($variation && LightboxAiEdit::where('identity_key', $identity)->where('status', 'reconciling')->exists(),
                     409, 'A previous request for this edit is still being checked.');
-                abort_unless($this->tools->available($tool, $definition, $this->providers->stored()), 503, 'This edit is currently unavailable.');
+                abort_unless($this->tools->available($tool, $definition, $this->providers->stored(), $scene['scene']), 503, 'This edit is currently unavailable.');
                 abort_unless(in_array($tool, $scene['tools'] ?? [], true), 422, 'This edit is unavailable for this scene.');
                 $period = $this->allowance->period($actor);
                 abort_unless($this->allowance->balances($actor, $period)[$tool]['remaining'] > 0, 429, 'No previews remaining for this edit.');

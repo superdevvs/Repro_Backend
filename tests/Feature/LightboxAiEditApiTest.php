@@ -29,6 +29,9 @@ class LightboxAiEditApiTest extends TestCase
             'lightbox-ai.tools.extend-vertically.enabled' => true, 'services.fal.key' => 'fixture-key']);
         Queue::fake();
         Storage::fake(LightboxAiEdit::DISK);
+        foreach (array_keys(\App\Services\LightboxAi\EditRecipes::REFERENCES) as $name) {
+            Storage::disk(LightboxAiEdit::DISK)->put(\App\Services\LightboxAi\EditRecipes::referencePath($name), 'reference fixture');
+        }
         $this->manager = User::factory()->create(['role' => 'editing_manager']);
         $this->client = User::factory()->create(['role' => 'client', 'secondary_roles' => []]);
         $this->shoot = Shoot::factory()->create(['client_id' => $this->client->id, 'status' => 'delivered',
@@ -70,7 +73,9 @@ class LightboxAiEditApiTest extends TestCase
         $this->postJson($url, $this->request())->assertUnprocessable();
         $this->correct();
         $this->postJson($url, $this->request(['settings' => ['endpoint' => 'untrusted']]))->assertUnprocessable();
+        config(['lightbox-ai.tools.twilight.enabled' => false]);
         $this->postJson($url, $this->request(['tool' => 'twilight']))->assertStatus(503);
+        $this->postJson($url, $this->request(['tool' => 'green-grass']))->assertUnprocessable();
         $this->postJson($url, $this->request(['tool' => 'extend-vertically', 'settings' => ['ratio' => '1:1']]))->assertUnprocessable();
         config(['services.fal.key' => '']);
         $this->postJson($url, $this->request())->assertStatus(503);
@@ -78,6 +83,48 @@ class LightboxAiEditApiTest extends TestCase
         Queue::assertNotPushed(ProcessLightboxAiEdit::class);
         config(['lightbox-ai.enabled' => false]);
         $this->getJson($url)->assertNotFound();
+    }
+
+    public function test_region_shapes_and_scene_routing_are_validated_before_reservation(): void
+    {
+        $url = $this->url();
+        $this->postJson($url.'/scene', ['scene' => 'interior', 'signals' => ['clutter' => true, 'daylight' => true]])->assertOk();
+        $job = $this->request();
+        $id = $this->postJson($url, $job)->assertAccepted()->assertJsonMissingPath('data.settings.source_scene')->json('data.id');
+        $this->assertSame('interior', LightboxAiEdit::findOrFail($id)->options['source_scene']);
+        $this->postJson($url, $this->request(['settings' => ['source_scene' => 'exterior']]))->assertUnprocessable();
+        $this->correct();
+        $this->postJson($url, $job)->assertAccepted()->assertJsonPath('data.id', $id);
+        $other = $this->postJson($url, $this->request())->assertAccepted()->json('data.id');
+        $this->assertNotEquals($id, $other);
+        $this->postJson($url.'/scene', ['scene' => 'interior', 'signals' => ['clutter' => true]])->assertOk();
+        $edit = fn ($settings) => $this->request(['tool' => 'declutter', 'settings' => $settings]);
+        $polygon = [[0.15, 0.24], [0.48, 0.24], [0.45, 0.71]];
+        foreach ([[], ['regions' => [[[-1, 0], [0, 1], [1, 1]]]], ['regions' => [[[0, 0], [0.1, 0.1], [0.2, 0.2]]]],
+            ['regions' => [array_fill(0, 257, [0.1, 0.4])]], ['regions' => array_fill(0, 21, $polygon)] ] as $invalid) {
+            $this->postJson($url, $edit($invalid))->assertUnprocessable();
+        }
+        $this->assertDatabaseCount('lightbox_ai_edits', 2);
+        $input = $edit(['regions' => [$polygon]]);
+        $this->postJson($url, $input)->assertAccepted()->assertJsonPath('data.settings.regions.0.0.0', 0.15);
+        $this->postJson($url, $input)->assertAccepted();
+        $this->assertDatabaseCount('lightbox_ai_edits', 3);
+    }
+
+    public function test_selection_source_is_private_version_checked_and_never_reserves_an_edit(): void
+    {
+        $catalog = $this->getJson($this->url())->assertOk()->json('data.source');
+        $url = $this->url().'/selection-source?source_signature=';
+        $this->getJson($url.str_repeat('0', 64))->assertConflict();
+        $this->getJson($url.$catalog['signature'])->assertAccepted()->assertJsonPath('data.status', 'preparing');
+        Queue::assertPushed(\App\Jobs\PrepareLightboxSelection::class);
+        $path = \App\Services\LightboxAi\EditSources::selectionPath($this->shoot->id, $catalog['signature']);
+        Storage::disk(LightboxAiEdit::DISK)->put($path, 'exact oriented preview');
+        $this->get($url.$catalog['signature'])->assertOk()->assertHeader('Content-Type', 'image/jpeg')->assertStreamedContent('exact oriented preview');
+        Sanctum::actingAs(User::factory()->create(['role' => 'client']));
+        $this->getJson($url.$catalog['signature'])->assertForbidden();
+        $this->assertDatabaseCount('lightbox_ai_edit_requests', 0);
+        Queue::assertNotPushed(ProcessLightboxAiEdit::class);
     }
 
     public function test_duplicate_requests_variations_and_reopens_share_only_the_intended_reservations(): void

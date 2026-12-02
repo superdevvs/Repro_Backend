@@ -71,8 +71,8 @@ class MaintainLightboxAiEdits extends Command
                     'preview_path' => null, 'result_path' => null]), 'lightbox-ai-clean-draft');
             }
         });
-        foreach (glob($disk->path('lightbox-source-*.jpg')) ?: [] as $path) {
-            if (preg_match('/^lightbox-source-[0-9a-f]{64}\.jpg$/D', basename($path))
+        foreach (glob($disk->path('lightbox-{source,selection}-*.jpg'), GLOB_BRACE) ?: [] as $path) {
+            if (preg_match('/^lightbox-(source|selection)-[0-9a-f]{64}\.jpg$/D', basename($path))
                 && is_file($path) && filemtime($path) < now()->subDays(30)->timestamp) {
                 $disk->delete(basename($path));
             }

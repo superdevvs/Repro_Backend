@@ -381,6 +381,23 @@ class DeliveryPlanService
     {
         $actor = $actor->fresh() ?? $actor;
         abort_unless($this->canFinalize($actor), 403, 'Delivery review permission is required.');
+        return $this->recordReplacement($shoot, $actor, $publishedAfter, $operationKey, $approvedBefore);
+    }
+
+    public function recordClientGalleryVersion(Shoot $shoot, \App\Models\ShootFileVersion $version, ShootFile $after, ShootFile $before): ?int
+    {
+        $actor = User::find($version->created_by);
+        $edit = \App\Models\LightboxAiEdit::find($version->metadata['lightbox_edit_id'] ?? null);
+        if (! $actor || $actor->role !== 'client' || (int) $shoot->client_id !== (int) $actor->id || ! $edit
+            || (int) $edit->actor_id !== (int) $actor->id || (int) $edit->shoot_file_id !== (int) $after->id
+            || $before->id !== $after->id || (int) $version->target_file_id !== (int) $after->id
+            || (int) $version->expected_version !== (int) $before->content_version || $edit->status !== 'publishing') return null;
+        return $this->recordReplacement($shoot, $actor, $after, 'media-version:'.$version->id, $before,
+            ['edit_id' => $edit->id, 'operation' => $version->metadata['lightbox_operation']]);
+    }
+
+    private function recordReplacement(Shoot $shoot, User $actor, ShootFile $publishedAfter, string $operationKey, ?ShootFile $approvedBefore, ?array $clientEdit = null): ?int
+    {
         $shoot = $shoot->fresh() ?? $shoot;
         $after = $publishedAfter->fresh();
         if (! $after || (int) $after->shoot_id !== (int) $shoot->id || ! $after->shoot_service_id
@@ -423,8 +440,8 @@ class DeliveryPlanService
         $receiptId = DB::table('shoot_delivery_receipts')->insertGetId(['shoot_id' => $shoot->id, 'shoot_service_id' => $item->id,
             'component_key' => $requirement['key'], 'execution_key' => $execution, 'method' => 'media',
             'evidence' => json_encode(['files' => [['id' => $after->id, 'version' => (int) ($after->content_version ?: 1)]], 'unit_id' => $item->shoot_unit_id,
-                'reviewed_replacement' => ['source_file_id' => $before->id, 'source_version' => (int) ($before->content_version ?: 1), 'previous_receipt_id' => $prior->id]], JSON_THROW_ON_ERROR),
-            'actor_id' => $actor->id, 'reason' => 'Explicitly reviewed published replacement.', 'plan_revision' => $this->plan($shoot, $actor)['revision'],
+                ($clientEdit ? 'client_gallery_edit' : 'reviewed_replacement') => ['source_file_id' => $before->id, 'source_version' => (int) ($before->content_version ?: 1), 'previous_receipt_id' => $prior->id] + ($clientEdit ?? [])], JSON_THROW_ON_ERROR),
+            'actor_id' => $actor->id, 'reason' => $clientEdit ? 'Client explicitly updated an approved gallery photo.' : 'Explicitly reviewed published replacement.', 'plan_revision' => $this->plan($shoot, $actor)['revision'],
             'operation_key' => $operationKey, 'delivered_at' => now()]);
         $this->forgetReleasedFiles($shoot);
         return (int) $receiptId;

@@ -1,5 +1,9 @@
 # Lightbox photo composition
 
+Enable the lightbox on a configured installation with `LIGHTBOX_AI_ENABLED=true`. The seven presets use individual `LIGHTBOX_AI_<PRESET>_ENABLED` switches and share the Studio queue. Install the four approved visual references using `php artisan lightbox-ai:install-references --twilight=<photo> --golden-interior=<photo> --golden-exterior=<photo> --green-grass=<grass-crop>`. The command verifies their fingerprints before storing them on the private enhancement disk. After environment changes, refresh Laravel's configuration cache and restart the queue workers.
+
+Automatic grass selection uses the existing fal SAM 3.1 transport. Only high-confidence lawn segments proceed to the Flare color edit. If the lawn is ambiguous, the user can mark it in the lightbox and preview it with a new request. A manual selection skips segmentation.
+
 The queue worker calls `EditComposite::regions` for registered source-space polygons and `EditComposite::lighting` for Golden Hour interiors. Both return RGB PNGs at the oriented source dimensions. Polygons contain normalized `[x, y]` vertices, with the origin at the top left. Overlapping polygons are combined.
 
 Install Python 3 with NumPy, Pillow and OpenCV with SIFT on the queue worker. The service uses `lightbox-ai.composite_python` when configured, then the existing `iguide-lab.staging_support_python_path` setting (`IGUIDE_LAB_STAGING_SUPPORT_PYTHON`), then the local Python executable. There are no model downloads or network requests. Temporary files are private to the process and removed after composition. The production staging-support Python already supplies these packages.

@@ -774,6 +774,8 @@ class ShootPublicAssetsService
 
             if ($isImage) {
                 $renditions = $this->publicPhotoRenditions($file, $url, $revalidateImages && $publicImages->canPublishFile($file, $shoot));
+                $label = data_get($file->ai_editing_metadata, 'disclosure');
+                if (in_array($label, ['AI edited', 'Virtually staged'], true)) $renditions['disclosure'] = $label;
                 $url = $renditions['url'];
                 $photoRenditions[$url] = $renditions;
                 $photos[] = $url;

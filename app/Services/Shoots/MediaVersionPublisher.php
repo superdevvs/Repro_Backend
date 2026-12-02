@@ -69,7 +69,7 @@ class MediaVersionPublisher
                         && app(ShootUploadTargetPolicy::class)->canUploadFamilies($shoot, $actor, $target, [$video ? 'video' : 'photo']))), 403, 'Your editing assignment changed before this replacement was saved.');
             }
             // Lightbox photo edits originate from a raw exposure, including legacy files without a workflow stage.
-            $raw = $fresh->workflow_stage === ShootFile::STAGE_TODO || isset($metadata['raw_enhancement_id']);
+            $raw = $fresh->workflow_stage === ShootFile::STAGE_TODO || isset($metadata['raw_enhancement_id']) || ! empty($metadata['lightbox_raw']);
             $version = ShootFileVersion::create(['id' => $id, 'shoot_id' => $source->shoot_id, 'source_file_id' => $source->id,
                 'target_file_id' => $raw ? null : $source->id, 'expected_version' => $expectedVersion, 'request_key' => $requestKey,
                 'sha256' => $hash, 'status' => 'queued', 'snapshot' => $snapshot, 'metadata' => $metadata + ['source_was_raw' => $raw, 'requested_version' => $expectedVersion, 'source_service_id' => $source->shoot_service_id],
@@ -141,20 +141,28 @@ class MediaVersionPublisher
             $planner = app(DeliveryPlanService::class);
             $shoot = $source->shoot()->firstOrFail();
             $planner->forgetReleasedFiles($shoot);
+            $lightboxId = $version->metadata['lightbox_edit_id'] ?? null;
+            if ($lightboxId && ! app(\App\Services\LightboxAi\EditPublisher::class)->authorized($version, $source)) {
+                $version->update(['status' => 'conflict', 'error_code' => 'source_changed', 'error' => 'Gallery access or the source changed. Reopen the photo.']);
+                return $version;
+            }
+            $clientEdit = $lightboxId && User::whereKey($version->created_by)->where('role', 'client')->exists();
+            if ($clientEdit && (! $target || (int) $source->id !== (int) $target->id
+                || ! app(ShootClientReleaseAccessService::class)->isApprovedFile($shoot, $target))) return $this->holdForDeliveryReview($version);
             $reviewedId = data_get($version->metadata, 'delivery_review.file_id');
             $approvalCandidate = $target ?? ($reviewedId ? ShootFile::find($reviewedId) : $source);
             if ($reviewedId && (! $approvalCandidate || (int) $approvalCandidate->shoot_id !== (int) $shoot->id
                 || ! $planner->releasedFile($approvalCandidate))) return $this->holdForDeliveryReview($version);
             $approvedBefore = $approvalCandidate && $planner->releasedFile($approvalCandidate) ? clone $approvalCandidate : null;
             $reviewer = $approvedBefore ? $this->deliveryReviewer($version, $approvedBefore) : null;
-            if ($approvedBefore && ! $reviewer) return $this->holdForDeliveryReview($version);
+            if ($approvedBefore && ! $reviewer && ! $clientEdit) return $this->holdForDeliveryReview($version);
 
             // A staff replacement and its exact component approval commit together.
             // Ineligible historical/execution evidence rolls back the publication,
             // while preserving the staged export for an explicit staff decision.
             $reviewRequired = new \RuntimeException('This replacement requires delivery review.');
             try {
-                $target = DB::transaction(function () use ($version, $source, $target, $snapshot, $video, $approvedBefore, $reviewer, $planner, $shoot, $reviewRequired) {
+                $target = DB::transaction(function () use ($version, $source, $target, $snapshot, $video, $approvedBefore, $reviewer, $planner, $shoot, $reviewRequired, $clientEdit) {
                     if ($target) {
                         $this->archiveCurrent($target, $version->created_by);
                         $snapshot['filename'] = pathinfo($target->filename, PATHINFO_FILENAME).'.'.pathinfo($snapshot['stored_filename'], PATHINFO_EXTENSION);
@@ -165,6 +173,10 @@ class MediaVersionPublisher
                             $target->forceFill(['dropbox_path' => null, 'dropbox_file_id' => null]);
                             $target->metadata = array_merge(Arr::except($target->metadata ?? [], ['width', 'height', 'duration']),
                                 Arr::only($snapshot['video_validation'] ?? [], ['width', 'height', 'duration']));
+                        }
+                        if (isset($version->metadata['lightbox_edit_id'])) {
+                            $target->forceFill(['dropbox_path' => null, 'dropbox_file_id' => null]);
+                            $target->metadata = array_merge($target->metadata ?? [], $snapshot['image_dimensions'] ?? []);
                         }
                         $target->content_version++;
                         $target->save();
@@ -179,7 +191,9 @@ class MediaVersionPublisher
                             'uploaded_by' => $version->created_by, 'uploaded_at' => now(), 'required_for_editing' => false, 'content_version' => 1,
                         ]);
                     }
-                    if ($approvedBefore && ! $planner->recordReviewedVersion($shoot, $reviewer, $target, 'media-version:'.$version->id, $approvedBefore)) {
+                    if ($approvedBefore && ! ($clientEdit
+                        ? $planner->recordClientGalleryVersion($shoot, $version, $target, $approvedBefore)
+                        : $planner->recordReviewedVersion($shoot, $reviewer, $target, 'media-version:'.$version->id, $approvedBefore))) {
                         throw $reviewRequired;
                     }
                     return $target;
@@ -212,6 +226,7 @@ class MediaVersionPublisher
 
     public function syncDispatch(ShootFileVersion $version): void
     {
+        if (isset($version->metadata['lightbox_edit_id'])) app(\App\Services\LightboxAi\EditPublisher::class)->sync($version);
         if (!$version->dispatch_item_id) return;
         if (in_array($version->status, ['conflict', 'failed'], true)) \App\Models\ShootEditingDispatchItem::where('primary_version_id', $version->id)
             ->update(['status' => $version->status, 'error' => $version->error]);

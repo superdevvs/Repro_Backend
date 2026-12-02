@@ -17,6 +17,12 @@ config(['database.default' => 'sqlite', 'database.connections.sqlite.database' =
     'cache.default' => 'array', 'queue.default' => 'sync', 'lightbox-ai.tools.golden-hour.enabled' => true,
     'lightbox-ai.tools.golden-hour.limits.free' => 1, 'services.fal.key' => 'fixture']);
 DB::purge('sqlite');
+$referenceRoot = $barrier.'-refs-'.$worker;
+config(['filesystems.disks.studio_media_enhancements.root' => $referenceRoot]);
+foreach (array_keys(\App\Services\LightboxAi\EditRecipes::REFERENCES) as $name) {
+    \App\Services\LightboxAi\EditFiles::disk()->put(\App\Services\LightboxAi\EditRecipes::referencePath($name), 'reference fixture');
+}
+register_shutdown_function(fn () => \Illuminate\Support\Facades\File::deleteDirectory($referenceRoot));
 Queue::fake();
 Http::preventStrayRequests();
 $actor = User::findOrFail($actor);
