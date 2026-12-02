@@ -57,6 +57,12 @@ class EditComposite
         return $this->compose('lighting', $sourceBytes, $guideBytes, []);
     }
 
+    /** Keep the guide's exterior lighting and restore registered architectural detail. */
+    public function exteriorLighting(string $sourceBytes, string $guideBytes, bool $twilight): string
+    {
+        return $this->compose($twilight ? 'twilight-exterior' : 'golden-exterior', $sourceBytes, $guideBytes, []);
+    }
+
     private function compose(string $mode, string $source, string $guide, array $regions, ?string $mask = null): string
     {
         EditFiles::dimensions($source);
@@ -85,7 +91,7 @@ class EditComposite
                     throw new RuntimeException('The private composition input could not be saved.');
                 }
             }
-            $process = new Process([$python, '-E', resource_path('lightbox-ai/composite.py'), $mode, ...$files], $scratch, [
+            $process = new Process([$python, '-E', '-B', resource_path('lightbox-ai/composite.py'), $mode, ...$files], $scratch, [
                 'OMP_NUM_THREADS' => '1', 'OPENBLAS_NUM_THREADS' => '1', 'MKL_NUM_THREADS' => '1',
             ], null, 180);
             $process->run();

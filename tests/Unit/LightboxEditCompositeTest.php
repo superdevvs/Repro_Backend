@@ -176,6 +176,36 @@ class LightboxEditCompositeTest extends TestCase
         (new EditComposite)->grass($photo, $photo, [], $this->png($mask));
     }
 
+    public function test_exterior_lighting_keeps_photographed_plaque_marks_and_requested_window_glow(): void
+    {
+        $source = $this->photo();
+        imagefilledrectangle($source, 100, 85, 455, 305, 0xB5ABA1);
+        for ($y = 95; $y < 305; $y += 13) imageline($source, 100, $y, 455, $y, 0x79716D);
+        imagefilledrectangle($source, 271, 122, 339, 200, 0xF2F0E7);
+        imagefilledrectangle($source, 276, 127, 334, 195, 0x3C4142);
+        imagefilledrectangle($source, 304, 127, 307, 195, 0xADB4AC);
+        imagefilledrectangle($source, 352, 185, 386, 201, 0xF8F1DA);
+        imagefilledrectangle($source, 357, 189, 359, 197, 0x302D28);
+        imagefilledrectangle($source, 366, 189, 368, 197, 0x302D28);
+        imagefilledrectangle($source, 377, 189, 379, 197, 0x302D28);
+        $original = $this->png($source);
+        $guide = imagecreatefromstring($original);
+        imagefilter($guide, IMG_FILTER_COLORIZE, 14, 1, -13);
+        imagefilledrectangle($guide, 352, 185, 386, 201, 0xFEE1B7);
+        imagefilledrectangle($guide, 364, 191, 374, 197, 0x684E3E);
+        $golden = imagecreatefromstring((new EditComposite)->exteriorLighting($original, $this->png($guide), false));
+        $red = static fn ($image, $x, $y) => (imagecolorat($image, $x, $y) >> 16) & 255;
+        $this->assertGreaterThan(60, $red($golden, 362, 193) - $red($golden, 358, 193));
+        $this->assertSame(imagecolorat($guide, 40, 362), imagecolorat($golden, 40, 362));
+
+        imagefilledrectangle($guide, 276, 127, 334, 195, 0xE4AA66);
+        imagefilledellipse($guide, 320, 163, 13, 19, 0x9B552A);
+        $twilight = imagecreatefromstring((new EditComposite)->exteriorLighting($original, $this->png($guide), true));
+        $this->assertLessThan(24, abs($red($twilight, 320, 163) - $red($twilight, 313, 150)));
+        $this->assertGreaterThan(95, $red($twilight, 320, 163) - $red($source, 320, 163));
+        $this->assertSame(imagecolorat($guide, 40, 362), imagecolorat($twilight, 40, 362));
+    }
+
     public function test_missing_lawn_mask_cannot_return_an_unrestricted_generation(): void
     {
         $this->expectExceptionMessage('Select the lawn area');

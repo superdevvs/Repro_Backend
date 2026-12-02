@@ -38,9 +38,10 @@ class RenderEdit
         $v2 = $edit->recipe_version === 'lightbox-v2';
         $regions = $edit->options['regions'] ?? [];
         $lighting = $v2 && $edit->tool === 'golden-hour' && ($edit->options['source_scene'] ?? null) === 'interior';
+        $exterior = $v2 && ($edit->tool === 'twilight' || ($edit->tool === 'golden-hour' && ($edit->options['source_scene'] ?? null) === 'exterior'));
         $grass = $v2 && $edit->tool === 'green-grass';
         $mask = $v2 && ($edit->tool === 'declutter' || ($edit->tool === 'virtual-staging' && $regions));
-        $lossless = $lighting || $mask || $grass || ($v2 && $edit->tool === 'extend-vertically');
+        $lossless = $lighting || $exterior || $mask || $grass || ($v2 && $edit->tool === 'extend-vertically');
         $clean = EditFiles::path($edit->id, $lossless ? 'clean.png' : 'clean.jpg');
         $preview = EditFiles::path($edit->id, 'preview.jpg');
         $full = $sky ? EditFiles::path($edit->id, 'proof.jpg') : $clean;
@@ -82,12 +83,13 @@ class RenderEdit
                 } else {
                     $bytes = $disk->get($native);
                 }
-                if ($lighting || $mask || $grass) {
+                if ($lighting || $exterior || $mask || $grass) {
                     $original = $disk->get($source);
                     $composite = app(EditComposite::class);
                     $bytes = match (true) {
                         $grass => $composite->grass($original, $bytes, $regions, $lawn),
                         $lighting => $composite->lighting($original, $bytes),
+                        $exterior => $composite->exteriorLighting($original, $bytes, $edit->tool === 'twilight'),
                         default => $composite->regions($original, $bytes, $regions),
                     };
                 }

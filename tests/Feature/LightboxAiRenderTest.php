@@ -91,10 +91,10 @@ class LightboxAiRenderTest extends TestCase
     {
         $regions = [[[0.2, 0.2], [0.6, 0.25], [0.5, 0.7]]];
         return [
-            ['twilight', [], EditRecipes::FLARE, 'image/jpeg'],
+            ['twilight', [], EditRecipes::FLARE, 'image/png'],
             ['green-grass', ['regions' => $regions], EditRecipes::FLARE, 'image/png'],
             ['golden-hour', ['source_scene' => 'interior'], EditRecipes::FLARE, 'image/png'],
-            ['golden-hour', ['source_scene' => 'exterior'], EditRecipes::NANO_21, 'image/jpeg'],
+            ['golden-hour', ['source_scene' => 'exterior'], EditRecipes::NANO_21, 'image/png'],
             ['declutter', ['regions' => $regions], EditGeneration::NANO, 'image/png'],
             ['virtual-staging', ['room_type' => 'living', 'style' => 'modern', 'regions' => $regions], 'v2', 'image/png'],
             ['virtual-staging', ['room_type' => 'living', 'style' => 'modern'], 'v2', 'image/jpeg'],
@@ -118,6 +118,11 @@ class LightboxAiRenderTest extends TestCase
                 $this->assertNotEmpty($original); $this->assertNotEmpty($native);
                 return true;
             })->andReturn($this->png);
+        }
+        if ($tool === 'twilight' || ($options['source_scene'] ?? null) === 'exterior') {
+            $this->mock(\App\Services\LightboxAi\EditComposite::class)->shouldReceive('exteriorLighting')->once()
+                ->withArgs(fn ($source, $guide, $twilight) => $source !== '' && $guide === $this->png && $twilight === ($tool === 'twilight'))
+                ->andReturn($this->png);
         }
         $this->advance($edit); $this->advance($edit);
         $edit->refresh();

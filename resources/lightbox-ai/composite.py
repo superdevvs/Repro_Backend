@@ -7,6 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
+from exterior import changed_fixtures, ellipse, illuminated_panes, open_sky, window_light
 
 
 class Hold(Exception):
@@ -116,13 +117,14 @@ def compose_regions(source, guide, matrix, regions):
     donor = np.asarray(guide)
     left, top, width, height = cv2.boundingRect(np.concatenate(contours))
     feather = max(1, min(8, round(max(source.size) / 650)))
-    # Work in strips, including a halo for the distance transform at strip boundaries.
+    # Rasterize once in source coordinates; clipping and redrawing a contour per strip moves some edge pixels.
+    full_mask = fill_union((height, width), contours, (-left, -top))
     inverse = np.linalg.inv(matrix)
     for y in range(top, top + height, 256):
         bottom = min(y + 256, top + height)
-        start = max(0, y - feather - 2)
-        end = min(source.height, bottom + feather + 2)
-        mask = fill_union((end - start, width), contours, (-left, -start))
+        start = max(top, y - feather - 2)
+        end = min(top + height, bottom + feather + 2)
+        mask = full_mask[start - top:end - top]
         if not mask.any():
             continue
         padded = cv2.copyMakeBorder(mask, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
@@ -311,13 +313,76 @@ def compose_grass(source, guide, matrix, lawn):
     return result
 
 
+def compose_exterior(source, guide, matrix, twilight):
+    """Keep the generated sky and incident light. Restore registered photographed detail in selected areas."""
+    width, height = size = scaled_size(guide.size, 1600)
+    scale = max(.35, max(size) / 1600)
+    photographed = np.asarray(source)
+    to_working = scale_matrix(guide.size, size) @ np.linalg.inv(matrix)
+    aligned = cv2.warpPerspective(photographed, to_working, size, flags=cv2.INTER_CUBIC,
+                                  borderMode=cv2.BORDER_REPLICATE)
+    guide_small = np.asarray(guide.resize(size, Image.Resampling.LANCZOS))
+    fixtures, context = changed_fixtures(aligned, guide_small, twilight, scale)
+    glass = illuminated_panes(aligned, guide_small, context) if twilight else np.zeros((height, width), np.uint8)
+    if twilight:
+        # Daytime ground shadows must never be restored. Use structural detail close to lit framing.
+        fixtures = cv2.bitwise_and(fixtures, cv2.dilate(glass, ellipse(61, scale)))
+    if not (fixtures.any() or glass.any()):
+        return guide.copy()
+
+    corners = np.float32([[0, 0], [source.width - 1, 0], [source.width - 1, source.height - 1], [0, source.height - 1]])
+    region = cv2.perspectiveTransform(corners[None], to_working)[0]
+    valid = np.zeros((height, width), np.uint8)
+    cv2.fillConvexPoly(valid, np.rint(region).astype(np.int32), 255)
+    valid = cv2.erode(valid, np.ones((7, 7), np.uint8)) == 255
+    valid &= ~open_sky(aligned)
+    fixture_alpha = blur(fixtures.astype(np.float32) / 255, max(.7, 1.25 * scale)) * valid
+    glass_alpha = blur(glass.astype(np.float32) / 255, max(.7, 1.25 * scale)) * valid
+
+    # Estimate illumination from unaffected surfaces beside each fixture, rather than copying generated text or shadows.
+    ratio = np.log((guide_small.astype(np.float32) + 12) / (aligned.astype(np.float32) + 12))
+    ratio = cv2.medianBlur(np.clip(ratio, -1.65, 1.65), 5)
+    samples = (cv2.dilate(cv2.bitwise_or(fixtures, glass), np.ones((3, 3), np.uint8)) == 0).astype(np.float32)
+    sigma = max(2, 12 * scale)
+    support = blur(samples, sigma)[:, :, None]
+    incident = blur(ratio * samples[:, :, None], sigma)
+    gain = np.exp(np.where(support > .12, incident / np.maximum(support, .01), blur(ratio, sigma)))
+    if glass.any():
+        lit_color, original_level = window_light(aligned, guide_small, glass)
+
+    result = guide.copy()
+    for top in range(0, guide.height, 128):
+        bottom = min(guide.height, top + 128)
+        fixture = sample_strip(fixture_alpha, guide.size, top, bottom)[:, :, None]
+        pane = sample_strip(glass_alpha, guide.size, top, bottom)[:, :, None]
+        if not (fixture.any() or pane.any()):
+            continue
+        box = (0, top, guide.width, bottom)
+        mapping = matrix @ np.array([[1, 0, 0], [0, 1, top], [0, 0, 1]])
+        patch = cv2.warpPerspective(photographed, mapping, (guide.width, bottom - top),
+                                    flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP,
+                                    borderMode=cv2.BORDER_REPLICATE).astype(np.float32)
+        painted = np.array(guide.crop(box), dtype=np.float32)
+        restored = (patch + 12) * sample_strip(gain, guide.size, top, bottom) - 12
+        output = painted + fixture * (np.clip(restored, 0, 255) - painted)
+        if pane.any():
+            incident = sample_strip(lit_color, guide.size, top, bottom)
+            level = sample_strip(original_level, guide.size, top, bottom)
+            luminance = cv2.cvtColor(patch, cv2.COLOR_RGB2GRAY)
+            relief = np.clip((luminance + 10) / (level + 10), .3, 3) ** .28
+            illuminated = .90 * incident * relief[:, :, None]
+            output += pane * (np.clip(illuminated, 0, 255) - output)
+        result.paste(Image.fromarray(np.uint8(np.rint(np.clip(output, 0, 255)))), (0, top))
+    return result
+
+
 def main():
     mode, source_file, guide_file, region_file, output, *mask_path = sys.argv[1:]
     cv2.setNumThreads(1)
     cv2.setRNGSeed(0)
     source, guide = read_photo(source_file), read_photo(guide_file)
     regions = json.loads(Path(region_file).read_text(encoding="utf-8"))
-    if mode not in ("regions", "lighting", "grass") or (mode == "regions" and not regions):
+    if mode not in ("regions", "lighting", "grass", "golden-exterior", "twilight-exterior") or (mode == "regions" and not regions):
         raise Hold("region")
     lawn = lawn_selection(source.size, regions, next(iter(mask_path), None)) if mode == "grass" else None
     if lawn is not None:
@@ -327,6 +392,8 @@ def main():
         result = compose_regions(source, guide, matrix, regions)
     elif mode == "grass":
         result = compose_grass(source, guide, matrix, lawn)
+    elif mode in ("golden-exterior", "twilight-exterior"):
+        result = compose_exterior(source, guide, matrix, mode == "twilight-exterior")
     else:
         result = compose_lighting(source, guide, matrix)
     result.save(output, "PNG", compress_level=4)
