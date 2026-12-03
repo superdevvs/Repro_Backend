@@ -30,7 +30,7 @@ class EditGeneration
         $tool = $edit->tool;
         if ($tool === 'virtual-staging') return $this->stage($progress, $source);
         $extend = $tool === 'extend-vertically';
-        $approved = $edit->recipe_version === 'lightbox-v2';
+        $approved = $edit->recipe_version === 'lightbox-v2' || ($tool === 'declutter' && $edit->recipe_version === EditRecipes::DECLUTTER);
         $route = $extend && ! $approved ? $this->settings->route('outpaint') : [];
         $fallback = $extend && ($route['fallback']['provider'] ?? null) === 'openai' && $this->openai->configured();
         $account = (string) ($this->settings->credentials('fal')['api_key'] ?? '');

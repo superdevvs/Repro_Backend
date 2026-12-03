@@ -4,7 +4,7 @@ namespace Tests\Feature;
 
 use App\Jobs\{DetectLightboxScene, ProcessLightboxAiEdit};
 use App\Models\{LightboxAiEdit, ListingStudioSubscription, Shoot, ShootFile, User};
-use App\Services\LightboxAi\{EditAllowance, EditAreaMasks, EditFiles, EditSources, SkyMask};
+use App\Services\LightboxAi\{EditAllowance, EditAreaMasks, EditFiles, EditRecipes, EditSources, SkyMask};
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\{Queue, Storage};
 use Illuminate\Support\Str;
@@ -274,9 +274,29 @@ class LightboxAiEditApiTest extends TestCase
         }
         $this->assertDatabaseCount('lightbox_ai_edits', 2);
         $input = $edit(['regions' => [$polygon]]);
-        $this->postJson($url, $input)->assertAccepted()->assertJsonPath('data.settings.regions.0.0.0', 0.15);
+        $this->postJson($url, $input)->assertAccepted()->assertJsonPath('data.settings.regions.0.0.0', 0.15)
+            ->assertJsonPath('data.recipe_version', EditRecipes::DECLUTTER);
         $this->postJson($url, $input)->assertAccepted();
         $this->assertDatabaseCount('lightbox_ai_edits', 3);
+    }
+
+    public function test_declutter_replays_the_reserved_recipe_after_an_upgrade_and_rejects_changed_intents(): void
+    {
+        $url = $this->url();
+        $this->postJson($url.'/scene', ['scene' => 'interior', 'signals' => ['clutter' => true]])->assertOk();
+        $input = $this->request(['tool' => 'declutter', 'settings' => ['regions' => [[[0.2, 0.2], [0.6, 0.2], [0.6, 0.8]]]]]);
+        config(['lightbox-ai.tools.declutter.recipe_version' => 'lightbox-v2']);
+        $reserved = $this->postJson($url, $input)->assertAccepted()->assertJsonPath('data.recipe_version', 'lightbox-v2')->json('data.id');
+
+        config(['lightbox-ai.tools.declutter.recipe_version' => EditRecipes::DECLUTTER]);
+        $this->postJson($url, $input)->assertAccepted()->assertJsonPath('data.id', $reserved)->assertJsonPath('data.recipe_version', 'lightbox-v2');
+        $this->postJson($url, ['variation' => true] + $input)->assertConflict();
+        $this->postJson($url, ['settings' => ['regions' => [[[0.1, 0.2], [0.6, 0.2], [0.6, 0.8]]]]] + $input)->assertConflict();
+        $this->postJson($this->url($this->file(['stored_filename' => 'other.jpg', 'path' => 'test/other.jpg'])), $input)->assertConflict();
+        Queue::assertPushed(ProcessLightboxAiEdit::class, 1);
+        $this->postJson($url, ['idempotency_key' => (string) Str::uuid()] + $input)->assertAccepted()->assertJsonPath('data.recipe_version', EditRecipes::DECLUTTER);
+        $this->assertDatabaseCount('lightbox_ai_edits', 2);
+        $this->assertDatabaseCount('lightbox_ai_edit_requests', 2);
     }
 
     public function test_selection_source_is_private_version_checked_and_never_reserves_an_edit(): void

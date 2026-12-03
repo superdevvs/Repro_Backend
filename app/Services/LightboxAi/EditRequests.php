@@ -74,11 +74,13 @@ class EditRequests
         $variation = (bool) ($input['variation'] ?? false);
         abort_if($version !== (int) $input['source_version'] || (isset($input['source_signature']) && $input['source_signature'] !== $signature),
             409, 'The source has changed. Refresh this photo before previewing.');
-        $identityData = [$actor->id, $shoot->id, $canonical->id, $signature, $parent?->id, $tool, $definition['recipe_version'], $options];
-        $identity = hash('sha256', json_encode($identityData, JSON_THROW_ON_ERROR));
+        $identityForRecipe = static fn (string $recipe): string => hash('sha256', json_encode([
+            $actor->id, $shoot->id, $canonical->id, $signature, $parent?->id, $tool, $recipe, $options,
+        ], JSON_THROW_ON_ERROR));
+        $identity = $identityForRecipe($definition['recipe_version']);
         $key = strtolower($input['idempotency_key']);
-        $fingerprint = hash('sha256', $identity.(int) $variation);
-        if ($known = $this->requested($actor, $key, $fingerprint)) {
+        $fingerprintForRecipe = static fn (string $recipe): string => hash('sha256', $identityForRecipe($recipe).(int) $variation);
+        if ($known = $this->requested($actor, $key, $fingerprintForRecipe)) {
             return $known;
         }
         if (isset($options['auto_mask'])) {
@@ -94,11 +96,11 @@ class EditRequests
             $identity = hash('sha256', json_encode([$identity, $scene['scene']], JSON_THROW_ON_ERROR));
         }
         return LockedWrite::run(fn () => DB::transaction(function () use ($actor, $shoot, $file, $input, $signature, $parent,
-            $tool, $definition, $options, $version, $variation, $identity, $key, $fingerprint, $scene) {
+            $tool, $definition, $options, $version, $variation, $identity, $key, $fingerprintForRecipe, $scene) {
             $this->reserveWriter();
             $actor = User::whereKey($actor->id)->lockForUpdate()->firstOrFail();
             abort_unless($actor->isAccountEligibleForAuthentication(), 403);
-            if ($known = $this->requested($actor, $key, $fingerprint)) {
+            if ($known = $this->requested($actor, $key, $fingerprintForRecipe)) {
                 return $known;
             }
             // Recheck every exposure and the selected private parent after serializing the reservation.
@@ -140,7 +142,7 @@ class EditRequests
                 ProcessLightboxAiEdit::dispatch($existing->id)->beforeCommit();
             }
             DB::table('lightbox_ai_edit_requests')->insert([
-                'actor_id' => $actor->id, 'request_key' => $key, 'fingerprint' => $fingerprint, 'edit_id' => $existing->id,
+                'actor_id' => $actor->id, 'request_key' => $key, 'fingerprint' => $fingerprintForRecipe($definition['recipe_version']), 'edit_id' => $existing->id,
             ]);
 
             return $existing;
@@ -172,13 +174,15 @@ class EditRequests
         }
     }
 
-    private function requested(User $actor, string $key, string $fingerprint): ?LightboxAiEdit
+    private function requested(User $actor, string $key, callable $fingerprintForRecipe): ?LightboxAiEdit
     {
         $request = DB::table('lightbox_ai_edit_requests')->where('actor_id', $actor->id)->where('request_key', $key)->first();
         if (! $request) {
             return null;
         }
-        abort_unless(hash_equals($request->fingerprint, $fingerprint), 409, 'This request key was already used for a different edit.');
-        return LightboxAiEdit::where('actor_id', $actor->id)->findOrFail($request->edit_id);
+        $edit = LightboxAiEdit::where('actor_id', $actor->id)->findOrFail($request->edit_id);
+        // A deployment can change the server-selected recipe between a submission and its retry.
+        abort_unless(hash_equals($request->fingerprint, $fingerprintForRecipe($edit->recipe_version)), 409, 'This request key was already used for a different edit.');
+        return $edit;
     }
 }

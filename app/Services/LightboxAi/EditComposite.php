@@ -14,6 +14,12 @@ class EditComposite
         return $this->compose('regions', $sourceBytes, $renderBytes, $regions);
     }
 
+    public function declutter(string $sourceBytes, string $renderBytes, array $regions): string
+    {
+        $this->validateRegions($regions);
+        return $this->compose('declutter', $sourceBytes, $renderBytes, $regions);
+    }
+
     /** Apply the guide's grass color only on photographed, selected turf. */
     public function grass(string $sourceBytes, string $guideBytes, array $regions = [], ?string $maskBytes = null): string
     {

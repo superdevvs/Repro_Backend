@@ -35,6 +35,7 @@ class RenderEdit
             $progress->write(['provider_state' => $state, 'phase' => 'processing']);
         }
         $sky = $edit->tool === 'sky-replacement';
+        $declutter = $edit->tool === 'declutter' && $edit->recipe_version === EditRecipes::DECLUTTER;
         $reviewStaging = $edit->tool === 'virtual-staging' && $edit->recipe_version === StagingQualityReview::RECIPE;
         $v2 = $edit->recipe_version === 'lightbox-v2' || $reviewStaging;
         $regions = $edit->options['regions'] ?? [];
@@ -42,7 +43,7 @@ class RenderEdit
         $lighting = $v2 && $edit->tool === 'golden-hour' && ($edit->options['source_scene'] ?? null) === 'interior';
         $exterior = $v2 && ($edit->tool === 'twilight' || ($edit->tool === 'golden-hour' && ($edit->options['source_scene'] ?? null) === 'exterior'));
         $grass = $v2 && $edit->tool === 'green-grass';
-        $mask = $v2 && ($edit->tool === 'declutter' || ($edit->tool === 'virtual-staging' && $regions));
+        $mask = $declutter || ($v2 && ($edit->tool === 'declutter' || ($edit->tool === 'virtual-staging' && $regions)));
         $lossless = $lighting || $exterior || $mask || $grass || ($v2 && $edit->tool === 'extend-vertically');
         $clean = EditFiles::path($edit->id, $lossless ? 'clean.png' : 'clean.jpg');
         $preview = EditFiles::path($edit->id, 'preview.jpg');
@@ -94,6 +95,7 @@ class RenderEdit
                     $original = $disk->get($source);
                     $composite = app(EditComposite::class);
                     $bytes = match (true) {
+                        $declutter => $composite->declutter($original, $bytes, $regions),
                         $grass => $composite->grass($original, $bytes, $regions, $lawn),
                         $lighting => $composite->lighting($original, $bytes),
                         $exterior => $composite->exteriorLighting($original, $bytes, $edit->tool === 'twilight'),

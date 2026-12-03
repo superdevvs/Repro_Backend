@@ -15,7 +15,11 @@ foreach ([
         'label' => $label,
         'provider' => $provider,
         'enabled' => (bool) env($prefix.'_ENABLED', true),
-        'recipe_version' => $id === 'virtual-staging' ? \App\Services\LightboxAi\StagingQualityReview::RECIPE : 'lightbox-v2',
+        'recipe_version' => match ($id) {
+            'virtual-staging' => \App\Services\LightboxAi\StagingQualityReview::RECIPE,
+            'declutter' => \App\Services\LightboxAi\EditRecipes::DECLUTTER,
+            default => 'lightbox-v2',
+        },
         'limits' => [
             'free' => (int) env($prefix.'_FREE_LIMIT', 3),
             'pro' => (int) env($prefix.'_PRO_LIMIT', 10),

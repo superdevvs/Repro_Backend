@@ -10,6 +10,17 @@ final class EditRecipes
 {
     public const FLARE = 'openai/gpt-image-2.5/flare/edit';
     public const NANO_21 = 'google/nano-banana-2.1/edit';
+    public const DECLUTTER = 'lightbox-declutter-v3';
+
+    private const DECLUTTER_PROMPT = <<<'PROMPT'
+Edit Image 1, the original listing photograph. Image 2 identifies the loose items to remove with magenta outlines. An outline indicates a target, not the contour of a physical object or a boundary in the lighting. Remove only the selected items.
+
+Reconstruct the surfaces revealed behind each item. Follow the visible evidence on the same surface: continue wall planes, tile and grout lines, trim, tub rims, texture and grain in their original perspective. Keep actual corners and architectural edges crisp. First identify fixed hardware protruding from behind the selected item, including towel rails, bars, brackets and hooks. Keep every visible endpoint and mount in its original position, color and thickness, even when enclosed by the selection. Where the two visible ends of the same rail line up across the removed item, reconnect them behind it in perspective. Where there is no such evidence, do not invent hardware. Preserve a curtain's fixed rod, separate wall-mounted rails and unselected window coverings.
+
+Use the existing light sources to infer how each exposed surface would be lit with the item gone. Remove that item's cast shadow, reflection and reflected color spill, including on adjacent walls, glossy tile or a tub just outside the outline where visible. Match the light gradient and specular highlights of the neighboring material. Do not leave a cutout silhouette, hard patch edge, repeated texture or a flat painted-over area. Retain shadows and reflections cast by objects still present.
+
+Keep the camera, crop, exposure, white balance, built-in features and unselected objects as photographed. Outside the target, change only its own local lighting effects. Deliver one clean photograph without selection marks.
+PROMPT;
 
     /** Fingerprints of the privately supplied source photographs used in the approved comparison. */
     public const REFERENCES = [
@@ -63,8 +74,9 @@ final class EditRecipes
         if ($edit->tool === 'declutter') {
             $regions = $edit->options['regions'] ?? [];
             if (! $regions) throw new EnhancementInputException('Select the loose items to remove first.');
-            return ['image_urls' => [$input, self::data(self::markRegions($source, $regions))], 'prompt' =>
-                'Edit Image 1. Image 2 is a copy showing each user-selected region with a magenta outline. Within those regions, remove the selected loose, movable clutter and fill each vacated surface with its matching original texture, grain, pattern and shadows. Preserve built-in structure, taps, pipes, appliances, shelf supports, counters, trim, mirrors, fixed lighting and intentional decor. Leave every area outside the outlines unchanged. Preserve the framing, lens, colors, grain and exposure of Image 1. Never include outlines, labels, graphics or marks in the output.',
+            $prompt = $edit->recipe_version === self::DECLUTTER ? self::DECLUTTER_PROMPT :
+                'Edit Image 1. Image 2 is a copy showing each user-selected region with a magenta outline. Within those regions, remove the selected loose, movable clutter and fill each vacated surface with its matching original texture, grain, pattern and shadows. Preserve built-in structure, taps, pipes, appliances, shelf supports, counters, trim, mirrors, fixed lighting and intentional decor. Leave every area outside the outlines unchanged. Preserve the framing, lens, colors, grain and exposure of Image 1. Never include outlines, labels, graphics or marks in the output.';
+            return ['image_urls' => [$input, self::data(self::markRegions($source, $regions))], 'prompt' => $prompt,
                 'num_images' => 1, 'aspect_ratio' => 'auto', 'resolution' => '2K', 'output_format' => 'png', 'limit_generations' => true];
         }
 

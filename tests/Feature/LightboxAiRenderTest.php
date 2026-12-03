@@ -96,6 +96,7 @@ class LightboxAiRenderTest extends TestCase
             ['golden-hour', ['source_scene' => 'interior'], EditRecipes::FLARE, 'image/png'],
             ['golden-hour', ['source_scene' => 'exterior'], EditRecipes::NANO_21, 'image/png'],
             ['declutter', ['regions' => $regions], EditGeneration::NANO, 'image/png'],
+            'declutter with reflected light cleanup' => ['declutter', ['regions' => $regions], EditGeneration::NANO, 'image/png', EditRecipes::DECLUTTER],
             ['virtual-staging', ['room_type' => 'living', 'style' => 'modern', 'regions' => $regions], 'v2', 'image/png'],
             ['virtual-staging', ['room_type' => 'living', 'style' => 'modern'], 'v2', 'image/jpeg'],
             ['extend-vertically', ['ratio' => '4:5'], EditGeneration::OUTPAINT, 'image/png'],
@@ -104,14 +105,19 @@ class LightboxAiRenderTest extends TestCase
     }
 
     #[DataProvider('approvedTools')]
-    public function test_approved_recipe_produces_only_one_provider_submission(string $tool, array $options, string $model, string $mime): void
+    public function test_approved_recipe_produces_only_one_provider_submission(string $tool, array $options, string $model, string $mime, string $recipe = 'lightbox-v2'): void
     {
         foreach (array_keys(EditRecipes::REFERENCES) as $name) EditFiles::put(EditRecipes::referencePath($name), $this->jpeg);
         $this->fakeProviders();
-        $edit = $this->row($tool, $options, ['recipe_version' => 'lightbox-v2']);
+        $edit = $this->row($tool, $options, ['recipe_version' => $recipe]);
         if (isset($options['regions']) || ($options['source_scene'] ?? null) === 'interior') {
             $composite = $this->mock(\App\Services\LightboxAi\EditComposite::class);
-            $method = $tool === 'green-grass' ? 'grass' : (isset($options['regions']) ? 'regions' : 'lighting');
+            $method = match (true) {
+                $tool === 'green-grass' => 'grass',
+                $recipe === EditRecipes::DECLUTTER => 'declutter',
+                isset($options['regions']) => 'regions',
+                default => 'lighting',
+            };
             $composite->shouldReceive($method)->once()->withArgs(function ($original, $native, $regions = null, $automaticMask = null) use ($options) {
                 if (isset($options['regions'])) $this->assertSame($options['regions'], $regions);
                 $this->assertNull($automaticMask);
@@ -147,7 +153,17 @@ class LightboxAiRenderTest extends TestCase
             foreach ($post['image_urls'] as $input) $this->assertStringStartsWith('data:image/jpeg;base64,', $input);
             if ($model === EditRecipes::FLARE) $this->assertSame('high', $post['quality']);
             if ($model === EditRecipes::NANO_21) $this->assertSame('4K', $post['resolution']);
-            if ($tool === 'declutter') $this->assertNotSame($post['image_urls'][0], $post['image_urls'][1]);
+            if ($tool === 'declutter') {
+                $this->assertNotSame($post['image_urls'][0], $post['image_urls'][1]);
+                if ($recipe === EditRecipes::DECLUTTER) {
+                    $this->assertStringContainsString('reflected color spill', $post['prompt']);
+                    $this->assertStringContainsString('tile and grout lines', $post['prompt']);
+                    $this->assertStringContainsString('visible ends of the same rail', $post['prompt']);
+                    $this->assertStringNotContainsString('Leave every area outside the outlines unchanged', $post['prompt']);
+                } else {
+                    $this->assertStringContainsString('Leave every area outside the outlines unchanged', $post['prompt']);
+                }
+            }
         }
     }
 

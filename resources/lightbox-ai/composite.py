@@ -117,15 +117,25 @@ def registration(source, guide, regions, lawn=None, *, pixel_centers=False):
     return np.linalg.inv(source_to_work) @ H @ guide_to_work
 
 
-def inward_alpha(mask, feather):
+def inward_alpha(mask, feather, frame_edges=(False, False, False, False)):
     padded = cv2.copyMakeBorder(mask, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+    left, top, right, bottom = frame_edges
+    if left:
+        padded[:, 0] = padded[:, 1]
+    if right:
+        padded[:, -1] = padded[:, -2]
+    if top:
+        padded[0] = padded[1]
+    if bottom:
+        padded[-1] = padded[-2]
     distance = cv2.distanceTransform(padded, cv2.DIST_L2, 5)[1:-1, 1:-1]
     return np.clip(distance / feather, 0, 1)
 
 
-def compose_regions(source, guide, matrix, regions, selection=None, *, soft=False):
+def compose_regions(source, guide, matrix, regions, selection=None, *, soft=False, destination=None, feather=None,
+                    frame_slack=0):
     """Match original coordinates. Feather inward only; alpha outside is always zero."""
-    source_out = source.copy()
+    source_out = source.copy() if destination is None else destination
     donor = np.asarray(guide)
     if selection is None:
         contours = points(regions, *source.size)
@@ -138,7 +148,8 @@ def compose_regions(source, guide, matrix, regions, selection=None, *, soft=Fals
         left, top, right, bottom = box
         width, height = right - left, bottom - top
         full_mask = np.asarray(selection.crop(box))
-    feather = max(1, min(8, round(max(source.size) / 650)))
+    if feather is None:
+        feather = max(1, min(8, round(max(source.size) / 650)))
     # Rasterize once in source coordinates; clipping and redrawing a contour per strip moves some edge pixels.
     inverse = np.linalg.inv(matrix)
     for y in range(top, top + height, 256):
@@ -151,20 +162,21 @@ def compose_regions(source, guide, matrix, regions, selection=None, *, soft=Fals
         if soft:
             alpha = mask[y - start:bottom - start].astype(np.float32) / 255
         else:
-            alpha = inward_alpha(mask, feather)[y - start:bottom - start]
+            frame_edges = (left == 0, start == 0, left + width == source.width, end == source.height)
+            alpha = inward_alpha(mask, feather, frame_edges if frame_slack else (False,) * 4)[y - start:bottom - start]
         selected = alpha > 0
         if not selected.any():
             continue
         mapped = inverse @ np.array([[1, 0, left], [0, 1, y], [0, 0, 1]])
         sy, sx = np.where(selected)
         coords = cv2.perspectiveTransform(np.column_stack([sx, sy]).astype(np.float32)[:, None], mapped)[:, 0]
-        if ((coords < -.5).any() or (coords[:, 0] > guide.width - .5).any()
-                or (coords[:, 1] > guide.height - .5).any()):
+        slack = np.asarray(guide.size) * frame_slack
+        if (coords < -.5 - slack).any() or (coords > np.asarray(guide.size) - .5 + slack).any():
             raise Hold("region")
         aligned = cv2.warpPerspective(donor, mapped, (width, bottom-y), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
                                       borderMode=cv2.BORDER_REPLICATE)
         box = (left, y, left + width, bottom)
-        source_tile = np.array(source.crop(box))
+        source_tile = np.array(source_out.crop(box))
         weight = alpha[selected, None]
         source_tile[selected] = np.rint(source_tile[selected] * (1-weight) + aligned[selected] * weight).astype(np.uint8)
         source_out.paste(Image.fromarray(source_tile), box)
@@ -186,6 +198,71 @@ def sample_strip(field, size, top, bottom):
     ymap = (np.arange(top, bottom, dtype=np.float32) + .5) * (height / size[1]) - .5
     x, y = np.meshgrid(xmap.astype(np.float32), ymap.astype(np.float32))
     return cv2.remap(field, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
+def light_falloff(mask):
+    """Overlapping light changes decay continuously according to the size of each removed object."""
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    influence = np.zeros(mask.shape, np.float32)
+    height, width = mask.shape
+    scale = max(mask.shape)
+    for label in range(1, count):
+        x, y, w, h, area = stats[label]
+        reach = np.clip(1.8 * math.sqrt(area), max(3, .035 * scale), max(5, .28 * scale))
+        pad = math.ceil(reach) + 1
+        box = np.s_[max(0, y-pad):min(height, y+h+pad), max(0, x-pad):min(width, x+w+pad)]
+        distance = cv2.distanceTransform(np.uint8(labels[box] != label), cv2.DIST_L2, 5)
+        t = np.clip(1 - distance / reach, 0, 1)
+        np.maximum(influence[box], t*t*(3-2*t), out=influence[box])
+    return influence
+
+
+def compose_declutter(source, guide, matrix, regions):
+    """Replace the marked objects. Transfer only smooth, locally supported light changes around them."""
+    width, height = size = scaled_size(source.size, 1024)
+    source_s = np.float32(source.resize(size, Image.Resampling.LANCZOS))
+    guide_size = scaled_size(guide.size, 1024)
+    guide_s = np.uint8(guide.resize(guide_size, Image.Resampling.LANCZOS))
+    transform = scale_matrix(source.size, size, pixel_centers=True) @ matrix @ np.linalg.inv(
+        scale_matrix(guide.size, guide_size, pixel_centers=True))
+    aligned = cv2.warpPerspective(guide_s, transform, size, borderMode=cv2.BORDER_REPLICATE)
+    available = cv2.warpPerspective(np.ones(guide_s.shape[:2], np.uint8), transform, size,
+                                    flags=cv2.INTER_NEAREST)
+    # Ratio of display values preserves source grout, trim and fine texture when the lighting changes.
+    gain = np.log((np.float32(aligned) + 16) / (source_s + 16))
+    mask = fill_union((height, width), points(regions, width, height))
+    influence = light_falloff(mask)
+    remote = (influence < .06) & (available != 0)
+    global_gain = np.median(gain[remote], axis=0) if remote.sum() > 100 else np.zeros(3, np.float32)
+    gain -= global_gain
+    # Estimate reflected light from unmarked surfaces only. Downweight changed geometry and
+    # inconsistent pixels so an invented fixture cannot get imprinted onto the photographed wall.
+    weights = np.float32((mask == 0) & (available != 0) & (np.abs(gain).max(axis=2) < .48))
+    sigma = max(2, max(size) * .013)
+
+    def smooth_gain(support):
+        return blur(gain * support[..., None], sigma) / np.maximum(blur(support, sigma)[..., None], .001)
+
+    initial = smooth_gain(weights)
+    weights *= 1 / (1 + (np.max(np.abs(gain - initial), axis=2) / .048) ** 2)
+    field = np.clip(smooth_gain(weights), -.35, .35)
+    field *= influence[..., None]
+
+    # Remap in strips. A native 40 MP listing photo never needs a full-size floating-point field.
+    corrected = source.copy()
+    for top in range(0, source.height, 128):
+        end = min(source.height, top + 128)
+        local_gain = sample_strip(field, source.size, top, end)
+        if local_gain.any():
+            box = (0, top, source.width, end)
+            rgb = (np.float32(source.crop(box)) + 16) * np.exp(local_gain) - 16
+            corrected.paste(Image.fromarray(np.uint8(np.rint(np.clip(rgb, 0, 255)))), box)
+    levels = np.arange(256) + 16
+    lookup = np.rint(np.clip(levels * np.exp(-global_gain[:, None]) - 16, 0, 255)).astype(np.uint8)
+    normalized = guide.point(lookup.ravel().tolist())
+    feather = max(2, round(.006 * max(source.size)))
+    return compose_regions(source, normalized, matrix, regions, destination=corrected, feather=feather,
+                           frame_slack=.004)
 
 
 def compose_lighting(source, guide, matrix):
@@ -441,7 +518,7 @@ def main():
     source, guide = read_photo(source_file), read_photo(guide_file)
     regions = json.loads(Path(region_file).read_text(encoding="utf-8"))
     sky = mode in ("sky", "sky-proof")
-    if not sky and (mode not in ("regions", "lighting", "grass", "golden-exterior", "twilight-exterior") or (mode == "regions" and not regions)):
+    if not sky and (mode not in ("regions", "declutter", "lighting", "grass", "golden-exterior", "twilight-exterior") or (mode in ("regions", "declutter") and not regions)):
         raise Hold("region")
     mask_file = next(iter(mask_path), None)
     matte = read_sky_matte(mask_file, source.size) if sky else None
@@ -453,7 +530,7 @@ def main():
         selection = lawn_selection(source.size, regions, mask_file) if mode == "grass" or sky else None
     if mode == "grass":
         validate_lawn(selection)
-    matrix = registration(source, guide, regions, selection, pixel_centers=matte is not None)
+    matrix = registration(source, guide, regions, selection, pixel_centers=mode == "declutter" or matte is not None)
     if mode == "regions" or sky:
         result = compose_regions(source, guide, matrix, regions, selection, soft=matte is not None)
         if mode == "sky-proof":
@@ -463,6 +540,8 @@ def main():
             size = max(110, result.width // 4)
             label = label.resize((size, max(16, round(size * 19 / 142))), Image.Resampling.LANCZOS)
             result.paste(label, ((result.width - label.width) // 2, max(0, result.height - label.height - 8)))
+    elif mode == "declutter":
+        result = compose_declutter(source, guide, matrix, regions)
     elif mode == "grass":
         result = compose_grass(source, guide, matrix, selection)
     elif mode in ("golden-exterior", "twilight-exterior"):
