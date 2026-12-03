@@ -4,6 +4,8 @@ namespace App\Services\MobileNotifications;
 
 use App\Models\MobileNotificationDelivery;
 use App\Models\MobileNotificationDevice;
+use App\Models\User;
+use App\Models\UserActivityLog;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Jose\Component\Core\AlgorithmManager;
@@ -40,6 +42,16 @@ class MobileNotificationTransport
 
     public function payload(MobileNotificationDelivery $delivery): array
     {
+        $activity = $delivery->kind === 'account_activity'
+            ? UserActivityLog::query()->where('user_id', $delivery->user_id)->find($delivery->source_id)
+            : null;
+        $workspace = null;
+        if ($activity?->event_type === UserActivityLog::STUDIO_RENDER_COMPLETED
+            && ($owner = User::find($delivery->user_id))
+            && app(MobileNotificationService::class)->allowed($owner, $delivery->kind, $delivery->source_id)) {
+            $workspace = $activity->metadata['workspace_id'] ?? null;
+        }
+
         return ['aps' => ['alert' => app(MobileNotificationContent::class)->alert($delivery), 'sound' => 'default'],
             'repro' => ['version' => 1, 'event_id' => $delivery->id, 'user_id' => (string) $delivery->user_id,
                 'category' => \App\Models\MobileDevicePreference::channel($delivery->kind),
@@ -47,7 +59,8 @@ class MobileNotificationTransport
                     'voicemail' => 'calls',
                     'shoot_activity', 'account_activity' => 'notifications',
                     default => 'messages',
-                }]];
+                }] + (is_string($workspace) && \Illuminate\Support\Str::isUuid($workspace)
+                    ? ['studio_workspace_id' => $workspace] : [])];
     }
 
     /** APNs acceptance is not evidence of handset delivery. No payload/token/error-body logging. */

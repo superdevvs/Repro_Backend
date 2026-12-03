@@ -6,6 +6,8 @@ use App\Exceptions\FalTerminalException;
 use App\Jobs\GenerateReel;
 use App\Models\AiReelJob;
 use App\Models\StudioWorkspace;
+use App\Models\User;
+use App\Models\UserActivityLog;
 use App\Services\FalService;
 use App\Services\ReproAi\LlmClient;
 use App\Services\Shoots\ShootFileAccessService;
@@ -304,8 +306,13 @@ class WorkspaceProcessor
         $this->mutate($w, $operationId, function ($w) use ($job, $operationId): void {
             $outputs = $w->outputs ?? [];
             $version = (int) collect($outputs)->where('kind', 'video')->max('version') + 1;
+            $published = array_column($outputs, 'id');
             foreach ($job->outputs as $format => $output) {
-                $outputs[] = ['id' => $operationId.'-'.$format, 'mediaId' => 'reel', 'url' => $output['url'], 'thumbnailUrl' => $w->prepared_frames[0]['url'] ?? null, 'kind' => 'video', 'version' => $version, 'status' => 'completed', 'reelJobId' => $job->id]
+                $outputId = $operationId.'-'.$format;
+                if (in_array($outputId, $published, true)) {
+                    continue;
+                }
+                $outputs[] = ['id' => $outputId, 'mediaId' => 'reel', 'url' => $output['url'], 'thumbnailUrl' => $w->prepared_frames[0]['url'] ?? null, 'kind' => 'video', 'version' => $version, 'status' => 'completed', 'reelJobId' => $job->id]
                     + \Illuminate\Support\Arr::only($output, ['path', 'resolution', 'width', 'height', 'durationSeconds', 'hasAudio', 'originalAudio', 'musicAudio']);
             }
             $w->outputs = $outputs;
@@ -446,6 +453,27 @@ class WorkspaceProcessor
             $w->status = $status;
             $w->progress = 100;
             $w->error = null;
+
+            // This receipt is committed with the successful state change. The
+            // activity observer and outbox handle delivery outside the worker.
+            $requester = (int) ($w->operation['requestedBy'] ?? 0);
+            if ($status === 'completed' && $requester > 0 && ! $w->listing_studio_trial_id
+                && ! $w->listing_studio_order_item_id && ! $w->editing_dispatch_id) {
+                $outputKind = $w->isVideo() ? 'video' : 'image';
+                $hasResult = collect($w->outputs)->contains(fn ($output) =>
+                    ($output['status'] ?? null) === 'completed'
+                    && ($output['kind'] ?? null) === $outputKind
+                    && str_starts_with($output['id'] ?? '', $w->operation['id'].'-'));
+                if ($hasResult && User::whereKey($requester)->exists()) {
+                    UserActivityLog::create([
+                        'user_id' => $requester,
+                        'event_type' => UserActivityLog::STUDIO_RENDER_COMPLETED,
+                        'title' => $outputKind === 'video' ? 'Your video is ready' : 'Your photo edit is ready',
+                        'metadata' => ['workspace_id' => $w->id, 'output_kind' => $outputKind],
+                        'occurred_at' => now(),
+                    ]);
+                }
+            }
         });
         app(WorkspaceShootPublisher::class)->completeServices($w);
         if ($w->listing_studio_trial_id) {

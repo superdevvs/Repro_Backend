@@ -3,10 +3,12 @@
 namespace Tests\Feature;
 
 use App\Jobs\ProcessStudioWorkspace;
+use App\Models\AiReelJob;
 use App\Models\Shoot;
 use App\Models\ShootFile;
 use App\Models\StudioWorkspace;
 use App\Models\User;
+use App\Models\UserActivityLog;
 use App\Services\FalService;
 use App\Services\Studio\WorkspaceProcessor;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -237,6 +239,7 @@ class StudioWorkspaceTest extends TestCase
         $this->assertSame($size[0], $size[1]);
         $this->assertSame('completed', $frame['status']);
         $this->assertSame('m1', $frame['mediaId']);
+        $this->assertFalse(UserActivityLog::where('event_type', UserActivityLog::STUDIO_RENDER_COMPLETED)->exists());
     }
 
     public function test_subset_generation_and_region_revision_keep_per_asset_versions(): void
@@ -254,6 +257,10 @@ class StudioWorkspaceTest extends TestCase
         $record->refresh();
         $this->assertCount(1, $record->outputs);
         $this->assertSame('m2', $record->outputs[0]['mediaId']);
+        (new ProcessStudioWorkspace($record->id, $record->operation['id']))->handle(app(WorkspaceProcessor::class));
+        $event = UserActivityLog::where('event_type', UserActivityLog::STUDIO_RENDER_COMPLETED)->sole();
+        $this->assertSame($user->id, $event->user_id);
+        $this->assertSame(['workspace_id' => $record->id, 'output_kind' => 'image'], $event->metadata);
         $this->postJson('/api/studio/workspaces/'.$record->id.'/revisions', ['mediaId' => 'm2', 'prompt' => 'Fix the wall', 'region' => ['x' => 0.25, 'y' => 0.25, 'width' => 0.5, 'height' => 0.5]])->assertAccepted();
         $record->refresh();
         (new ProcessStudioWorkspace($record->id, $record->operation['id']))->handle(app(WorkspaceProcessor::class));
@@ -285,6 +292,26 @@ class StudioWorkspaceTest extends TestCase
         $this->assertCount(6, $record->prepared_frames);
         $this->assertCount(52, $record->media);
         $this->postJson('/api/studio/workspaces/'.$record->id.'/generate')->assertAccepted()->assertJsonPath('data.status', 'generating');
+        $operation = $record->fresh()->operation;
+        $render = AiReelJob::create([
+            'user_id' => $user->id, 'provider' => 'fal', 'selected_file_ids' => [],
+            'workflow_config' => ['studioWorkspaceId' => $record->id],
+            'status' => AiReelJob::STATUS_COMPLETED,
+            'outputs' => ['16:9' => ['url' => 'https://fixture.invalid/render.mp4']],
+        ]);
+        $outputId = $operation['id'].'-16:9';
+        // A worker may restart after saving the output but before committing completion.
+        $record->update(['operation' => $operation + ['reelJobId' => $render->id],
+            'outputs' => [['id' => $outputId, 'kind' => 'video', 'status' => 'completed', 'version' => 1]]]);
+        $worker = new ProcessStudioWorkspace($record->id, $operation['id']);
+        $worker->handle(app(WorkspaceProcessor::class));
+        $worker->handle(app(WorkspaceProcessor::class));
+        $record->refresh();
+        $this->assertSame('completed', $record->status);
+        $this->assertSame([$outputId], array_column($record->outputs, 'id'));
+        $event = UserActivityLog::where('event_type', UserActivityLog::STUDIO_RENDER_COMPLETED)->sole();
+        $this->assertSame($user->id, $event->user_id);
+        $this->assertSame(['workspace_id' => $record->id, 'output_kind' => 'video'], $event->metadata);
     }
 
     public function test_failed_job_is_visible_and_retry_reuses_provider_checkpoints(): void

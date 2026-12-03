@@ -196,6 +196,13 @@ class MobileNotificationContent
         if (! $event?->user) {
             return null;
         }
+        if ($event->event_type === UserActivityLog::STUDIO_RENDER_COMPLETED) {
+            return [
+                'title' => ($event->metadata['output_kind'] ?? null) === 'video'
+                    ? 'Your video is ready' : 'Your photo edit is ready',
+                'body' => 'Open Robbie to view the result.',
+            ];
+        }
         $content = match ($event->event_type) {
             'account_created' => ['New account', 'An account was created.'],
             'email_bounced' => ['Email delivery failed', 'Review the account email address.'],

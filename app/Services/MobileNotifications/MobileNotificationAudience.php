@@ -6,6 +6,7 @@ use App\Models\Message;
 use App\Models\Shoot;
 use App\Models\ShootActivityLog;
 use App\Models\SupportTicketMessage;
+use App\Models\StudioWorkspace;
 use App\Models\User;
 use App\Models\UserActivityLog;
 use App\Services\Messaging\ClientNotificationDeliveryWindow;
@@ -14,6 +15,8 @@ use App\Services\NotificationReadStateService;
 use App\Services\RolePermissionService;
 use App\Services\Shoots\ShootEditingAssignmentService;
 use App\Services\SupportTicketService;
+use App\Services\Studio\StudioClientAccess;
+use App\Services\Studio\WorkspaceReadAccess;
 use Carbon\CarbonImmutable;
 
 /** Fresh persisted ownership and receipts; never an HTTP/auth-global notification feed. */
@@ -105,12 +108,35 @@ class MobileNotificationAudience
     private function account(User $user, string $id): bool
     {
         $log = UserActivityLog::find($id);
+        if ($log?->event_type === UserActivityLog::STUDIO_RENDER_COMPLETED) {
+            return $this->studioResult($user, $log);
+        }
         if (! $log || ! $log->user || ! $this->unread($user, 'email-issue-'.$log->id, $log->occurred_at ?? $log->created_at)) return false;
         $role = $this->role($user);
         $staff = in_array($role, ['admin', 'superadmin', 'editing_manager'], true);
         if (! in_array($log->event_type, self::ACCOUNT_ACTIONS, true) && ! ($staff && $log->event_type === 'account_created')) return false;
         return $staff || ($role === 'client' && (int) $log->user_id === (int) $user->id)
             || ($role === 'salesrep' && (int) data_get($log->metadata, 'sales_rep_id', 0) === (int) $user->id);
+    }
+
+    private function studioResult(User $user, UserActivityLog $log): bool
+    {
+        $role = $this->role($user);
+        if ((int) $log->user_id !== (int) $user->id || StudioClientAccess::isPaused($user)
+            || ! in_array($role, ['admin', 'superadmin', 'editing_manager', 'editor', 'client'], true)) {
+            return false;
+        }
+
+        $workspace = StudioWorkspace::find($log->metadata['workspace_id'] ?? '');
+        if (! $workspace) {
+            return false;
+        }
+        $staff = in_array($role, ['admin', 'superadmin', 'editing_manager'], true);
+        $teamId = (int) ($user->getAttribute('team_id') ?? data_get($user->metadata, 'team_id') ?? $user->id);
+
+        return ($staff || (int) $workspace->created_by === (int) $user->id)
+            && (($staff && $workspace->shoot_id) || $workspace->team_id === null || $workspace->team_id === $teamId)
+            && in_array($workspace->id, app(WorkspaceReadAccess::class)->visibleIds(collect([$workspace]), $user), true);
     }
 
     /** Routine client completion/delivery alerts use the existing local-morning policy. */

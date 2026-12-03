@@ -83,6 +83,7 @@ class StudioWorkspace extends Model
                 'id' => $this->operation['id'],
                 'type' => $this->operation['type'] ?? null,
                 'requestId' => $this->operation['key'] ?? null,
+                'startedAt' => $this->operation['startedAt'] ?? null,
             ] : null,
             'outputs' => array_map(fn ($output) => \Illuminate\Support\Arr::except($output, ['reelJobId', 'vsai']), $this->outputs ?? []), 'preparedFrames' => $this->prepared_frames ?? [],
             'history' => array_map(fn ($event) => \Illuminate\Support\Arr::except($event, ['reelJobId']), $this->history ?? []),

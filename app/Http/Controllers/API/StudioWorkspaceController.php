@@ -568,6 +568,8 @@ class StudioWorkspaceController extends StudioController
             }
             $resuming = $same && $record->status === 'failed';
             $operation = $resuming ? $old : ['id' => (string) Str::uuid(), 'key' => $key, 'type' => $type, 'payload' => $payload, 'completed' => [], 'requests' => []];
+            $operation['startedAt'] = now()->toIso8601String();
+            $operation['requestedBy'] ??= (int) $request->user()->id;
             if (! $resuming && $type === 'generate' && ($recipe = \App\Services\Studio\StaffPhotoPresetRecipe::definition($record->preset_id))) {
                 $operation['recipeVersion'] = $recipe['version'];
                 $operation['presetPrompt'] = $recipe['prompt'];
