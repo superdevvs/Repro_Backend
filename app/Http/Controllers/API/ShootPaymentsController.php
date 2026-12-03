@@ -51,7 +51,7 @@ class ShootPaymentsController extends Controller
         $actor = auth()->user();
         abort_unless($actor && in_array($actor->role, self::FINALIZE_ROLES, true)
             && $this->authorizationSupport->canViewShootDetails($shoot, $actor), 403);
-        return response()->json(['data' => app(\App\Services\Shoots\DeliveryPlanService::class)->plan($shoot, $actor)]);
+        return response()->json(['data' => app(\App\Services\Shoots\DeliveryPlanService::class)->plan($shoot, $actor, includeMlsVideo: true)]);
     }
 
     public function finalize(Request $request, $shootId)

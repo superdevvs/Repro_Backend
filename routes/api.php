@@ -321,6 +321,8 @@ Route::get('/public/shoot-media/curation-preview/{shoot}/{file}/{viewer}', App\H
 
 Route::get('/public/media-version/video/{shoot}/{version}/{viewer}', [App\Http\Controllers\API\MediaVersionController::class, 'videoPreview'])
     ->whereNumber(['shoot', 'viewer'])->middleware('signed')->name('api.media-version.video-preview');
+Route::get('/public/shoots/{shoot}/mls-video/preview/{file}/{viewer}', [\App\Http\Controllers\API\ShootMlsVideoController::class, 'preview'])
+    ->whereNumber(['shoot', 'file', 'viewer'])->middleware('signed')->name('api.mls-video.preview');
 
 Route::get('/public/video-editor/reference/{shoot}/{file}/{viewer}', [App\Http\Controllers\API\VideoEditorReferenceMediaController::class, 'file'])
     ->whereNumber(['shoot', 'file', 'viewer'])->middleware('signed')->name('api.video-editor.reference-file');
@@ -1006,6 +1008,8 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // Finalize a shoot (admin toggle triggers this)
     Route::get('/shoots/{shoot}/delivery-plan', [ShootPaymentsController::class, 'deliveryPlan']);
+    Route::get('/shoots/{shoot}/mls-video', [\App\Http\Controllers\API\ShootMlsVideoController::class, 'show']);
+    Route::patch('/shoots/{shoot}/mls-video', [\App\Http\Controllers\API\ShootMlsVideoController::class, 'update']);
     Route::patch('/shoots/{shoot}/auto-delivery', \App\Http\Controllers\API\ShootAutoDeliveryController::class);
     Route::patch('/shoots/{shoot}/tour-visibility', \App\Http\Controllers\API\ShootTourVisibilityController::class);
     // Earlier clients still post the Zillow switches to their original address.

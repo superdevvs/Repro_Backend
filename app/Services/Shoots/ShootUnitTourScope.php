@@ -52,6 +52,7 @@ class ShootUnitTourScope
         }
         $view->forceFill([
             'tour_links' => $links, 'property_details' => $details,
+            'mls_video_selection' => $unit->mls_video_selection,
             'bedrooms' => $unit->beds, 'bathrooms' => $unit->baths, 'sqft' => $unit->sqft,
             'mls_id' => $links['property_mls'] ?? null,
             'property_status' => $unit->property_status ?? 'available',

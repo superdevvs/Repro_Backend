@@ -52,7 +52,7 @@ class Shoot extends Model
 
 
     // Stored upstream diagnostics are not part of the public shoot representation.
-    protected $hidden = ['bright_mls_response', 'external_booking_payload', 'standing_editor_notes_hidden', 'standing_editor_notes_snapshot'];
+    protected $hidden = ['bright_mls_response', 'external_booking_payload', 'standing_editor_notes_hidden', 'standing_editor_notes_snapshot', 'mls_video_selection'];
 
     protected $fillable = [
         'client_id',
@@ -284,6 +284,7 @@ class Shoot extends Model
         'approved_at' => 'datetime',
         'declined_at' => 'datetime',
         'tour_links' => 'array',
+        'mls_video_selection' => 'array',
         'cancellation_requested_at' => 'datetime',
         'hold_requested_at' => 'datetime',
         'photographer_paid_at' => 'datetime',

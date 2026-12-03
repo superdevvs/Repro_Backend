@@ -72,7 +72,7 @@ class DeliveryPlanService
         return data_get($item->delivery_requirements, '0.execution_key') ?: $this->executionKey($shoot);
     }
 
-    public function plan(Shoot $shoot, ?User $actor): array
+    public function plan(Shoot $shoot, ?User $actor, bool $includeMlsVideo = false): array
     {
         if (! $actor && isset($this->readPlanCache[$shoot->id])) return $this->readPlanCache[$shoot->id];
         // Client and unit projections are not authoritative provider state.
@@ -147,8 +147,32 @@ class DeliveryPlanService
             'ready_component_ids' => $ready, 'remaining_component_ids' => $pending,
             'capabilities' => ['can_finalize' => $this->canFinalize($actor), 'can_finalize_ready' => $this->canFinalize($actor) && $ready !== [], 'can_manual_no_content' => $this->canFinalize($actor), 'can_assign_service' => app(ShootMediaServiceAssignment::class)->canAssign($shoot, $actor)],
             'summary' => $pending === [] ? 'All required work is resolved.' : ($ready ? 'Ready content can be delivered; other components remain pending.' : ($components ? ($this->reasonForPlan($components)) : 'No required delivery components.'))];
+        if ($includeMlsVideo && $this->canFinalize($actor)) {
+            $result['mls_video'] = $this->mlsVideoStatus($shoot, $components, $items, $all);
+        }
         if (! $actor) $this->readPlanCache[$shoot->id] = $result;
         return $result;
+    }
+
+    private function mlsVideoStatus(Shoot $shoot, array $components, \Illuminate\Support\Collection $items, \Illuminate\Support\Collection $files): array
+    {
+        $video = app(ShootMlsVideoSelection::class);
+        $units = $items->pluck('unit')->filter()->keyBy('id');
+        $states = [];
+        foreach (collect($components)->where('kind', 'video')->where('status', 'ready')->unique('unit_id') as $component) {
+            $unit = $units->get($component['unit_id']);
+            if (! $unit && ($units->isNotEmpty() || $shoot->units()->exists())) {
+                continue;
+            }
+            $scoped = $files;
+            if ($unit) {
+                $lineIds = app(ShootUnitTourScope::class)->fileLineIds($shoot, $unit);
+                $scoped = $files->whereIn('shoot_service_id', $lineIds);
+            }
+            $states[$unit?->id ?? 'shoot'] = $video->status($shoot, $unit, $scoped);
+        }
+
+        return $states;
     }
 
     /** Client-safe progress only: no provider URLs, evidence, file IDs or staff capabilities. */

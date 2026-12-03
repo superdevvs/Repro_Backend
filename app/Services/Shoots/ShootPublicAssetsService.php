@@ -87,6 +87,8 @@ class ShootPublicAssetsService
             $reconcilePayments = false;
         }
         $assets = $this->buildPublicAssets($shoot, $reconcilePayments);
+        $videoFileUrls = $assets['video_file_urls'];
+        unset($assets['video_file_urls']);
         $isBranded = $type === 'branded';
         // Content the owner switched off for this page is removed before any
         // source is resolved, so no fallback below can bring it back. The
@@ -99,7 +101,6 @@ class ShootPublicAssetsService
         $tourLinks = $visibility->publicLinks($savedTourLinks, $isBranded);
         $propertyDetails = $this->buildPublicTourPropertyDetails($shoot, $tourLinks);
         $videoUrl = $this->resolveTypedVideoUrl($tourLinks, $type);
-        $videoThumbnailUrl = $this->resolveVideoThumbnailUrl($videoUrl);
 
         // A manually published branded URL takes precedence over the provider
         // mirror on the shoot. A delivered, audience-attested uploaded package
@@ -164,15 +165,15 @@ class ShootPublicAssetsService
 
         $isHistoricalImport = (bool) data_get($shoot->external_booking_payload, 'legacy_migration.released_to_history', false);
         $assets['historical_import'] = $isHistoricalImport;
+        $mlsVideo = app(ShootMlsVideoSelection::class);
         if ($isHistoricalImport && ! $isBranded) {
             // The export attests only explicitly labelled unbranded videos for MLS.
             // Other imported videos remain available in branded tours and client downloads.
             $unbrandedVideos = $shoot->files->where('media_type', 'video')
                 ->whereIn('workflow_stage', [ShootFile::STAGE_COMPLETED, ShootFile::STAGE_VERIFIED])
                 ->reject(fn (ShootFile $file) => $file->isBlockedFromDelivery())
-                ->filter(fn (ShootFile $file) => collect(data_get($file->metadata, 'labels', []))
-                    ->contains(fn ($label) => is_string($label) && preg_match('/\\bunbranded\\b/i', $label)))
-                ->map(fn (ShootFile $file) => $this->resolvePublicAssetFileUrl($file))
+                ->filter($mlsVideo->hasLegacyUnbrandedLabel(...))
+                ->map(fn (ShootFile $file) => $videoFileUrls[$file->id] ?? null)
                 ->filter()->unique()->values()->all();
             // Narrow the already published, delivery-ordered set. Starting over
             // from all files would expose unpublished uploads and lose ordering.
@@ -181,12 +182,30 @@ class ShootPublicAssetsService
             ));
             $videoUrl ??= $assets['videos'][0] ?? null;
         }
+        if ($type === 'mls' && ($selection = $mlsVideo->selection($shoot))['mode'] !== 'automatic') {
+            $assets['videos'] = [];
+            unset($tourLinks['video_mls']);
+            $videoUrl = null;
+            if (! $videoHidden && $selection['mode'] === 'file') {
+                $selected = $mlsVideo->selectedFile($selection, $shoot->files);
+                if ($selected && isset($videoFileUrls[$selected->id])
+                    && (! app(DeliveryPlanService::class)->usesComponents($shoot)
+                        || app(ShootClientReleaseAccessService::class)->isApprovedFile($shoot, $selected))) {
+                    // Public video URLs must point to the movie, even if a file has an image preview.
+                    $videoUrl = $this->resolveLocalPublicUrl($selected->storage_path)
+                        ?? $this->resolveLocalPublicUrl($selected->path);
+                    if ($videoUrl !== null) {
+                        $tourLinks['video_mls'] = $videoUrl;
+                    }
+                }
+            }
+        }
         if ($videoHidden) {
             // Uploaded films are published through the same Video section.
             $assets['videos'] = [];
             $videoUrl = null;
-            $videoThumbnailUrl = null;
         }
+        $videoThumbnailUrl = $this->resolveVideoThumbnailUrl($videoUrl);
 
         // A signed offline viewer link is a way in to the same walkthrough.
         $offlineViewer = $iguideHidden ? null : ($this->iguideOfflineViewerService ?? app(IguideOfflineViewerService::class))
@@ -719,7 +738,7 @@ class ShootPublicAssetsService
         $photos = [];
         $heroPhotos = [];
         $photoRenditions = [];
-        $videos = [];
+        $videoFileUrls = [];
         $publicImages = app(PublicTourImage::class);
         $activeWork = app(ShootActiveWorkLifecycle::class)->hasActiveWork($shoot);
         $initialPartial = app(ShootActiveWorkLifecycle::class)->isInitialPartial($shoot);
@@ -783,7 +802,7 @@ class ShootPublicAssetsService
                     $heroPhotos[] = $url;
                 }
             } elseif ($isVideo) {
-                $videos[] = $url;
+                $videoFileUrls[$file->id] = $url;
             }
         }
 
@@ -801,7 +820,8 @@ class ShootPublicAssetsService
             'photos' => array_values(array_unique($photos)),
             'photo_renditions' => array_values($photoRenditions),
             'hero_photos' => array_values(array_unique($heroPhotos)),
-            'videos' => array_values(array_unique($videos)),
+            'videos' => array_values(array_unique($videoFileUrls)),
+            'video_file_urls' => $videoFileUrls,
             'tours' => [
                 'matterport' => null,
                 'iGuide' => null,
