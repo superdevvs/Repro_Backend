@@ -51,7 +51,7 @@ class EditRequests
         return ['source' => ['kind' => $kind, 'version' => $version, 'signature' => $signature,
                 'width' => $width, 'height' => $height],
             'destination' => $kind === 'raw' ? 'versions' : 'gallery', 'scene' => $scene,
-            'tools' => $tools,
+            'billing' => GenerationBilling::offer($actor, $period['plan'] === 'free'), 'tools' => $tools,
             'jobs' => $jobs->map(fn ($job) => EditPresentation::job($job, $version))->values()->all()];
     }
 
@@ -120,7 +120,9 @@ class EditRequests
                 abort_unless($this->tools->available($tool, $definition, $this->providers->stored(), $scene['scene']), 503, 'This edit is currently unavailable.');
                 abort_unless(in_array($tool, $scene['tools'] ?? [], true), 422, 'This edit is unavailable for this scene.');
                 $period = $this->allowance->period($actor);
-                abort_unless($this->allowance->balances($actor, $period)[$tool]['remaining'] > 0, 429, 'No previews remaining for this edit.');
+                if ($this->allowance->balances($actor, $period)[$tool]['remaining'] < 1) {
+                    throw GenerationBilling::exhausted($actor, $period['plan'] === 'free', $tool, 'No previews remaining for this edit.', 429);
+                }
                 $lineage = $parent?->lineage ?? data_get($canonical->ai_editing_metadata, 'lineage', []);
                 $treatment = ShootFile::normalizeTreatment($canonical->treatment);
                 if ($treatment) $lineage[] = str_replace('_', '-', $treatment);

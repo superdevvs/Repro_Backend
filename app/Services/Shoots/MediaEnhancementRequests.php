@@ -7,6 +7,7 @@ use App\Models\MediaEnhancement;
 use App\Models\ShootFile;
 use App\Models\User;
 use App\Services\AutoenhanceService;
+use App\Services\LightboxAi\GenerationBilling;
 use App\Services\MediaEnhance\TopazVideo;
 use App\Support\LockedWrite;
 use Illuminate\Database\Eloquent\Builder;
@@ -97,7 +98,9 @@ class MediaEnhancementRequests
                 'The provider submission needs review. Contact support before retrying.');
 
             $pro = $this->access->hasPro($user);
-            abort_if(! $pro && $this->remaining($user, $kind) < 1, 422, 'Your free enhancements for this media type are used.');
+            if (! $pro && $this->remaining($user, $kind) < 1) {
+                throw GenerationBilling::exhausted($user, true, $kind, 'Your free enhancements for this media type are used.', 422);
+            }
             $provider = $kind === 'video' ? TopazVideo::selectedProvider() : null;
             $providerState = $members ? ['photo_stack' => $this->stacks->snapshot($members)] : ['provider' => $provider];
             if ($provider === 'higgsfield') {
@@ -154,7 +157,7 @@ class MediaEnhancementRequests
                 };
             }
         }
-        return ['kind' => $kind, 'enabled' => $available, 'pro' => $pro,
+        return ['kind' => $kind, 'enabled' => $available, 'pro' => $pro, 'billing' => GenerationBilling::offer($user, ! $pro),
             ...($kind === 'video' ? ['max_duration_seconds' => TopazVideo::maxDurationSeconds($pro)] : []),
             'limit' => $pro ? null : self::LIMITS[$kind], 'remaining' => $pro ? null : $this->remaining($user, $kind),
             'can_apply' => true,

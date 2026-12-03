@@ -434,6 +434,7 @@ class ShootMediaReadService
         }
 
         $data['content_version'] = (int) ($file->content_version ?: 1);
+        $data['gallery_edit_preset'] = $file->galleryEditPreset();
         $actor = auth()->user();
         if ($actor && in_array($file->workflow_stage, [null, ShootFile::STAGE_TODO], true)
             && ! $this->authorizationSupport->isClientUser($actor)) {

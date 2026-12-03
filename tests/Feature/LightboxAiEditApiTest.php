@@ -366,7 +366,8 @@ class LightboxAiEditApiTest extends TestCase
         $post($outside)->assertNotFound();
         $post([$entries[0], $entries[0]])->assertUnprocessable();
         config(['lightbox-ai.tools.golden-hour.limits.free' => 1]);
-        $post($entries)->assertStatus(429);
+        $post($entries)->assertStatus(429)->assertJsonPath('code', 'generation_limit_reached')
+            ->assertJsonPath('tool', 'golden-hour')->assertJsonPath('billing.plan', 'free');
         $this->assertDatabaseCount('lightbox_ai_edits', 0);
         $this->assertDatabaseCount('lightbox_ai_edit_requests', 0);
         $this->assertSame(0, DB::table('jobs')->where('queue', 'studio')->count());
@@ -387,7 +388,8 @@ class LightboxAiEditApiTest extends TestCase
         $this->assertNotSame($id, $second);
         $this->postJson($url, $variant)->assertAccepted()->assertJsonPath('data.id', $second);
         $third = $this->postJson($url, $this->request(['variation' => true]))->assertAccepted()->json('data.id');
-        $this->postJson($url, $this->request(['variation' => true]))->assertStatus(429);
+        $this->postJson($url, $this->request(['variation' => true]))->assertStatus(429)
+            ->assertJsonPath('code', 'generation_limit_reached')->assertJsonPath('billing.plan', 'free');
         $this->postJson($url, $this->request())->assertAccepted()->assertJsonPath('data.id', $third);
         $this->postJson($url, $this->request(['tool' => 'extend-vertically']))->assertAccepted();
         Queue::assertPushed(ProcessLightboxAiEdit::class, 4);
@@ -509,6 +511,29 @@ class LightboxAiEditApiTest extends TestCase
         $this->assertSame(10, $allowance->balances($this->client, $allowance->period($this->client))['golden-hour']['remaining']);
         $subscription->update(['latest_invoice_status' => 'open']);
         $this->assertSame('free', $allowance->period($this->client)['plan']);
+    }
+
+    public function test_only_free_clients_get_billing_on_an_otherwise_available_exhausted_tool(): void
+    {
+        config(['lightbox-ai.tools.golden-hour.limits.free' => 0, 'lightbox-ai.tools.sky-replacement.limits.free' => 0,
+            'lightbox-ai.tools.sky-replacement.enabled' => false]);
+        $this->correct();
+        $catalog = $this->getJson($this->url())->assertOk()->assertJsonPath('data.billing.plan', 'free');
+        $tools = collect($catalog->json('data.tools'))->keyBy('id');
+        $this->assertTrue($tools['golden-hour']['quota_exhausted']);
+        $this->assertFalse($tools['golden-hour']['enabled']);
+        $this->assertFalse($tools['sky-replacement']['quota_exhausted']);
+        $this->assertFalse($tools['extend-vertically']['quota_exhausted']);
+
+        ListingStudioSubscription::create(['client_id' => $this->client->id, 'stripe_account_id' => 'acct_fixture',
+            'livemode' => true, 'stripe_customer_id' => 'cus_starter', 'stripe_subscription_id' => 'sub_starter',
+            'stripe_price_id' => 'starter', 'plan_code' => 'starter', 'plan_name' => 'Starter', 'status' => 'active',
+            'sync_status' => 'synced', 'last_paid_at' => now(), 'latest_invoice_status' => 'paid',
+            'current_period_start' => now()->subDay(), 'current_period_end' => now()->addDays(29)]);
+        $this->getJson($this->url())->assertOk()->assertJsonPath('data.billing', null);
+        $this->postJson($this->url(), $this->request())->assertStatus(429)->assertJsonPath('billing', null);
+        Sanctum::actingAs($this->manager);
+        $this->getJson($this->url())->assertOk()->assertJsonPath('data.billing', null);
     }
 
     public function test_simultaneous_sqlite_requests_deduplicate_and_cannot_overspend_the_last_use(): void

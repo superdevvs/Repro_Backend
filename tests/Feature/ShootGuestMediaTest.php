@@ -134,6 +134,10 @@ class ShootGuestMediaTest extends TestCase
     public function test_selected_archives_use_the_original_and_mls_renditions_and_remain_cookie_gated(): void
     {
         [, $share, $token, $files] = $this->fixture();
+        $files[0]->update(['is_ai_edited' => true, 'ai_editing_metadata' => [
+            'lightbox_edit_id' => 31, 'workflow' => 'golden-hour', 'lineage' => ['virtual-staging', 'golden-hour'],
+            'private' => 'DO-NOT-EXPOSE',
+        ]]);
         $this->verify($share);
         $base = '/api/public/guest-shares/'.$token;
         foreach (['original' => 'FULL-b', 'small' => 'MLS-b'] as $size => $expected) {
@@ -148,6 +152,8 @@ class ShootGuestMediaTest extends TestCase
         }
         $this->get($base.'/files/'.$files[1]->id.'/mls')->assertOk()->assertStreamedContent('MLS-b');
         $this->getJson($base)->assertOk()->assertJsonPath('data.files.0.width', 6000)
+            ->assertJsonPath('data.files.0.kind', 'photo')->assertJsonPath('data.files.0.gallery_edit_preset', 'golden-hour')
+            ->assertJsonPath('data.files.1.gallery_edit_preset', null)->assertJsonMissingPath('data.files.0.ai_editing_metadata')
             ->assertJsonPath('data.files.0.height', 4000)->assertJsonPath('data.files.0.mime_type', 'image/jpeg')
             ->assertDontSee('DO-NOT-EXPOSE');
         $this->withUnencryptedCookie(app(ShootGuestShareService::class)->cookieName($share), '');

@@ -47,6 +47,7 @@ class ShootGuestOverview
             'files' => $files->map(fn ($file) => [
                 'id' => $file->id, 'name' => $file->filename,
                 'kind' => $plan->contentKind($file) ?? 'file',
+                'gallery_edit_preset' => $file->galleryEditPreset(),
                 'preview_url' => route('api.guest-shares.file', ['token' => $token, 'file' => $file->id]),
                 'download_url' => route('api.guest-shares.file', ['token' => $token, 'file' => $file->id, 'download' => 1]),
                 'mls_download_url' => app(ShootGuestArchiveFiles::class)->mlsPath($file)

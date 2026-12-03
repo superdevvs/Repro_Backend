@@ -31,11 +31,12 @@ class EditTools
             $reason = match (true) {
                 ! $this->available($id, $definition, $stored, $scene['scene'] ?? null) => 'This edit is currently unavailable.',
                 ! in_array($id, $scene['tools'] ?? [], true) => 'This edit is unavailable for this scene.',
-                $balances[$id]['remaining'] === 0 => 'No previews remaining.',
                 default => null,
             };
+            $quotaExhausted = $reason === null && $balances[$id]['remaining'] === 0;
             $tools[] = ['id' => $id, 'label' => $definition['label'], 'recipe_version' => $definition['recipe_version'],
-                'enabled' => $reason === null, 'reason' => $reason] + $balances[$id];
+                'enabled' => $reason === null && ! $quotaExhausted, 'reason' => $quotaExhausted ? 'No previews remaining.' : $reason,
+                'quota_exhausted' => $quotaExhausted] + $balances[$id];
         }
 
         return $tools;

@@ -2,6 +2,7 @@
 
 namespace App\Services\LightboxAi;
 
+use App\Events\ShootGalleryChanged;
 use App\Jobs\StageLightboxVersion;
 use App\Models\{LightboxAiEdit, ShootFile, ShootFileVersion, User};
 use App\Services\Media\MediaStorage;
@@ -145,6 +146,9 @@ class EditPublisher
             $updates += ['status' => $undo ? 'published' : 'ready', 'phase' => $undo ? 'published' : 'ready',
                 'error' => $version->error ?: 'The gallery could not be updated.'];
         }
-        LockedWrite::run(fn () => LightboxAiEdit::whereKey($id)->where('status', 'publishing')->where('phase', $undo ? 'undoing' : 'saving')->update($updates), 'lightbox.version.sync');
+        $transitioned = LockedWrite::run(fn () => LightboxAiEdit::whereKey($id)->where('status', 'publishing')->where('phase', $undo ? 'undoing' : 'saving')->update($updates), 'lightbox.version.sync');
+        if ($transitioned && $version->status === 'published') {
+            event(new ShootGalleryChanged((int) $version->shoot_id));
+        }
     }
 }

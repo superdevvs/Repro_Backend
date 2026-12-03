@@ -142,6 +142,18 @@ class ShootFile extends Model
         self::TREATMENT_TWILIGHT,
     ];
 
+    /** The gallery section follows the published version, including after an undo. */
+    public function galleryEditPreset(): ?string
+    {
+        $metadata = $this->ai_editing_metadata;
+        $preset = $metadata['workflow'] ?? null;
+        if (! $this->is_ai_edited || empty($metadata['lightbox_edit_id']) || ! is_string($preset)) {
+            return null;
+        }
+
+        return array_key_exists($preset, config('lightbox-ai.tools', [])) ? $preset : null;
+    }
+
     /**
      * Normalise an incoming treatment request, or null when it is not one we accept.
      *

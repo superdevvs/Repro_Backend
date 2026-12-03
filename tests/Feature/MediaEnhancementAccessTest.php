@@ -73,7 +73,7 @@ class MediaEnhancementAccessTest extends TestCase
         for ($i = 0; $i < 10; $i++) {
             $this->postJson($this->routeFor($this->rawFile()))->assertAccepted();
         }
-        $this->postJson($url)->assertUnprocessable();
+        $this->postJson($url)->assertUnprocessable()->assertJsonPath('code', 'generation_limit_reached')->assertJsonPath('billing', null);
         $video = $this->newFile(['filename' => 'Tour.mp4', 'file_type' => 'video/mp4', 'media_type' => 'video']);
         $this->getJson($this->routeFor($video))->assertOk()->assertJsonPath('data.remaining', 1)->assertJsonPath('data.enabled', false)
             ->assertJsonPath('data.max_duration_seconds', 15);
@@ -93,11 +93,14 @@ class MediaEnhancementAccessTest extends TestCase
         $file = $this->newFile(['filename' => 'tour.mp4', 'file_type' => 'video/mp4']);
         $url = $this->routeFor($file);
         Sanctum::actingAs($this->client);
-        $id = $this->postJson($url)->assertAccepted()->assertJsonPath('data.remaining', 0)
+        $id = $this->postJson($url)->assertAccepted()->assertJsonPath('data.remaining', 0)->assertJsonPath('data.billing.plan', 'free')
             ->assertJsonPath('data.max_duration_seconds', 15)->json('data.job.id');
         $row = MediaEnhancement::findOrFail($id);
         $this->assertSame(['provider' => 'higgsfield', 'workspace' => $workspace], $row->provider_state);
         $this->postJson($url)->assertAccepted()->assertJsonPath('data.job.id', $id);
+        $this->postJson($this->routeFor($this->newFile(['filename' => 'second-tour.mp4', 'file_type' => 'video/mp4'])))
+            ->assertUnprocessable()->assertJsonPath('code', 'generation_limit_reached')
+            ->assertJsonPath('billing.plan', 'free')->assertJsonPath('tool', 'video');
         Sanctum::actingAs($this->manager);
         $this->postJson($url)->assertStatus(429);
         $this->getJson($url)->assertJsonPath('data.remaining', 1)->assertJsonPath('data.max_duration_seconds', 15);
