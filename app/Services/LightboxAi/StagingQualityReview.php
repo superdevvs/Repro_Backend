@@ -120,13 +120,12 @@ PROMPT;
             $schema['required'][] = 'wall_screens';
         }
         $assessment = $this->finding($this->vision->inspectImages($images, $prompt, $schema));
-        if ($assessment === 'broken_seating') return 'reject';
+        if (! $reviewStyle && $assessment === 'broken_seating') return 'reject';
         if (in_array($assessment, ['pass', 'uncertain'], true)) return $assessment;
-        // Staging occludes fixtures and furniture legs. Require a second, independent read before
-        // rejecting on those broader geometry grounds. Both calls share the same durable review receipt.
+        // A crop can hide a chair support or fixture. Independently confirm defects before ordering a replacement.
         $confirmation = $this->finding($this->vision->inspectImages($images, $prompt, $schema, true));
         if ($confirmation === 'pass') return 'pass';
-        return ($confirmation === $assessment || $confirmation === 'broken_seating') ? 'reject' : 'uncertain';
+        return ($confirmation === $assessment || (! $reviewStyle && $confirmation === 'broken_seating')) ? 'reject' : 'uncertain';
     }
 
     private function finding(?array $result): string

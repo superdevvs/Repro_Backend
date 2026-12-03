@@ -466,6 +466,11 @@ class LightboxAiRenderTest extends TestCase
             if ($verdict === 'unavailable') $expectation->andThrow(new \RuntimeException('Fixture transport timeout'));
             else $expectation->andReturn(['verdict' => $verdict, 'finding' => 'Fixture finding.',
                 'seating' => $verdict === 'reject' ? 'missing_surface_or_broken' : 'usable', 'floor_and_room' => 'preserved']);
+            if ($verdict === 'reject') {
+                $reviewer->shouldReceive('inspectImages')->once()->ordered()->withArgs(fn ($images, $prompt, $schema, $confirm) => $confirm)
+                    ->andReturn(['verdict' => 'reject', 'finding' => 'The chair frame encloses an empty void.',
+                        'seating' => 'missing_surface_or_broken', 'floor_and_room' => 'preserved']);
+            }
         }
         $edit = $this->row('virtual-staging', ['room_type' => 'kids_room', 'style' => 'luxury'], ['recipe_version' => \App\Services\LightboxAi\StagingQualityReview::RECIPE]);
         $held = \Illuminate\Support\Facades\Cache::store('database')->lock('lightbox:render:'.$edit->id, 30);
@@ -543,6 +548,22 @@ class LightboxAiRenderTest extends TestCase
                 'verdict' => 'pass', 'finding' => 'A second television faces the same sofa.']);
         $review = app(\App\Services\LightboxAi\StagingQualityReview::class);
         $this->assertSame('reject', $review->inspect($this->jpeg, $this->jpeg, ['style' => 'modern', 'room_type' => 'living']));
+    }
+
+    public function test_staging_confirms_a_reported_missing_chair_leg_before_replacing_the_new_draft(): void
+    {
+        $vision = $this->mock(\App\Services\Studio\WorkspaceSceneClassifier::class);
+        $suspected = ['seating' => 'missing_surface_or_broken', 'floor_and_room' => 'preserved',
+            'verdict' => 'reject', 'finding' => 'Front leg appears to be missing.'];
+        $vision->shouldReceive('inspectImages')->once()->ordered()->andReturn($suspected);
+        $vision->shouldReceive('inspectImages')->once()->ordered()->withArgs(fn ($images, $prompt, $schema, $confirm) => $confirm)
+            ->andReturn(['seating' => 'usable', 'floor_and_room' => 'preserved', 'verdict' => 'pass',
+                'finding' => 'The front leg is visible beneath the rattan frame.']);
+        $review = app(\App\Services\LightboxAi\StagingQualityReview::class);
+        $options = ['style' => 'coastal', 'room_type' => 'living'];
+        $this->assertSame('pass', $review->inspect($this->jpeg, $this->jpeg, $options));
+        $vision->shouldReceive('inspectImages')->once()->ordered()->andReturn($suspected);
+        $this->assertSame('reject', $review->inspect($this->jpeg, $this->jpeg, $options, false));
     }
 
     private function file(int $id): ShootFile
