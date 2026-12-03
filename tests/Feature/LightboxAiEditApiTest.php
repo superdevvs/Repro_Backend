@@ -64,6 +64,53 @@ class LightboxAiEditApiTest extends TestCase
         return $extra + ['idempotency_key' => (string) Str::uuid(), 'source_version' => 1, 'tool' => 'golden-hour'];
     }
 
+    #[\PHPUnit\Framework\Attributes\DataProvider('detectedClutter')]
+    public function test_declutter_item_detection_is_private_cached_and_reviewed_before_spending(array $objects, int $count): void
+    {
+        config(['studio_providers.scene_classifier.gemini_api_key' => 'fixture-vision']);
+        $this->correct(extra: ['scene' => 'interior', 'signals' => ['clutter' => true]]);
+        $signature = $this->getJson($this->url())->assertOk()->json('data.source.signature');
+        $input = ['tool' => 'declutter', 'source_signature' => $signature];
+        $url = $this->url().'/selection-mask';
+        $this->getJson($url.'?'.http_build_query($input))->assertNotFound();
+        $token = $this->postJson($url, $input)->assertAccepted()->json('data.token');
+        $this->postJson($url, $input)->assertAccepted()->assertJsonPath('data.token', $token);
+        $image = imagecreatetruecolor(160, 120);
+        ob_start(); imagejpeg($image); $jpeg = ob_get_clean();
+        EditFiles::put('qa-declutter.jpg', $jpeg);
+        $this->mock(EditSources::class)->shouldReceive('prepare')->once()->andReturn('qa-declutter.jpg');
+        $this->mock(\App\Services\Studio\WorkspaceSceneClassifier::class)->shouldReceive('locateObjects')
+            ->once()->andReturn(['items' => $objects]);
+        $job = Queue::pushed(\App\Jobs\DetectLightboxArea::class)->first();
+        app()->call([$job, 'handle']);
+        app()->call([$job, 'handle']);
+        $answer = $this->getJson($url.'?'.http_build_query($input + ['mask_token' => $token]))
+            ->assertOk()->assertJsonPath('data.status', 'ready')->assertJsonCount($count, 'data.items')->json('data.items');
+        $this->postJson($url, $input)->assertOk()->assertJsonPath('data.items', $answer);
+        Queue::assertPushed(\App\Jobs\DetectLightboxArea::class, 1);
+        $this->assertDatabaseCount('lightbox_ai_edits', 0);
+        $this->getJson($url.'?'.http_build_query($input + ['mask_token' => str_repeat('a', 64)]))->assertConflict();
+        $this->postJson($this->url(), $this->request(['tool' => 'declutter', 'settings' => ['auto_mask' => $token]]))->assertUnprocessable();
+        if ($count) {
+            $this->assertSame('spray bottle', $answer[0]['label']);
+            $this->assertSame([[0.394,0.194],[0.606,0.194],[0.606,0.506],[0.394,0.506]], $answer[0]['region']);
+            $this->postJson($this->url(), $this->request(['tool' => 'declutter', 'settings' => ['regions' => [$answer[0]['region']]]]))->assertAccepted();
+        }
+        Sanctum::actingAs($this->manager);
+        $this->getJson($url.'?'.http_build_query($input + ['mask_token' => $token]))->assertNotFound();
+    }
+
+    public static function detectedClutter(): array
+    {
+        $valid = ['label' => 'spray bottle', 'box_2d' => [200,400,500,600], 'outline' => [[200,400],[200,600],[500,600],[500,400]]];
+        return ['empty room' => [[], 0], 'two objects with duplicate and oversized predictions' => [[
+            $valid, $valid, ['label' => 'entire room', 'box_2d' => [0,0,1000,1000]], ['label' => 'invalid', 'box_2d' => [0,-2,500,400]],
+            ['label' => 'crossing outline', 'box_2d' => [0,0,100,100], 'outline' => [[0,0],[100,100],[100,0],[0,50]]],
+            ['label' => 'misplaced outline', 'box_2d' => [200,700,320,790], 'outline' => [[10,10],[50,65],[61,12]]],
+            ['label' => 'loose mail', 'box_2d' => [590,100,640,170], 'outline' => [[590,100],[610,170],[640,165],[605,100]]],
+        ], 2]];
+    }
+
     public function test_lighting_lawn_and_sky_styles_are_validated_and_reserved_by_look(): void
     {
         config(['services.autoenhance.api_key' => 'fixture-auto']);

@@ -41,7 +41,7 @@ class EditTools
                 ! in_array($id, $scene['tools'] ?? [], true) => 'This edit is unavailable for this scene.',
                 default => null,
             };
-            $quotaExhausted = $reason === null && $balances[$id]['remaining'] === 0;
+            $quotaExhausted = $reason === null && ! $balances[$id]['unlimited'] && $balances[$id]['remaining'] === 0;
             $styles = [];
             if ($id === 'virtual-staging') {
                 foreach (StagingQualityReview::STYLE_NOTES as $value => $description) {

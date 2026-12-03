@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\API\ListingStudioClientController;
+use App\Http\Controllers\API\LightboxGenerationGrantController;
 use App\Http\Middleware\EnsureListingStudioClient;
 use App\Http\Middleware\ValidateListingStudioBridge;
 use Illuminate\Support\Facades\Route;
@@ -24,3 +25,10 @@ Route::middleware(['auth:sanctum', EnsureListingStudioClient::class, 'throttle:6
     });
 
 require __DIR__.'/listing-studio-delegated.php';
+
+Route::middleware(['auth:sanctum', 'role:superadmin', 'throttle:60,1'])
+    ->prefix('admin/robbie-settings/listing-studio/credit-accounts')->controller(LightboxGenerationGrantController::class)->group(function () {
+        Route::get('/', 'search');
+        Route::get('{account}', 'show')->whereNumber('account');
+        Route::post('{account}/top-ups', 'store')->whereNumber('account');
+    });

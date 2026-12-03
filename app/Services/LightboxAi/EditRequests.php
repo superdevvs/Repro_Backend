@@ -124,7 +124,8 @@ class EditRequests
                 abort_unless($this->tools->available($tool, $definition, $this->providers->stored(), $scene['scene']), 503, 'This edit is currently unavailable.');
                 abort_unless(in_array($tool, $scene['tools'] ?? [], true), 422, 'This edit is unavailable for this scene.');
                 $period = $this->allowance->period($actor);
-                if ($this->allowance->balances($actor, $period)[$tool]['remaining'] < 1) {
+                $balance = $this->allowance->balances($actor, $period)[$tool];
+                if (! $balance['unlimited'] && $balance['remaining'] < 1) {
                     throw GenerationBilling::exhausted($actor, $period['plan'] === 'free', $tool, 'No previews remaining for this edit.', 429);
                 }
                 $lineage = $parent?->lineage ?? data_get($canonical->ai_editing_metadata, 'lineage', []);
@@ -136,7 +137,7 @@ class EditRequests
                     'source_version' => $version, 'source_signature' => $signature, 'source_ids' => $members->pluck('id')->all(),
                     'parent_id' => $parent?->id, 'tool' => $tool, 'options' => $options,
                     'lineage' => array_values(array_unique([...$lineage, $tool])), 'recipe_version' => $definition['recipe_version'],
-                    'identity_key' => $identity, 'quota_bucket' => $period['bucket'], 'quota_state' => 'reserved',
+                    'identity_key' => $identity, 'quota_bucket' => $this->allowance->reservationBucket($period, $balance), 'quota_state' => 'reserved',
                     'status' => 'queued', 'phase' => 'queued', 'provider_state' => $tool === 'green-grass' && ! isset($options['auto_mask']) && empty($options['regions'])
                         ? ['shared_lawn_selection' => true] : [],
                 ]);

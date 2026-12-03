@@ -135,14 +135,23 @@ def inward_alpha(mask, feather, frame_edges=(False, False, False, False)):
 
 
 def compose_regions(source, guide, matrix, regions, selection=None, *, soft=False, destination=None, feather=None,
-                    frame_slack=0):
+                    frame_slack=0, object_edges=False):
     """Match original coordinates. Feather inward only; alpha outside is always zero."""
     source_out = source.copy() if destination is None else destination
     donor = np.asarray(guide)
     if selection is None:
         contours = points(regions, *source.size)
         left, top, width, height = cv2.boundingRect(np.concatenate(contours))
-        full_mask = fill_union((height, width), contours, (-left, -top))
+        if object_edges:
+            # A room-sized feather leaves thin personal items partially visible. Store each
+            # region's blending radius directly in the union; overlaps stay selected.
+            full_mask = np.zeros((height, width), np.uint8)
+            for contour in sorted(contours, key=cv2.contourArea, reverse=True):
+                _, _, cw, ch = cv2.boundingRect(contour)
+                radius = max(1, min(feather, round(min(cw, ch) * .055)))
+                cv2.fillPoly(full_mask, [contour], radius, offset=(-left, -top))
+        else:
+            full_mask = fill_union((height, width), contours, (-left, -top))
     else:
         box = selection.getbbox()
         if not box:
@@ -165,7 +174,8 @@ def compose_regions(source, guide, matrix, regions, selection=None, *, soft=Fals
             alpha = mask[y - start:bottom - start].astype(np.float32) / 255
         else:
             frame_edges = (left == 0, start == 0, left + width == source.width, end == source.height)
-            alpha = inward_alpha(mask, feather, frame_edges if frame_slack else (False,) * 4)[y - start:bottom - start]
+            radius = np.maximum(1, mask) if object_edges else feather
+            alpha = inward_alpha(mask, radius, frame_edges if frame_slack else (False,) * 4)[y - start:bottom - start]
         selected = alpha > 0
         if not selected.any():
             continue
@@ -264,7 +274,7 @@ def compose_declutter(source, guide, matrix, regions):
     normalized = guide.point(lookup.ravel().tolist())
     feather = max(2, round(.006 * max(source.size)))
     return compose_regions(source, normalized, matrix, regions, destination=corrected, feather=feather,
-                           frame_slack=.004)
+                           frame_slack=.004, object_edges=True)
 
 
 def compose_lighting(source, guide, matrix):

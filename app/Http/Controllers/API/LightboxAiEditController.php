@@ -62,7 +62,7 @@ class LightboxAiEditController extends Controller
     {
         $actor = $this->actor($request, true);
         abort_unless($actor->isAccountEligibleForAuthentication(), 403);
-        $input = $request->validate(self::SOURCE_RULES + ['tool' => ['required', Rule::in(EditAreaMasks::TOOLS)],
+        $input = $request->validate(self::SOURCE_RULES + ['tool' => ['required', Rule::in(EditAreaMasks::SELECTION_TOOLS)],
             'source_signature' => 'required|string|size:64', 'mask_token' => 'sometimes|string|size:64']);
         [, $canonical, $signature, $parent] = $this->edits->source($actor, $shoot, $file, $input);
         abort_unless(hash_equals($signature, $input['source_signature']), 409, 'The photo has changed. Reopen the selection.');
@@ -71,7 +71,7 @@ class LightboxAiEditController extends Controller
             $catalog = $this->edits->catalog($actor, $shoot, $file, $input);
             $entry = collect($catalog['tools'])->firstWhere('id', $tool);
             abort_unless($entry && in_array($tool, $catalog['scene']['tools'], true), 422, 'This selection is unavailable for this photo.');
-            abort_if(! $entry['enabled'] && $entry['remaining'] > 0, 503, 'This edit is unavailable.');
+            abort_if(! $entry['enabled'] && ! $entry['quota_exhausted'], 503, 'This edit is unavailable.');
             $token = $masks->reserve($actor, $shoot, $canonical, $signature, $parent?->id, $tool);
         } else {
             $sourceKeys = EditAreaMasks::sourceKeys($actor->id, $shoot->id, $canonical->id, $signature, $parent?->id, $tool);
@@ -84,14 +84,20 @@ class LightboxAiEditController extends Controller
             }
             abort_unless($token, 404);
         }
-        $state = \Illuminate\Support\Facades\DB::table('lightbox_area_selections')->where('token', $token)->value('state');
-        abort_if(! $state, 404);
+        $selection = \Illuminate\Support\Facades\DB::table('lightbox_area_selections')->where('token', $token)->first(['state', 'items']);
+        abort_unless($selection, 404);
+        $state = $selection->state;
         if ($state === 'no_sky') {
             return response()->json(['message' => 'No sky could be selected confidently. Mark the sky manually.'], 422, ['Cache-Control' => 'private, no-store']);
         }
         abort_if(in_array($state, ['failed', 'unconfirmed', 'expired'], true), 422, 'Automatic selection could not be confirmed. Mark the area manually.');
         $ready = $state === 'ready';
         $headers = ['Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff'];
+        if ($ready && $tool === 'declutter') {
+            abort_if($selection->items === null, 410, 'These suggestions have expired. Select the items again.');
+            return response()->json(['data' => ['status' => 'ready', 'token' => $token,
+                'items' => json_decode($selection->items, true, 512, JSON_THROW_ON_ERROR)]], 200, $headers);
+        }
         if ($ready && ! $request->isMethod('post')) {
             $path = EditAreaMasks::path($token);
             abort_unless(EditFiles::disk()->exists($path), 410, 'This selection has expired. Mark an area manually.');
@@ -119,7 +125,7 @@ class LightboxAiEditController extends Controller
         $actor = $this->actor($request, true);
         $tools = config('lightbox-ai.tools');
         $tool = $request->validate(['tool' => ['required', 'string', Rule::in(array_keys($tools))]])['tool'];
-        $maxImages = max(1, ...array_values($tools[$tool]['limits']));
+        $maxImages = \App\Services\LightboxAi\EditAllowance::batchLimit($tools[$tool]);
         $items = $request->validate([
             'photos' => "required|array|min:1|max:{$maxImages}",
             'photos.*' => 'required|array:file_id,source_version,source_signature,settings,idempotency_key,stack_file_ids',

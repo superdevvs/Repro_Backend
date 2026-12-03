@@ -13,6 +13,18 @@ from sky_matte import SKY_MATTE_VERSION, native_matte
 
 
 class LightboxRegionBoundariesTest(unittest.TestCase):
+    def test_declutter_small_objects_keep_no_color_ghosts_beside_a_large_removal(self):
+        w, h = 1200, 400
+        guide = np.full((h, w, 3), 160, np.uint8)
+        source = guide.copy()
+        source[162:219, 500:508] = [48, 25, 220]
+        source[100:285, 680:885] = [70, 40, 50]
+        def rectangle(left, top, right, bottom):
+            return [[x/(w-1), y/(h-1)] for x, y in [(left, top),(right, top),(right,bottom),(left,bottom)]]
+        regions = [rectangle(499, 161, 509, 220), rectangle(660, 80, 905, 305)]
+        result = np.asarray(compose_declutter(Image.fromarray(source), Image.fromarray(guide), np.eye(3), regions))
+        np.testing.assert_array_equal(result, guide)
+
     def test_declutter_removes_reflected_light_without_copying_unmarked_fixture_or_donor_grout(self):
         # Pink fabric colors nearby white tiles. Unmarked grout is sharper in the original.
         height, width = 320, 512

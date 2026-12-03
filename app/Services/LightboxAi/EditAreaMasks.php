@@ -13,11 +13,16 @@ use Illuminate\Support\Facades\DB;
 class EditAreaMasks
 {
     public const TOOLS = ['green-grass', 'sky-replacement'];
+    public const SELECTION_TOOLS = [...self::TOOLS, 'declutter'];
 
     /** The first key receives new reservations. Older keys only resolve an explicitly retained token. */
     public static function sourceKeys(int $actor, int $shoot, int $file, string $signature, ?int $parent, string $tool): array
     {
-        $versions = $tool === 'sky-replacement' ? ['sky-u2net-matte-v1', 'sam-3.1-v1'] : ['sam-3.1-v1'];
+        $versions = match ($tool) {
+            'declutter' => ['declutter-items-v1'],
+            'sky-replacement' => ['sky-u2net-matte-v1', 'sam-3.1-v1'],
+            default => ['sam-3.1-v1'],
+        };
         return array_map(fn ($version) => hash('sha256', json_encode([$version, $actor, $shoot, $file, $signature, $parent, $tool], JSON_THROW_ON_ERROR)), $versions);
     }
 
@@ -69,15 +74,19 @@ class EditAreaMasks
         $row = (clone $rows)->first();
         if ($this->reusable($row)) return $row->token;
         return LockedWrite::run(fn () => DB::transaction(function () use ($rows, $sourceKey, $actor, $shoot, $file, $signature, $parent, $tool, $previewReserved) {
-            User::whereKey($actor->id)->lockForUpdate()->firstOrFail();
+            $actor = User::whereKey($actor->id)->lockForUpdate()->firstOrFail();
             $row = (clone $rows)->lockForUpdate()->first();
             if ($this->reusable($row)) return $row->token;
-            $available = $tool === 'sky-replacement' ? app(SkyMask::class)->ready() : app(LabMachineSegmentationTransport::class)->ready();
+            $available = match ($tool) {
+                'declutter' => DeclutterItems::configured(),
+                'sky-replacement' => app(SkyMask::class)->ready(),
+                default => app(LabMachineSegmentationTransport::class)->ready(),
+            };
             abort_unless($available, 503, 'Automatic selection is unavailable. You can mark the area manually.');
             $allowance = app(EditAllowance::class);
             $period = $allowance->period($actor);
             $balance = $allowance->balances($actor, $period)[$tool];
-            abort_unless($previewReserved || $balance['remaining'] > 0, 429, 'No previews remaining for this edit.');
+            abort_unless($previewReserved || $balance['unlimited'] || $balance['remaining'] > 0, 429, 'No previews remaining for this edit.');
             // An existing, recent completed response can be downloaded again without a paid submission.
             if ($row && $row->state === 'ready' && $row->receipt && $row->created_at > now()->subMinutes(5)->toDateTimeString()) {
                 $token = $row->token;
@@ -87,7 +96,7 @@ class EditAreaMasks
                 $token = bin2hex(random_bytes(32));
                 DB::table('lightbox_area_selections')->updateOrInsert(['source_key' => $sourceKey], ['token' => $token,
                     'actor_id' => $actor->id, 'tool' => $tool, 'state' => 'queued', 'account' => null, 'receipt' => null,
-                    'width' => null, 'height' => null, 'created_at' => now(), 'updated_at' => now()]);
+                    'width' => null, 'height' => null, 'items' => null, 'created_at' => now(), 'updated_at' => now()]);
             }
             DetectLightboxArea::dispatch($actor->id, $shoot->id, $file->id, $signature, $parent, $tool, $token)->beforeCommit();
             return $token;
@@ -97,6 +106,10 @@ class EditAreaMasks
     private function reusable(?object $row): bool
     {
         if (! $row || $row->state === 'expired') return false;
+        if ($row->tool === 'declutter') {
+            if (in_array($row->state, ['failed','unconfirmed'], true)) return $row->updated_at > now()->subMinutes(2)->toDateTimeString();
+            return $row->state !== 'ready' || $row->items !== null;
+        }
         if ($row->tool === 'sky-replacement' && $row->state === 'failed') return false;
         return $row->state !== 'ready' || EditFiles::disk()->exists(self::path($row->token));
     }

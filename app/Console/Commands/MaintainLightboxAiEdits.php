@@ -56,7 +56,7 @@ class MaintainLightboxAiEdits extends Command
             $tokens = (clone $older)->where('state', 'ready')->limit(500)->pluck('token');
             foreach ($tokens as $token) {
                 $claimed = LockedWrite::run(fn () => (clone $older)->where('token', $token)->where('state', 'ready')
-                    ->update(['state' => 'expired', 'receipt' => null, 'account' => null]), 'lightbox-area.expire');
+                    ->update(['state' => 'expired', 'receipt' => null, 'account' => null, 'items' => null]), 'lightbox-area.expire');
                 if ($claimed) $disk->delete(\App\Services\LightboxAi\EditAreaMasks::path($token));
             }
             LockedWrite::run(fn () => DB::table('lightbox_area_selections')->where('updated_at', '<', now()->subDay())

@@ -69,6 +69,13 @@ class WorkspaceSceneClassifier
         return is_string($decoded['scene'] ?? null) ? $decoded['scene'] : null;
     }
 
+    public function locateObjects(#[\SensitiveParameter] string $jpeg, string $prompt, array $schema): ?array
+    {
+        $key = config('studio_providers.scene_classifier.gemini_api_key');
+        if (! filled($key)) throw new StudioProviderException('Automatic item selection is unavailable.');
+        return $this->geminiJson([base64_encode($jpeg)], $key, $prompt, $schema, 4096, 'Locate and trace the clear removable items.');
+    }
+
     /** Use the staging reviewer calibrated on furniture details, independently of the scene classifier model. */
     public function inspectImages(#[\SensitiveParameter] array $images, string $prompt, array $schema, bool $confirm = false): ?array
     {

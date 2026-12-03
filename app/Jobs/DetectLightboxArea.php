@@ -4,7 +4,7 @@ namespace App\Jobs;
 
 use App\Models\{Shoot, ShootFile, User};
 use App\Services\IguideLab\LabMachineSegmentationTransport;
-use App\Services\LightboxAi\{EditAreaMasks, EditFiles, EditRequests, EditSources, LawnMask, SkyMask};
+use App\Services\LightboxAi\{DeclutterItems, EditAreaMasks, EditFiles, EditRequests, EditSources, LawnMask, SkyMask};
 use App\Support\LockedWrite;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -61,6 +61,15 @@ class DetectLightboxArea implements ShouldQueue
                 }
                 $photo = EditFiles::jpeg($disk->get($path), 1600);
                 [$width, $height] = EditFiles::dimensions($photo);
+                if ($this->tool === 'declutter') {
+                    abort_unless(hash_equals($this->signature, $source()[2]), 409);
+                    if (! $this->update(['state' => 'submitting'], 'queued')) return;
+                    $items = app(DeclutterItems::class)->detect($photo);
+                    abort_unless(hash_equals($this->signature, $source()[2]), 409);
+                    $this->update(['state' => 'ready', 'items' => json_encode($items, JSON_THROW_ON_ERROR),
+                        'width' => $width, 'height' => $height], 'submitting');
+                    return;
+                }
                 abort_unless(hash_equals($this->signature, $source()[2]) && $transport->ready(), 409);
                 if (! $this->update(['state' => 'submitting', 'account' => $account, 'width' => $width, 'height' => $height], 'queued')) return;
                 $receipt = $transport->submit(LawnMask::payload($photo, $this->tool), private: true);
