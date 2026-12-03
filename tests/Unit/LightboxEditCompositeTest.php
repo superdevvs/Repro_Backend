@@ -161,10 +161,25 @@ class LightboxEditCompositeTest extends TestCase
         }
         $this->assertSame(0, $outsideDifferences);
 
-        $manual = imagecreatefromstring($service->grass($source, $donor,
-            [[[.25, .39], [.49, .39], [.49, .57], [.25, .57]]], 'unused automatic selection'));
+        $region = [[[.25, .39], [.49, .39], [.49, .57], [.25, .57]]];
+        $manual = imagecreatefromstring($service->grass($source, $donor, $region));
         $this->assertSame(imagecolorat($base, 310, 196), imagecolorat($manual, 310, 196));
         $this->assertGreaterThan(30, $greenMinusRed(imagecolorat($manual, 213, 175)) - $greenMinusRed(imagecolorat($base, 213, 175)));
+
+        $rightLawn = imagecreatetruecolor(280, 200);
+        imagefilledrectangle($rightLawn, 112, 70, 175, 128, 0xFFFFFF);
+        $combined = imagecreatefromstring($service->grass($source, $donor, $region, $this->png($rightLawn)));
+        foreach (['manual only' => 165, 'overlap' => 251, 'automatic only' => 311] as $selection => $x) {
+            $this->assertGreaterThan(30, $greenMinusRed(imagecolorat($combined, $x, 185)) - $greenMinusRed(imagecolorat($base, $x, 185)), $selection);
+        }
+        // This is photographed turf recolored by the guide, but outside both selections.
+        $this->assertSame(imagecolorat($base, 125, 185), imagecolorat($combined, 125, 185));
+    }
+
+    public function test_invalid_automatic_lawn_mask_is_rejected_even_with_a_valid_manual_region(): void
+    {
+        $this->expectExceptionMessage('The automatic lawn selection is invalid');
+        (new EditComposite)->grass('', '', [[[.2, .2], [.6, .2], [.4, .5]]], 'invalid mask bytes');
     }
 
     public function test_unrestricted_grass_selection_asks_for_a_clear_lawn(): void

@@ -21,9 +21,11 @@ class EditComposite
     {
         if ($regions !== []) {
             $this->validateRegions($regions);
-        } elseif ($maskBytes === null || strlen($maskBytes) > 100 * 1024 * 1024
-            || ! str_starts_with($maskBytes, "\x89PNG\r\n\x1a\n")) {
+        } elseif ($maskBytes === null) {
             throw new EnhancementInputException('Select the lawn area to apply green grass.');
+        }
+        if ($maskBytes !== null && (strlen($maskBytes) > 100 * 1024 * 1024 || ! str_starts_with($maskBytes, "\x89PNG\r\n\x1a\n"))) {
+            throw new EnhancementInputException('The automatic lawn selection is invalid. Select the lawn area again.');
         }
         return $this->compose('grass', $sourceBytes, $guideBytes, $regions, $maskBytes);
     }
