@@ -509,7 +509,7 @@ class LightboxAiRenderTest extends TestCase
     public function test_a_single_geometry_objection_requires_independent_confirmation(): void
     {
         $reviewer = $this->mock(\App\Services\Studio\WorkspaceSceneClassifier::class);
-        $reviewer->shouldReceive('inspectImages')->once()->ordered()->withArgs(fn ($images, $prompt, $schema) => count($images) === 5)
+        $reviewer->shouldReceive('inspectImages')->once()->ordered()->withArgs(fn ($images, $prompt, $schema) => count($images) === 6)
             ->andReturn(['verdict' => 'reject', 'finding' => 'Possible changed floor.', 'seating' => 'usable', 'floor_and_room' => 'material_or_geometry_changed']);
         $reviewer->shouldReceive('inspectImages')->once()->ordered()->withArgs(fn ($images, $prompt, $schema, $confirm) => $confirm === true)
             ->andReturn(['verdict' => 'pass', 'finding' => 'A rug is on the original flooring.', 'seating' => 'usable', 'floor_and_room' => 'preserved']);
@@ -532,6 +532,17 @@ class LightboxAiRenderTest extends TestCase
         $this->assertSame('pass', $review->inspect($this->jpeg, $this->jpeg, ['style' => 'coastal'], false));
         $this->assertTrue($class::appliesTo('lightbox-staging-v3'));
         $this->assertFalse($class::appliesTo('lightbox-v2'));
+    }
+
+    public function test_two_reviews_that_identify_duplicate_screens_reject_the_staging(): void
+    {
+        $vision = $this->mock(\App\Services\Studio\WorkspaceSceneClassifier::class);
+        $vision->shouldReceive('inspectImages')->twice()->withArgs(fn ($images, $prompt, $schema) =>
+            count($images) === 6 && in_array('wall_screens', $schema['required'], true))
+            ->andReturn(['seating' => 'usable', 'floor_and_room' => 'preserved', 'wall_screens' => 'added_duplicate',
+                'verdict' => 'pass', 'finding' => 'A second television faces the same sofa.']);
+        $review = app(\App\Services\LightboxAi\StagingQualityReview::class);
+        $this->assertSame('reject', $review->inspect($this->jpeg, $this->jpeg, ['style' => 'modern', 'room_type' => 'living']));
     }
 
     private function file(int $id): ShootFile

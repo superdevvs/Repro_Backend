@@ -109,6 +109,16 @@ PROMPT;
             'floor_and_room' => ['type' => 'string', 'enum' => ['preserved', 'material_or_geometry_changed', 'uncertain']],
             'finding' => ['type' => 'string'], 'verdict' => ['type' => 'string', 'enum' => ['pass', 'reject', 'uncertain']],
         ], 'required' => ['seating', 'floor_and_room', 'finding', 'verdict'], 'additionalProperties' => false];
+        if ($reviewStyle && ($options['room_type'] ?? null) === 'living') {
+            $wall = (clone $image)->crop($width, max(1, (int) ceil($height * .60)), 0, (int) floor($height * .08));
+            $images[] = base64_encode((string) $wall->toJpeg(92));
+            $prompt .= "\nView 6 is a single detail of the finished upper wall. Only views 3 through 5 are paired."
+                .' Count distinct televisions in the original, then in the staged room. A reflective dark panel can still be a powered-off television.'
+                .' Inspect the bezel, lower receiver or manufacturer tab, shape and mounting relative to the original. A mirror showing another television and framed artwork do not count as extra sets.'
+                .' Record an added duplicate only if two separate screens face the same seating group on one wall and at least one was added.';
+            $schema['properties']['wall_screens'] = ['type' => 'string', 'enum' => ['no_added_duplicate', 'added_duplicate', 'unclear']];
+            $schema['required'][] = 'wall_screens';
+        }
         $assessment = $this->finding($this->vision->inspectImages($images, $prompt, $schema));
         if ($assessment === 'broken_seating') return 'reject';
         if (in_array($assessment, ['pass', 'uncertain'], true)) return $assessment;
@@ -125,6 +135,7 @@ PROMPT;
             return 'uncertain';
         }
         if (($result['seating'] ?? null) === 'missing_surface_or_broken') return 'broken_seating';
+        if (($result['wall_screens'] ?? null) === 'added_duplicate') return 'duplicate_screens';
         if (($result['floor_and_room'] ?? null) === 'material_or_geometry_changed') return 'room_changed';
         if (! in_array($result['seating'] ?? null, ['usable', 'none'], true) || ($result['floor_and_room'] ?? null) !== 'preserved') return 'uncertain';
         return $result['verdict'] === 'reject' ? 'other_furniture' : $result['verdict'];
