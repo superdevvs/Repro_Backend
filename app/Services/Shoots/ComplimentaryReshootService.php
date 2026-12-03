@@ -30,6 +30,7 @@ class ComplimentaryReshootService
             'rep:id,name,email,role,metadata',
             'rootShoot:id,address,city,state,zip',
             'serviceItems.service',
+            'serviceItems.unit:id,sqft',
             'serviceItems.photographer:id,name,email,role',
         ]);
 
@@ -39,6 +40,7 @@ class ComplimentaryReshootService
 
         $sourceItems = $sourceShoot->serviceItems->map(function (ShootService $item) use ($sourceShoot, $reasonCode) {
             $service = $item->service;
+            $sqft = $item->shoot_unit_id ? $item->unit?->sqft : $sourceShoot->propertySqft();
             $quantity = max((int) ($item->quantity ?? 1), 1);
             $nominalUnit = $service
                 ? $this->calculator->nominalUnitPrice($sourceShoot, $service, $item)
@@ -50,6 +52,7 @@ class ComplimentaryReshootService
             return [
                 'id' => $item->id,
                 'service_id' => $item->service_id,
+                'sqft' => $sqft > 0 ? $sqft : null,
                 'name' => $service?->name ?? 'Service',
                 'quantity' => $quantity,
                 'allow_multiple' => (bool) ($service?->allow_multiple ?? false),
@@ -80,6 +83,7 @@ class ComplimentaryReshootService
                 return $unit * $quantity;
             }), 2);
         $repStandard = $this->calculator->salesRepStandard($commissionableBasis, $sourceShoot->rep);
+        $sqft = $sourceShoot->propertySqft();
 
         return [
             'policy_version' => ComplimentaryReshootReasonPolicy::VERSION,
@@ -109,9 +113,11 @@ class ComplimentaryReshootService
                     'id' => $service->id,
                     'name' => $service->name,
                     'allow_multiple' => (bool) $service->allow_multiple,
-                    'shoot_duration_minutes' => $service->getShootDurationMinutes($this->extractSqft($sourceShoot)),
-                    'price' => round((float) $service->getPriceForSqft($this->extractSqft($sourceShoot)), 2),
-                    'standard_photographer_pay' => round((float) ($service->getPhotographerPayForSqft($this->extractSqft($sourceShoot)) ?? 0), 2),
+                    'shoot_duration_minutes' => $service->getShootDurationMinutes($sqft),
+                    'area_rate' => $service->area_rate,
+                    'area_unit' => $service->area_unit,
+                    'price' => $service->usesAreaPricing() && ! $sqft ? null : $service->getPriceForSqft($sqft),
+                    'standard_photographer_pay' => round((float) ($service->getPhotographerPayForSqft($sqft) ?? 0), 2),
                     'exclude_from_sales_commission' => (bool) $service->exclude_from_sales_commission,
                 ])
                 ->values(),
@@ -350,7 +356,7 @@ class ComplimentaryReshootService
                         'price' => 0,
                         'nominal_value_snapshot' => $nominalTotal,
                         'quantity' => $quantity,
-                        'duration_minutes' => $service->getShootDurationMinutes($this->extractSqft($sourceShoot)),
+                        'duration_minutes' => $service->getShootDurationMinutes($sourceShoot->propertySqft()),
                         // Explicit compensation rows are authoritative. Zero prevents
                         // a legacy fallback from accidentally paying a comp twice.
                         'photographer_pay' => 0,
@@ -881,13 +887,5 @@ class ComplimentaryReshootService
             'zip' => $shoot->zip,
             'shoot_type' => $shoot->shoot_type,
         ];
-    }
-
-    private function extractSqft(Shoot $shoot): ?int
-    {
-        $value = data_get($shoot->property_details, 'sqft')
-            ?? data_get($shoot->property_details, 'squareFeet');
-
-        return is_numeric($value) ? (int) $value : null;
     }
 }

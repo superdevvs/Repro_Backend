@@ -298,8 +298,12 @@ class PayoutReportService
                 return (float) $pivotPrice * $quantity;
             }
 
+            $sqft = $this->extractShootSqft($shoot);
+            if ($service instanceof \App\Models\Service && $service->usesAreaPricing() && ! $sqft) {
+                return 0;
+            }
             $price = method_exists($service, 'getPriceForSqft')
-                ? $service->getPriceForSqft($this->extractShootSqft($shoot))
+                ? $service->getPriceForSqft($sqft)
                 : $service->price;
 
             return (float) ($price ?? 0) * $quantity;

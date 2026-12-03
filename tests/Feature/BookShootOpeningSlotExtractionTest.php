@@ -2,6 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Models\AiChatSession;
+use App\Models\Service;
+use App\Services\ReproAi\FlowEngine\FlowState;
 use App\Services\ReproAi\Flows\BookShootFlow;
 use App\Services\ReproAi\ShootOperatorService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -129,6 +132,22 @@ class BookShootOpeningSlotExtractionTest extends TestCase
 
         $this->assertSame('none', $applied['outcome']);
         $this->assertArrayNotHasKey('date', $applied['data']);
+    }
+
+    public function test_area_package_requires_size_before_showing_a_booking_estimate(): void
+    {
+        Service::factory()->create(['name' => 'Residential photography']);
+        $service = Service::factory()->create(['name' => 'Commercial photography', 'price' => 0, 'area_unit' => 'sqm', 'area_rate' => 0.65]);
+        $session = new AiChatSession();
+        $flow = app(BookShootFlow::class);
+        $prompt = $flow->handleStep('ask_services', new FlowState($session, $service->name));
+        $this->assertSame('ask_sqft', $prompt->nextStep);
+        $invalid = $flow->handleStep('ask_sqft', new FlowState($session, '0', [], $prompt->data));
+        $this->assertNull($invalid->nextStep);
+        $review = $flow->handleStep('ask_sqft', new FlowState($session, '2,500 sq ft', [], $prompt->data));
+        $this->assertSame('confirm', $review->nextStep);
+        $this->assertSame(2500, $review->data['sqft']);
+        $this->assertSame(150.97, $review->response['assistant_messages'][0]['metadata']['summary']['estimated_total']);
     }
 
     public function test_extraction_creates_no_booking(): void

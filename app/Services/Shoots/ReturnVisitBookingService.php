@@ -184,12 +184,13 @@ class ReturnVisitBookingService
 
                     // The client price is the live catalog/square-footage price.
                     // A submitted price is never accepted by this contract.
-                    $unitPrice = round((float) $service->getPriceForSqft($this->extractSqft($sourceShoot)), 2);
+                    $sqft = $this->compensationCalculator->pricingSqft($sourceShoot, $service, $sourceItem);
+                    $unitPrice = round((float) $service->getPriceForSqft($sqft), 2);
                     $standardPay = $this->compensationCalculator->photographerStandard(
                         $sourceShoot,
                         $service,
                         $quantity,
-                        (int) $sourceItem->service_id === (int) $service->id ? $sourceItem : null,
+                        $service->usesAreaPricing() || (int) $sourceItem->service_id === (int) $service->id ? $sourceItem : null,
                     );
                     $photographerUnitPay = (bool) $command['pay_photographer']
                         ? round((float) $standardPay['amount'] / $quantity, 2)
@@ -451,14 +452,6 @@ class ReturnVisitBookingService
         $note = trim((string) $note);
 
         return $note !== '' ? "Return visit reason: {$label} — {$note}" : "Return visit reason: {$label}";
-    }
-
-    private function extractSqft(Shoot $shoot): ?int
-    {
-        $details = is_array($shoot->property_details) ? $shoot->property_details : [];
-        $value = $details['sqft'] ?? $details['squareFeet'] ?? $details['square_feet'] ?? null;
-
-        return is_numeric($value) ? (int) $value : null;
     }
 
     private function loadForResponse(Shoot $shoot): Shoot

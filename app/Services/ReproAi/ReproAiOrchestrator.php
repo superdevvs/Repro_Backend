@@ -399,6 +399,7 @@ class ReproAiOrchestrator
                             'zip' => ['type' => 'string', 'description' => 'ZIP code'],
                             'date' => ['type' => 'string', 'description' => 'Scheduled date (YYYY-MM-DD format)'],
                             'time' => ['type' => 'string', 'description' => 'Time window (e.g., "3-5 PM", "morning", "afternoon")'],
+                            'sqft' => ['type' => 'integer', 'minimum' => 1, 'description' => 'Property area in square feet, required for packages priced by area'],
                             'services' => ['type' => 'array', 'description' => 'Array of service IDs to book', 'items' => ['type' => 'integer']],
                             'notes' => ['type' => 'string', 'description' => 'Additional notes for the shoot'],
                             'photographer_id' => ['type' => 'integer', 'description' => 'Optional photographer ID'],

@@ -165,12 +165,11 @@ class MultiUnitBookingService
                 $keptIds[$current->id] = true;
             }
             $sqft = isset($unit['sqft']) ? (int) $unit['sqft'] : null;
-            if (! $current && $service->pricing_type === 'variable' && ! $sqft) {
+            if (! $current && ($service->pricing_type === 'variable' || $service->usesAreaPricing()) && ! $sqft) {
                 $this->fail("service_lines.$index", 'Square footage is required to price this unit.');
             }
             $priceKey = $service->id.':'.$sqft;
             $pricing[$priceKey] ??= [
-                'price' => $service->getPriceForSqft($sqft),
                 'photographer_pay' => $service->getPhotographerPayForSqft($sqft),
                 'duration_minutes' => $service->getShootDurationMinutes($sqft),
                 'contracted_photo_count' => $service->pricing_type === 'variable' && $sqft
@@ -178,11 +177,16 @@ class MultiUnitBookingService
                     : $service->contractedPhotoCount(),
             ];
             $canOverride = in_array(strtolower($actor->role), ['admin', 'superadmin', 'super_admin'], true);
+            $price = $current?->price;
+            if ($canOverride && isset($line['price']) && ($current || ! $service->usesAreaPricing())) {
+                $price = (float) $line['price'];
+            }
+            $price ??= $pricing[$priceKey]['price'] ??= $service->getPriceForSqft($sqft);
             $row = [
                 'id' => $service->id, 'shoot_service_id' => $current?->id,
                 'client_key' => $line['client_key'], 'unit_client_key' => $unit['client_key'],
                 'shoot_unit_id' => $unit['id'], 'quantity' => $quantity,
-                'price' => $canOverride && isset($line['price']) ? (float) $line['price'] : ($current?->price ?? $pricing[$priceKey]['price']),
+                'price' => $price,
                 'photographer_pay' => $current?->photographer_pay ?? $pricing[$priceKey]['photographer_pay'],
                 'duration_minutes' => ($service->isDigitalEnhancement() || (! $current && $service->financial_only)) ? 0 : ($line['duration_minutes'] ?? ($current
                     ? app(ShootDurationResolver::class)->forServiceItem($current)

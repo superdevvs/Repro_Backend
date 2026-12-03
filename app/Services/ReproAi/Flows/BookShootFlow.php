@@ -56,6 +56,7 @@ class BookShootFlow implements FlowHandlerInterface
             'ask_date'       => $this->askDate($state),
             'ask_time'       => $this->askTime($state),
             'ask_services'   => $this->askServices($state),
+            'ask_sqft'       => $this->askSqft($state),
             'confirm'        => $this->confirm($state),
             'done'           => $this->done($state),
             default          => $this->reset($state),
@@ -472,52 +473,7 @@ class BookShootFlow implements FlowHandlerInterface
             // Map label → internal service IDs
             $data['service_ids'] = $this->inferServiceIdsFromText($message);
 
-            // Build a detailed summary
-            $propertyLabel = $data['property_label'] ?? ($data['property_address'] ?? 'Unknown property');
-            $dateLabel = $data['date_label'] ?? 'TBD';
-            $timeLabel = $data['time_label'] ?? 'TBD';
-            $servicesLabel = $data['services_label'] ?? 'TBD';
-            
-            // Calculate estimated total if we have service IDs
-            $estimatedTotal = null;
-            if (!empty($data['service_ids'])) {
-                $services = Service::whereIn('id', $data['service_ids'])->get();
-                $estimatedTotal = $services->sum('price');
-            }
-            
-            $summary = "📋 **Booking Summary**\n\n";
-            $summary .= "📍 **Property**: {$propertyLabel}\n";
-            $summary .= "📅 **Date**: {$dateLabel}\n";
-            $summary .= "⏰ **Time**: {$timeLabel}\n";
-            $summary .= "📸 **Services**: {$servicesLabel}\n";
-            
-            if ($estimatedTotal) {
-                $summary .= "💰 **Estimated Total**: $" . number_format($estimatedTotal, 2) . "\n";
-            }
-            
-            $summary .= "\nPlease review the details above. Ready to confirm this booking?";
-
-            return FlowTransition::next('confirm', [
-                'assistant_messages' => [[
-                    'content'  => $summary,
-                    'metadata' => [
-                        'step' => 'confirm',
-                        'summary' => [
-                            'property' => $propertyLabel,
-                            'date' => $dateLabel,
-                            'time' => $timeLabel,
-                            'services' => $servicesLabel,
-                            'estimated_total' => $estimatedTotal,
-                        ],
-                    ],
-                ]],
-                'suggestions' => [
-                    'Yes, confirm booking',
-                    'Change the date',
-                    'Change the services',
-                    'Change the property',
-                ],
-            ], $data);
+            return $this->bookingSummary($data);
         }
 
         return FlowTransition::stay([
@@ -530,6 +486,74 @@ class BookShootFlow implements FlowHandlerInterface
                 'Photos + video',
                 'Photos + drone',
                 'Full package (photos, video, drone, floorplan)',
+            ],
+        ], $data);
+    }
+
+    protected function askSqft(FlowState $state): FlowTransition
+    {
+        $message = trim($state->message);
+        if (! preg_match('/^([1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)(?:\s*(?:sq\.?\s*ft\.?|square feet|ft²))?$/iu', $message, $match)
+            || ! ($sqft = filter_var(str_replace(',', '', $match[1]), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 10000000]]))) {
+            return FlowTransition::stay([
+                'assistant_messages' => [['content' => 'Enter a whole number from 1 to 10,000,000 square feet, for example 2,500.']],
+            ], $state->data);
+        }
+
+        return $this->bookingSummary(array_merge($state->data, ['sqft' => $sqft]));
+    }
+
+    protected function bookingSummary(array $data): FlowTransition
+    {
+        // Build a detailed summary
+        $propertyLabel = $data['property_label'] ?? ($data['property_address'] ?? 'Unknown property');
+        $dateLabel = $data['date_label'] ?? 'TBD';
+        $timeLabel = $data['time_label'] ?? 'TBD';
+        $servicesLabel = $data['services_label'] ?? 'TBD';
+
+        // Calculate estimated total if we have service IDs
+        $estimatedTotal = null;
+        if (!empty($data['service_ids'])) {
+            $services = Service::whereIn('id', $data['service_ids'])->get();
+            if (empty($data['sqft']) && $services->contains(fn (Service $service) => $service->usesAreaPricing())) {
+                return FlowTransition::next('ask_sqft', [
+                    'assistant_messages' => [['content' => 'What is the property area in square feet? I need it to price the selected package.']],
+                ], $data);
+            }
+            $estimatedTotal = $services->sum(fn (Service $service) => $service->getPriceForSqft($data['sqft'] ?? null));
+        }
+
+        $summary = "📋 **Booking Summary**\n\n";
+        $summary .= "📍 **Property**: {$propertyLabel}\n";
+        $summary .= "📅 **Date**: {$dateLabel}\n";
+        $summary .= "⏰ **Time**: {$timeLabel}\n";
+        $summary .= "📸 **Services**: {$servicesLabel}\n";
+
+        if ($estimatedTotal) {
+            $summary .= "💰 **Estimated Total**: $" . number_format($estimatedTotal, 2) . "\n";
+        }
+
+        $summary .= "\nPlease review the details above. Ready to confirm this booking?";
+
+        return FlowTransition::next('confirm', [
+            'assistant_messages' => [[
+                'content'  => $summary,
+                'metadata' => [
+                    'step' => 'confirm',
+                    'summary' => [
+                        'property' => $propertyLabel,
+                        'date' => $dateLabel,
+                        'time' => $timeLabel,
+                        'services' => $servicesLabel,
+                        'estimated_total' => $estimatedTotal,
+                    ],
+                ],
+            ]],
+            'suggestions' => [
+                'Yes, confirm booking',
+                'Change the date',
+                'Change the services',
+                'Change the property',
             ],
         ], $data);
     }
@@ -571,6 +595,7 @@ class BookShootFlow implements FlowHandlerInterface
         }
         
         if (str_contains($m, 'change') && (str_contains($m, 'property') || str_contains($m, 'address'))) {
+            unset($data['sqft']);
             return FlowTransition::next('ask_property', [
                 'assistant_messages' => [[
                     'content'  => "Sure, which property should we use instead?",
@@ -821,7 +846,12 @@ class BookShootFlow implements FlowHandlerInterface
 
     protected function inferServiceIdsFromText(string $text): array
     {
-        $t = strtolower($text);
+        $t = strtolower(trim($text));
+        $namedService = Service::query()->bookable()->whereRaw('LOWER(name) = ?', [$t])->first();
+        if ($namedService) {
+            return [$namedService->id];
+        }
+
         $serviceIds = [];
 
         // Handle "Full package" - includes all main services

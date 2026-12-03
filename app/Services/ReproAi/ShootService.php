@@ -63,8 +63,9 @@ class ShootService
                 throw new \Exception('Invalid services selected');
             }
 
-            // Calculate base quote
-            $baseQuote = $this->calculateBaseQuote($services);
+            $sqft = $data['sqft'] ?? null;
+            $prices = $services->mapWithKeys(fn (Service $service) => [$service->id => $service->getPriceForSqft($sqft)]);
+            $baseQuote = $prices->sum();
 
             // Determine tax
             $state = $data['property_state'] ?? 'CA';
@@ -100,6 +101,7 @@ class ShootService
                 'city' => $data['property_city'] ?? '',
                 'state' => $state,
                 'zip' => $data['property_zip'] ?? '',
+                'property_details' => $sqft ? ['sqft' => $sqft] : null,
                 'scheduled_at' => $scheduledAt,
                 'scheduled_date' => $scheduledAt ? $scheduledAt->format('Y-m-d') : null,
                 'time' => $scheduledAt ? $scheduledAt->format('H:i') : null,
@@ -117,13 +119,13 @@ class ShootService
             ]);
 
             // Attach services
-            $pivotData = $services->mapWithKeys(function ($service) {
+            $pivotData = $services->mapWithKeys(function ($service) use ($prices, $sqft) {
                 return [
                     $service->id => [
-                        'price' => $service->price ?? 0,
+                        'price' => $prices[$service->id],
                         'quantity' => 1,
-                        'duration_minutes' => $service->getShootDurationMinutes(),
-                        'photographer_pay' => $service->photographer_pay ?? null,
+                        'duration_minutes' => $service->getShootDurationMinutes($sqft),
+                        'photographer_pay' => $service->getPhotographerPayForSqft($sqft),
                     ],
                 ];
             })->toArray();
@@ -163,16 +165,6 @@ class ShootService
         }
 
         return $shoot;
-    }
-
-    private function calculateBaseQuote($services): float
-    {
-        $total = 0;
-        foreach ($services as $service) {
-            $total += ($service->price ?? 0);
-        }
-
-        return round($total, 2);
     }
 
     private function parseTimeWindow(string $timeWindow): ?string
@@ -296,7 +288,19 @@ class ShootService
             if (! empty($data['service_ids'])) {
                 $services = Service::whereIn('id', $data['service_ids'])->get();
                 if ($services->isNotEmpty()) {
-                    $baseQuote = $this->calculateBaseQuote($services);
+                    $booked = $shoot->serviceItems()->get()->keyBy('service_id');
+                    $sqft = $shoot->propertySqft();
+                    $pivotData = $services->mapWithKeys(function (Service $service) use ($booked, $sqft) {
+                        $line = $booked->get($service->id);
+
+                        return [$service->id => [
+                            'price' => $line?->price ?? $service->getPriceForSqft($sqft),
+                            'quantity' => $line?->quantity ?? 1,
+                            'photographer_pay' => $line?->photographer_pay ?? $service->getPhotographerPayForSqft($sqft),
+                            'duration_minutes' => $line?->duration_minutes ?? $service->getShootDurationMinutes($sqft),
+                        ]];
+                    });
+                    $baseQuote = $pivotData->sum(fn (array $line) => $line['quantity'] * $line['price']);
                     $taxCalculation = $this->taxService->calculateTotal(
                         $baseQuote,
                         $shoot->tax_region ?? 'CA'
@@ -313,19 +317,7 @@ class ShootService
                         2
                     );
 
-                    $existingDurations = $shoot->serviceItems()->pluck('duration_minutes', 'service_id');
-                    $pivotData = $services->mapWithKeys(function ($service) use ($shoot, $existingDurations) {
-                        return [
-                            $service->id => [
-                                'price' => $service->price ?? 0,
-                                'quantity' => 1,
-                                'photographer_pay' => $service->photographer_pay ?? null,
-                                'duration_minutes' => $existingDurations->has($service->id) ? $existingDurations->get($service->id) : $service->getShootDurationMinutes($shoot->propertySqft()),
-                            ],
-                        ];
-                    })->toArray();
-
-                    $shoot->services()->sync($pivotData);
+                    $shoot->services()->sync($pivotData->all());
                 }
             }
 

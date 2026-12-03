@@ -17,6 +17,10 @@ final class ExternalBookingPricing
             if (! $service) {
                 throw ValidationException::withMessages(["services.$index.id" => ['The selected service is no longer available.']]);
             }
+            if ($service->usesAreaPricing()) {
+                $line['price'] = $service->getPriceForSqft($sqft);
+                continue;
+            }
             $line['price'] = (float) $service->price;
 
             // Legacy callers may omit sqft. Fixed-price services never use tiers.

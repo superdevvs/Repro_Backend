@@ -691,6 +691,26 @@ class ComplimentaryServicesEditShootTest extends TestCase
         ]);
     }
 
+    public function test_area_priced_return_visit_uses_the_affected_suite_for_charges_and_percentage_pay(): void
+    {
+        $template = "/api/admin/shoots/{$this->sourceShoot->id}/complimentary-reshoot-template";
+        $this->getJson($template)->assertOk()->assertJsonPath('data.source_service_items.0.sqft', 2400);
+        $suite = $this->sourceShoot->units()->create(['client_key' => 'suite', 'label' => 'Suite', 'kind' => 'unit']);
+        $this->sourceItem->update(['shoot_unit_id' => $suite->id]);
+        $this->getJson($template)->assertOk()->assertJsonPath('data.source_service_items.0.sqft', null);
+        $suite->update(['sqft' => 1000]);
+        $this->getJson($template)->assertOk()->assertJsonPath('data.source_service_items.0.sqft', 1000);
+        $this->service->update(['price' => 0, 'area_unit' => 'sqm', 'area_rate' => 2,
+            'photographer_pay_type' => 'percent', 'photographer_pay_percent' => 10]);
+        $payload = $this->payload(true, false);
+        $payload['complimentary_service_options']['client_pays'] = true;
+
+        $response = $this->patchJson("/api/shoots/{$this->sourceShoot->id}", $payload)->assertOk()
+            ->assertJsonPath('data.created_return_visit.client_charge_total', 185.81);
+        $line = Shoot::findOrFail($response->json('data.created_return_visit.id'))->serviceItems()->sole();
+        $this->assertEquals(18.58, $line->photographer_pay);
+    }
+
     public function test_billable_return_visit_preserves_source_multiples_and_rejects_disabled_quantity_increases(): void
     {
         $this->sourceItem->update(['quantity' => 3]);

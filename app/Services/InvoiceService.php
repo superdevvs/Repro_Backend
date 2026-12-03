@@ -1161,6 +1161,9 @@ class InvoiceService
         }
 
         $propertySqft = $this->extractShootSqft($shoot);
+        if ($service->usesAreaPricing() && ! $propertySqft) {
+            return null;
+        }
         $price = method_exists($service, 'getPriceForSqft')
             ? $service->getPriceForSqft($propertySqft)
             : $service->price;
@@ -1905,6 +1908,10 @@ class InvoiceService
             if ($unit) {
                 return $unit->label.' · '.$description.($unit->sqft ? ' ('.$unit->sqft.' SQFT)' : '');
             }
+        }
+
+        if ($service->usesAreaPricing()) {
+            return $description;
         }
 
         if (stripos($description, 'floor plan') !== false || stripos($description, 'floorplan') !== false) {

@@ -73,7 +73,7 @@ class DeliveredSalesServicePlan
             $quantity = (int) ($row['quantity'] ?? $current?->quantity ?? 1);
             app(ShootMutationSupportService::class)->assertServiceQuantityAllowed($service, $quantity, $current?->quantity, "services.$index.quantity");
             $sqft = $multiUnit ? $unit->sqft : $shoot->propertySqft();
-            if (! $current && $service->pricing_type === 'variable' && ! $sqft) $this->fail('Square footage is required to price this service.');
+            if (! $current && ($service->pricing_type === 'variable' || $service->usesAreaPricing()) && ! $sqft) $this->fail('Square footage is required to price this service.');
             $financialOnly = $current ? app(FinancialServiceClassification::class)->isFinancialOnly($current) : (bool) $service->financial_only;
             $feeRecipient = ! $current && $financialOnly && array_key_exists('photographer_id', $row)
                 && $row['photographer_id'] !== null && $row['photographer_id'] !== '' ? (int) $row['photographer_id'] : null;
@@ -84,7 +84,8 @@ class DeliveredSalesServicePlan
                 'id' => $serviceId, 'shoot_service_id' => $current?->id,
                 'client_key' => $current?->client_key ?? ($multiUnit ? ($row['client_key'] ?? (string) Str::uuid()) : null),
                 'unit_client_key' => $unit?->client_key, 'shoot_unit_id' => $unit?->id,
-                'quantity' => $quantity, 'price' => $canOverridePrice && isset($row['price']) ? $row['price'] : ($current?->price ?? $service->getPriceForSqft($sqft)),
+                'quantity' => $quantity, 'price' => $canOverridePrice && isset($row['price']) && ($current || ! $service->usesAreaPricing())
+                    ? $row['price'] : ($current?->price ?? $service->getPriceForSqft($sqft)),
                 'photographer_pay' => $canOverridePrice && isset($row['photographer_pay']) ? $row['photographer_pay'] : ($current ? $current->photographer_pay : $service->getPhotographerPayForSqft($sqft)),
                 'duration_minutes' => $current ? $current->duration_minutes : app(ShootDurationResolver::class)->forService($service, $sqft),
                 'contracted_photo_count' => $current ? $current->contracted_photo_count : $service->contractedPhotoCount(),

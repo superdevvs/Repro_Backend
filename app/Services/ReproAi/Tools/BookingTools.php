@@ -11,6 +11,7 @@ use App\Services\ShootMediaStorageService;
 use App\Services\Shoots\ShootMutationSupportService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 
 class BookingTools
@@ -75,9 +76,9 @@ class BookingTools
             }
 
             // Calculate pricing
-            $baseQuote = $services->sum(function ($service) {
-                return $service->price ?? 0;
-            });
+            $sqft = Validator::make($params, ['sqft' => 'nullable|integer|min:1|max:10000000'])->validate()['sqft'] ?? null;
+            $prices = $services->mapWithKeys(fn (Service $service) => [$service->id => $service->getPriceForSqft($sqft)]);
+            $baseQuote = $prices->sum();
             $taxAmount = $baseQuote * 0.08; // 8% tax (adjust as needed)
             $totalQuote = $baseQuote + $taxAmount;
 
@@ -96,6 +97,7 @@ class BookingTools
                 'city' => $params['city'],
                 'state' => $params['state'],
                 'zip' => $params['zip'],
+                'property_details' => $sqft ? ['sqft' => $sqft] : null,
                 'scheduled_date' => $params['date'] ?? null,
                 'scheduled_at' => $travelAt?->copy()->utc(),
                 'timezone' => $timezone,
@@ -112,7 +114,7 @@ class BookingTools
             ];
 
             $travelRows = $services->map(fn ($service) => ['id' => $service->id,
-                'duration_minutes' => $service->getShootDurationMinutes()])->all();
+                'duration_minutes' => $service->getShootDurationMinutes($sqft)])->all();
             $guard = app(\App\Services\Scheduling\ScheduleCommitGuard::class);
             $prepared = $guard->prepare(app(\App\Services\Scheduling\WriteSchedulePlan::class)->services(
                 array_merge($shootData, \Illuminate\Support\Arr::only($params, ['travel_override', 'travel_override_confirmed', 'travel_override_confirmation_version', 'travel_override_reason'])),
@@ -120,16 +122,16 @@ class BookingTools
             ), null, User::findOrFail($userId));
 
             try {
-                $shoot = $guard->commit($prepared, fn () => DB::transaction(function () use ($shootData, $services) {
+                $shoot = $guard->commit($prepared, fn () => DB::transaction(function () use ($shootData, $services, $prices, $sqft) {
                     $shoot = Shoot::create($shootData);
 
                     // Attach services
-                    $pivotData = $services->mapWithKeys(function ($service) {
+                    $pivotData = $services->mapWithKeys(function ($service) use ($prices, $sqft) {
                         return [
                             $service->id => [
-                                'price' => $service->price ?? 0,
+                                'price' => $prices[$service->id],
                                 'quantity' => 1,
-                                'duration_minutes' => $service->getShootDurationMinutes(),
+                                'duration_minutes' => $service->getShootDurationMinutes($sqft),
                             ],
                         ];
                     })->toArray();

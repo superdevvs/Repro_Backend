@@ -355,8 +355,9 @@ class ExternalBookingController extends Controller
      * List available services for the external site to display.
      * GET /api/external/services
      */
-    public function services()
+    public function services(Request $request)
     {
+        $sqft = $request->validate(['sqft' => 'nullable|integer|min:1|max:10000000'])['sqft'] ?? null;
         $services = Service::with('category')->bookable()
             ->orderBy('category_id')
             ->orderBy('name')
@@ -365,8 +366,10 @@ class ExternalBookingController extends Controller
                 'id' => $s->id,
                 'name' => $s->name,
                 'description' => $s->description,
-                'price' => (float) $s->price,
+                'price' => $s->usesAreaPricing() && $sqft === null ? null : $s->getPriceForSqft($sqft),
                 'pricing_type' => $s->pricing_type,
+                'area_unit' => $s->area_unit,
+                'area_rate' => $s->area_rate,
                 'shoot_duration_minutes' => $s->shoot_duration_minutes,
                 'category' => $s->category?->name,
                 'category_id' => $s->category_id,

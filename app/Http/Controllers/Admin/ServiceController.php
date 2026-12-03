@@ -10,6 +10,7 @@ use App\Models\ServiceSqftRange;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Validator;
 
 class ServiceController extends Controller
 {
@@ -53,7 +54,7 @@ class ServiceController extends Controller
             $rules['service_group_ids.*'] = 'integer|exists:service_groups,id';
         }
 
-        $validated = $request->validate($rules + \App\Support\ServiceInclusions::rules());
+        $validated = array_merge($request->validate($rules + \App\Support\ServiceInclusions::rules()), $this->areaPricing($request));
         if (array_key_exists('included_components', $validated)) {
             $validated['included_components'] = \App\Support\ServiceInclusions::normalize($validated['included_components']);
         }
@@ -192,7 +193,7 @@ class ServiceController extends Controller
             $rules['service_group_ids.*'] = 'integer|exists:service_groups,id';
         }
 
-        $validated = $request->validate($rules + \App\Support\ServiceInclusions::rules());
+        $validated = array_merge($request->validate($rules + \App\Support\ServiceInclusions::rules()), $this->areaPricing($request, $service));
         if (array_key_exists('included_components', $validated)) {
             $validated['included_components'] = \App\Support\ServiceInclusions::normalize($validated['included_components']);
         }
@@ -336,6 +337,26 @@ class ServiceController extends Controller
         return $query->find($request->integer('client_id'));
     }
 
+    private function areaPricing(Request $request, ?Service $service = null): array
+    {
+        if (! $request->hasAny(['area_rate', 'area_unit', 'pricing_type']) && ! $service?->usesAreaPricing()) {
+            return [];
+        }
+
+        $unit = $request->input('area_unit', $service?->area_unit);
+        $rate = $request->input('area_rate', $service?->area_rate);
+        $tiered = $request->input('pricing_type', $service?->pricing_type) === 'variable';
+        $fields = Validator::make(['area_unit' => $unit, 'area_rate' => $rate], [
+            'area_unit' => [$tiered ? 'prohibited' : 'required_with:area_rate', 'nullable', 'in:sqft,sqm'],
+            'area_rate' => [$tiered ? 'prohibited' : 'required_with:area_unit', 'nullable', 'numeric', 'decimal:0,4', 'min:0.0001', 'max:99999999.9999'],
+        ])->validate();
+
+        if ($unit !== null) {
+            $fields['price'] = 0;
+        }
+        return $fields;
+    }
+
     protected function loadServiceRelations(Service $service): Service
     {
         $relations = ['sqftRanges', 'category'];
@@ -383,6 +404,8 @@ class ServiceController extends Controller
             'duration' => $service->getDurationForSqft($sqft),
             'shoot_duration_minutes' => $service->getShootDurationMinutes($sqft === null ? null : (int) $sqft),
             'pricing_type' => $service->pricing_type,
+            'area_unit' => $service->area_unit,
+            'area_rate' => $service->area_rate,
         ]);
     }
 }

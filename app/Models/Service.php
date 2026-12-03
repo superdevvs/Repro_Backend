@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use Brick\Math\BigDecimal;
+use Brick\Math\RoundingMode;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -9,6 +11,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
 
 class Service extends Model
 {
@@ -56,6 +59,8 @@ class Service extends Model
         'description',
         'price',
         'pricing_type',
+        'area_rate',
+        'area_unit',
         'allow_multiple',
         'delivery_time',
         'shoot_duration_minutes',
@@ -77,6 +82,7 @@ class Service extends Model
     
     protected $casts = [
         'price' => 'decimal:2',
+        'area_rate' => 'decimal:4',
         'delivery_time' => 'integer',
         'shoot_duration_minutes' => 'integer',
         'category_id' => 'integer',
@@ -357,16 +363,33 @@ class Service extends Model
         }
     }
 
-    /**
-     * Get the price for a given square footage.
-     * Returns the base price if pricing_type is 'fixed' or no matching range is found.
-     */
-    public function getPriceForSqft(?int $sqft): float
+    public function usesAreaPricing(): bool
     {
+        return $this->area_unit !== null;
+    }
+
+    /** Property sizes are stored in whole square feet, regardless of the catalogue rate unit. */
+    public function getPriceForSqft(mixed $sqft): float
+    {
+        if ($this->usesAreaPricing()) {
+            $feet = filter_var($sqft, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 10000000]]);
+            if ($feet === false || is_bool($sqft)) {
+                throw ValidationException::withMessages([
+                    'sqft' => ["Enter a property size in whole square feet (1 to 10,000,000) to price {$this->name}."],
+                ]);
+            }
+            $area = BigDecimal::of($feet);
+            if ($this->area_unit === 'sqm') {
+                $area = $area->multipliedBy('0.09290304');
+            }
+
+            return $area->multipliedBy($this->area_rate)->toScale(2, RoundingMode::HalfUp)->toFloat();
+        }
         if ($this->pricing_type !== 'variable' || $sqft === null) {
             return (float) $this->price;
         }
 
+        $sqft = (int) $sqft;
         $range = $this->sqftRanges()
             ->where('sqft_from', '<=', $sqft)
             ->where('sqft_to', '>=', $sqft)
@@ -414,6 +437,9 @@ class Service extends Model
      */
     public function getPhotographerPayForSqft(?int $sqft): ?float
     {
+        if ($this->usesAreaPricing() && $this->photographer_pay_type === self::PAY_TYPE_PERCENT) {
+            return $sqft > 0 ? self::resolvePayFrom($this, $this->getPriceForSqft($sqft)) : null;
+        }
         if ($this->pricing_type !== 'variable' || $sqft === null) {
             return self::resolvePayFrom($this, (float) $this->price);
         }

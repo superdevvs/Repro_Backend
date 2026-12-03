@@ -23,6 +23,19 @@ class CrmQuoteBookingTest extends CrmTestCase
         return $quote;
     }
 
+    public function test_area_package_catalog_exposes_rate_until_square_footage_is_entered(): void
+    {
+        $this->actAs($this->admin());
+        $service = Service::factory()->create(['price' => 0, 'area_unit' => 'sqft', 'area_rate' => 0.65]);
+        $catalog = '/api/crm/quotes/catalog';
+        $line = collect($this->getJson($catalog)->assertOk()->json('data'))->firstWhere('id', $service->id);
+        $this->assertNull($line['price']);
+        $this->assertSame('sqft', $line['area_unit']);
+        $this->assertEquals(0.65, $line['area_rate']);
+        $priced = collect($this->getJson($catalog.'?sqft=2000')->assertOk()->json('data'))->firstWhere('id', $service->id);
+        $this->assertEquals(1300, $priced['price']);
+    }
+
     public function test_acceptance_creates_one_real_request_at_the_accepted_total(): void
     {
         Queue::fake();

@@ -852,6 +852,7 @@ class ShootEditablePayloadService
             $canOverrideLinePrice,
             $currentItems,
             $serviceModels,
+            $sqftValue,
             $sqft
         ) {
             $serviceId = (int) ($service['id'] ?? 0);
@@ -873,7 +874,9 @@ class ShootEditablePayloadService
                 unset($service['_booked_financial_only']);
             }
 
-            if (! $canOverrideLinePrice || $submittedPrice === null) {
+            if (! $currentItem && $serviceModel?->usesAreaPricing()) {
+                $service['price'] = $serviceModel->getPriceForSqft($sqftValue);
+            } elseif (! $canOverrideLinePrice || $submittedPrice === null) {
                 $service['price'] = $currentItem?->price
                     ?? $serviceModel?->getPriceForSqft($sqft)
                     ?? 0;

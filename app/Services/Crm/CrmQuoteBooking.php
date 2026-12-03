@@ -85,6 +85,8 @@ final class CrmQuoteBooking
             $catalog = Service::query()->bookable()->whereKey($items->pluck('service_id'))->get()->keyBy('id');
             if ($catalog->count() !== $items->count()) {
                 $reason = 'A quoted service is no longer bookable. Review the services and link the booking here.';
+            } elseif (! $quote->sqft && $catalog->contains(fn (Service $service) => $service->usesAreaPricing())) {
+                $reason = 'This package now requires a property area. Review the accepted quote and link the booking here.';
             } elseif ($this->access->isRestrictedSalesRep($staff) && $items->contains(
                 fn ($i) => round((float) $catalog[$i->service_id]->getPriceForSqft($quote->sqft), 2) !== round((float) $i->unit_price, 2)
             )) {

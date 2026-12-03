@@ -39,7 +39,7 @@ class ShootCompensationCalculator
             }
         }
 
-        return round((float) $service->getPriceForSqft($this->extractSqft($sourceShoot)), 2);
+        return round((float) $service->getPriceForSqft($this->pricingSqft($sourceShoot, $service, $sourceItem)), 2);
     }
 
     public function photographerStandard(
@@ -48,8 +48,9 @@ class ShootCompensationCalculator
         int $quantity,
         ?ShootService $sourceItem = null
     ): array {
-        $unitPay = $service->getPhotographerPayForSqft($this->extractSqft($sourceShoot));
-        if ($unitPay === null && $sourceItem?->photographer_pay !== null) {
+        $unitPay = $service->getPhotographerPayForSqft($this->pricingSqft($sourceShoot, $service, $sourceItem));
+        if ($unitPay === null && $sourceItem?->photographer_pay !== null
+            && (! $service->usesAreaPricing() || (int) $sourceItem->service_id === (int) $service->id)) {
             $unitPay = (float) $sourceItem->photographer_pay;
         }
 
@@ -101,11 +102,12 @@ class ShootCompensationCalculator
         };
     }
 
-    private function extractSqft(Shoot $shoot): ?int
+    public function pricingSqft(Shoot $shoot, Service $service, ?ShootService $sourceItem): ?int
     {
-        $details = is_array($shoot->property_details) ? $shoot->property_details : [];
-        $value = $details['sqft'] ?? $details['squareFeet'] ?? null;
+        if ($service->usesAreaPricing() && $sourceItem?->shoot_unit_id) {
+            return $sourceItem->unit?->sqft;
+        }
 
-        return is_numeric($value) ? (int) $value : null;
+        return $shoot->propertySqft();
     }
 }

@@ -19,9 +19,12 @@ class CrmQuoteController extends CrmController
     /** Bookable services with their list prices, for the quote builder. */
     public function catalog(Request $request): JsonResponse
     {
-        $sqft = $request->integer('sqft') ?: null;
-        $items = Service::query()->bookable()->orderBy('name')->get()->map(fn (Service $s) => [
-            'id' => $s->id, 'name' => $s->name, 'price' => round((float) $s->getPriceForSqft($sqft), 2), 'pricing_type' => $s->pricing_type, 'allow_multiple' => (bool) $s->allow_multiple,
+        $sqft = $request->validate(['sqft' => 'nullable|integer|min:0|max:100000'])['sqft'] ?? null;
+        $items = Service::query()->bookable()->with('category')->orderBy('name')->get()->map(fn (Service $s) => [
+            'id' => $s->id, 'name' => $s->name,
+            'price' => $s->usesAreaPricing() && ! $sqft ? null : round($s->getPriceForSqft($sqft), 2),
+            'area_unit' => $s->area_unit, 'area_rate' => $s->area_rate,
+            'pricing_type' => $s->pricing_type, 'allow_multiple' => (bool) $s->allow_multiple,
             'category' => $s->category_id ? optional($s->category)->name : null,
         ]);
 

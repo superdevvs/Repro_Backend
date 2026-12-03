@@ -132,7 +132,8 @@ final class CopilotData
         $records = Service::query()->bookable()->with('sqftRanges')->visibleToClient(strtolower($client->role) === 'client' ? $client : null)->orderBy('name')->get();
 
         return ['data' => $records->map(fn ($s) => ['id' => $s->id, 'name' => $s->name, 'pricing_type' => $s->pricing_type,
-            'catalog_price' => $s->pricing_type === 'variable' && ! isset($args['sqft']) ? null : $s->getPriceForSqft($args['sqft'] ?? null),
+            'area_unit' => $s->area_unit, 'area_rate' => $s->area_rate,
+            'catalog_price' => ($s->pricing_type === 'variable' || $s->usesAreaPricing()) && empty($args['sqft']) ? null : $s->getPriceForSqft($args['sqft'] ?? null),
             'duration_minutes' => $s->getShootDurationMinutes(), 'photographer_required' => $s->requiresPhotographer()])->all(),
             'price_basis' => 'Catalog only. Tax, discounts and final booking rules are applied during review and submission.',
             ...(isset($args['client_query']) ? ['clients' => $matches, 'client_lookup_limit' => 20,

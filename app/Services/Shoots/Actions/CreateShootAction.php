@@ -98,17 +98,23 @@ class CreateShootAction
             }
             $propertyDetails = $validated['property_details'] ?? [];
             $sqft = $propertyDetails['sqft'] ?? $propertyDetails['squareFeet'] ?? $propertyDetails['square_feet'] ?? null;
-            if ($management->isRestrictedSalesRep($user)) {
-                $catalog = \App\Models\Service::whereIn('id', collect($servicesPayload)->pluck('id'))->get()->keyBy('id');
-                foreach ($servicesPayload as &$line) {
-                    $line['price'] = $catalog->get($line['id'])?->getPriceForSqft(is_numeric($sqft) ? (int) $sqft : null) ?? 0;
+            $catalog = \App\Models\Service::whereIn('id', collect($servicesPayload)->pluck('id'))->get()->keyBy('id');
+            $restrictedRep = $management->isRestrictedSalesRep($user);
+            foreach ($servicesPayload as $index => &$line) {
+                $service = $catalog->get($line['id']);
+                if ($service) {
+                    $this->support->assertServiceQuantityAllowed($service, (int) ($line['quantity'] ?? 1), null, "services.$index.quantity");
                 }
-                unset($line);
+                if ($service?->usesAreaPricing()) {
+                    $line['price'] = $service->getPriceForSqft($sqft);
+                } elseif ($restrictedRep) {
+                    $line['price'] = $service?->getPriceForSqft(is_numeric($sqft) ? (int) $sqft : null) ?? 0;
+                }
             }
+            unset($line);
             $servicesPayload = app(\App\Services\Shoots\ShootDurationResolver::class)->withDurations(
                 $servicesPayload, is_numeric($sqft) ? (int) $sqft : null
             );
-            $this->support->assertNewServiceQuantitiesAllowed($servicesPayload);
         }
         if ($this->support->hasOnlyDigitalServices($servicesPayload)) {
             $validated['photographer_id'] = null;
