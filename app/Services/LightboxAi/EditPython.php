@@ -14,6 +14,7 @@ final class EditPython
         if (! $python) throw new RuntimeException('The photo processing runtime is unavailable.');
 
         $process = new Process([$python, '-E', '-B', resource_path('lightbox-ai/'.$script), ...$arguments], $workspace, [
+            'PYTHONDONTWRITEBYTECODE' => '1',
             'OMP_NUM_THREADS' => '1', 'OPENBLAS_NUM_THREADS' => '1', 'MKL_NUM_THREADS' => '1',
         ], null, $timeout);
         $process->run();
