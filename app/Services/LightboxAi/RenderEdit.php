@@ -113,7 +113,7 @@ class RenderEdit
             // The frozen matte survives expiry of the interactive selection and retries after the proof was written.
             $snapshot = $disk->path(EditFiles::path($edit->id, 'area.png'));
             if (is_file($snapshot) && SkyMask::marked((string) file_get_contents($snapshot, false, null, 0, 128))) {
-                [$width, $height] = getimagesize($disk->path($source));
+                [$width, $height] = $edit->parent_id ? SkyMask::orientedDimensions($disk->path($source)) : getimagesize($disk->path($source));
             }
         }
         if (! $disk->exists($preview)) EditFiles::put($preview, EditFiles::jpeg($disk->get($full), 1600));

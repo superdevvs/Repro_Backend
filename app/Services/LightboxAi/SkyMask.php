@@ -21,6 +21,21 @@ class SkyMask
         return is_string($model) && is_file($model) && is_readable($model);
     }
 
+    public static function orientedDimensions(string $path): array
+    {
+        [$w, $h, $type] = getimagesize($path);
+        if ($type === IMAGETYPE_JPEG && function_exists('exif_read_data')) {
+            $info = @exif_read_data($path, 'IFD0', true);
+            return in_array((int) ($info['IFD0']['Orientation'] ?? 1), [5, 6, 7, 8], true) ? [$h, $w] : [$w, $h];
+        }
+        $process = EditPython::run('photo_size.py', [$path], sys_get_temp_dir(), 30);
+        $size = json_decode($process->getOutput(), true);
+        if (! $process->isSuccessful() || ($size !== [$w, $h] && $size !== [$h, $w])) {
+            throw new RuntimeException('The oriented photo dimensions are unavailable.');
+        }
+        return $size;
+    }
+
     /** Return the private soft matte, or null when no confident sky is present. */
     public function detect(string $jpeg): ?string
     {
@@ -36,6 +51,9 @@ class SkyMask
             $bytes = is_file($output) ? file_get_contents($output) : false;
             $size = $bytes ? @getimagesizefromstring($bytes) : false;
             [$width, $height] = EditFiles::dimensions($jpeg);
+            if ($size && $size[0] === $height && $size[1] === $width && $height !== $width) {
+                [$width, $height] = self::orientedDimensions($input);
+            }
             if (! $size || $size[0] !== $width || $size[1] !== $height || $size[2] !== IMAGETYPE_PNG || ! self::marked(substr($bytes, 0, 128))) {
                 throw new RuntimeException('The sky selector produced an invalid matte.');
             }

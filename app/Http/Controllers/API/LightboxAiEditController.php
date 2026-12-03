@@ -86,7 +86,9 @@ class LightboxAiEditController extends Controller
         }
         $state = \Illuminate\Support\Facades\DB::table('lightbox_area_selections')->where('token', $token)->value('state');
         abort_if(! $state, 404);
-        abort_if($state === 'no_sky', 422, 'No sky could be selected confidently. Mark the sky manually.');
+        if ($state === 'no_sky') {
+            return response()->json(['message' => 'No sky could be selected confidently. Mark the sky manually.'], 422, ['Cache-Control' => 'private, no-store']);
+        }
         abort_if(in_array($state, ['failed', 'unconfirmed', 'expired'], true), 422, 'Automatic selection could not be confirmed. Mark the area manually.');
         $ready = $state === 'ready';
         $headers = ['Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff'];

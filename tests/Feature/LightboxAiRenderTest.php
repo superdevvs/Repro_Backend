@@ -176,14 +176,24 @@ class LightboxAiRenderTest extends TestCase
 
     public static function skyOutputSizes(): array
     {
-        return [[true, false], [true, true], [false, true]];
+        return [[true, false, false], [true, true, false], [false, true, false], [true, true, true]];
     }
 
     #[DataProvider('skyOutputSizes')]
-    public function test_soft_sky_matte_advertises_native_export_size_separately_from_proof_size(bool $soft, bool $cachedProof): void
+    public function test_soft_sky_matte_advertises_native_export_size_separately_from_proof_size(bool $soft, bool $cachedProof, bool $rotatedParent): void
     {
-        $edit = $this->row('sky-replacement', ['sky' => 'CLEAR', 'auto_mask' => str_repeat('e', 64)]);
-        $png = imagecreatetruecolor(64, 48);
+        $sourceSize = $rotatedParent ? [96, 128] : [128, 96];
+        $reviewSize = $rotatedParent ? [48, 64] : [64, 48];
+        $overrides = [];
+        if ($rotatedParent) {
+            // Some short-edge provider JPEGs retain their camera orientation.
+            $exif = "Exif\0\0II".pack('vVv', 42, 8, 1).pack('vvVv', 274, 3, 1, 6).str_repeat("\0", 6);
+            $rotated = substr($this->jpeg, 0, 2)."\xff\xe1".pack('n', strlen($exif) + 2).$exif.substr($this->jpeg, 2);
+            EditFiles::put('rotated-parent.jpg', $rotated);
+            $overrides = ['parent_id' => 100, 'provider_state' => ['source_preview_path' => 'rotated-parent.jpg']];
+        }
+        $edit = $this->row('sky-replacement', ['sky' => 'CLEAR', 'auto_mask' => str_repeat('e', 64)], $overrides);
+        $png = imagecreatetruecolor(...$reviewSize);
         ob_start(); imagepng($png); $proof = ob_get_clean();
         $chunk = fn ($name, $content) => pack('N', strlen($content)).$name.$content.pack('N', crc32($name.$content));
         $matte = "\x89PNG\r\n\x1a\n".$chunk('IHDR', pack('NNCCCCC', 128, 96, 8, 0, 0, 0, 0))
@@ -200,8 +210,8 @@ class LightboxAiRenderTest extends TestCase
         $this->advance($edit);
         $edit->refresh();
         $this->assertSame('ready', $edit->status, $edit->error ?? '');
-        $this->assertEquals($soft ? [128, 96] : [64, 48], [$edit->width, $edit->height]);
-        $this->assertSame([64, 48], [$edit->provider_state['review_width'], $edit->provider_state['review_height']]);
+        $this->assertEquals($soft ? $sourceSize : $reviewSize, [$edit->width, $edit->height]);
+        $this->assertSame($reviewSize, [$edit->provider_state['review_width'], $edit->provider_state['review_height']]);
         if ($cachedProof) Http::assertNothingSent();
     }
 
