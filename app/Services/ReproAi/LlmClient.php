@@ -78,7 +78,7 @@ class LlmClient
      * @return array|string Response from OpenAI (array for non-streaming, string for streaming chunks)
      * @throws \Exception
      */
-    public function chatCompletion(array $messages, array $tools = [], bool $stream = true, array $options = []): array|string
+    public function chatCompletion(#[\SensitiveParameter] array $messages, array $tools = [], bool $stream = true, array $options = []): array|string
     {
         if (empty($this->apiKey)) {
             throw new \Exception('OpenAI API key is not configured. Please set OPENAI_API_KEY in your .env file.');
@@ -125,6 +125,9 @@ class LlmClient
 
         try {
             $request = ['json' => $payload];
+            if (($options['private_media'] ?? false) === true) {
+                $request['allow_redirects'] = false;
+            }
             if (isset($options['timeout'])) $request['timeout'] = max(30, min(240, (int) $options['timeout']));
             // Siri has a short interaction budget. Existing chat callers retain their current timeout.
             if (($options['usage_feature'] ?? '') === 'mobile_assistant') {
@@ -148,6 +151,11 @@ class LlmClient
             $status = $providerResponse?->getStatusCode();
             if ($e instanceof GuzzleException) $recorder->finish($usageId, $model, null, $status !== null && $status < 500 ? 'failed' : 'unknown',
                 $status, $providerResponse?->getHeaderLine('x-request-id') ?: null, (int) ((hrtime(true) - $started) / 1e6));
+            if (($options['private_media'] ?? false) === true) {
+                Log::error('OpenAI private media request failed', ['status' => $status, 'model' => $model]);
+
+                throw new \RuntimeException('The image analysis provider request failed.');
+            }
             $responseBody = '';
             if ($providerResponse !== null) {
                 try {

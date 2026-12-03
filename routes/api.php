@@ -964,6 +964,12 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/shoots/{shoot}/tour-analytics', [TourAnalyticsController::class, 'summary']);
     Route::patch('/shoots/{shoot}/files/reclassify', [ShootMediaController::class, 'reclassifyFiles']);
     Route::patch('/shoots/{shoot}/files/reorder', [ShootMediaController::class, 'reorderFiles']);
+    Route::prefix('/shoots/{shoot}/files/walkthrough-order')
+        ->controller(\App\Http\Controllers\API\ShootWalkthroughOrderController::class)->group(function () {
+            Route::post('/', 'store')->middleware('throttle:6,1,walkthrough-order');
+            Route::get('/{proposal}', 'show')->whereUuid('proposal');
+            Route::post('/{proposal}/apply', 'apply')->whereUuid('proposal');
+        });
     Route::patch('/shoots/{shoot}/files/toggle-hidden', [ShootMediaController::class, 'toggleFileHidden']);
     Route::patch('/shoots/{shoot}/files/client-visibility', [ShootMediaController::class, 'setFileClientVisibility'])
         ->middleware('role:admin,superadmin,editing_manager');

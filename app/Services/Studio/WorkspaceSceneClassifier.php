@@ -79,22 +79,109 @@ class WorkspaceSceneClassifier
             $confirm ? 'MINIMAL' : 'HIGH', $confirm ? 'gemini-3.5-flash-lite' : config('studio_providers.scene_classifier.staging_review_model', 'gemini-3.1-pro-preview'));
     }
 
+    /** @return array{provider: string, model: string}|null */
+    public function configuredPhotoBatchModel(): ?array
+    {
+        $provider = config('studio_providers.scene_classifier.provider', 'openai');
+        if ($provider === 'openai' && filled(config('services.openai.api_key'))) {
+            $model = config('services.openai.model', 'gpt-4o');
+        } elseif ($provider === 'gemini' && filled(config('studio_providers.scene_classifier.gemini_api_key'))) {
+            $model = config('studio_providers.scene_classifier.gemini_model', 'gemini-3.5-flash-lite');
+            if (! is_string($model) || ! preg_match('/^gemini-[a-z0-9.-]+$/', $model)) {
+                return null;
+            }
+        } else {
+            return null;
+        }
+
+        return is_string($model) && filled($model) ? ['provider' => $provider, 'model' => $model] : null;
+    }
+
+    /** @param list<string> $images Resized and sanitized JPEG bytes in presentation order. */
+    public function classifyPhotoBatch(#[\SensitiveParameter] array $images, string $prompt, array $schema): array
+    {
+        $configuration = $this->configuredPhotoBatchModel();
+        if ($configuration === null) {
+            throw new StudioProviderException('Photo sorting needs a configured image analysis provider.');
+        }
+
+        $data = array_map('base64_encode', $images);
+        $task = 'Return the classification JSON for all numbered photos.';
+        try {
+            if ($configuration['provider'] === 'gemini') {
+                $decoded = $this->geminiJson($data, config('studio_providers.scene_classifier.gemini_api_key'), $prompt,
+                    $schema, 1536, $task, model: $configuration['model'], numbered: true, timeout: 45);
+            } else {
+                $decoded = $this->openAiPhotoBatch($data, $prompt, $schema, $task, $configuration['model']);
+            }
+        } catch (\Exception) {
+            throw new StudioProviderException('The image analysis provider could not finish sorting the photos. Please retry.');
+        }
+
+        if ($decoded === null) {
+            throw new StudioProviderException('Photo sorting received an invalid image analysis. Please retry.');
+        }
+
+        return $decoded;
+    }
+
+    private function openAiPhotoBatch(#[\SensitiveParameter] array $data, string $prompt, array $schema, string $task, string $model): ?array
+    {
+        $content = [];
+        foreach ($data as $index => $jpeg) {
+            $content[] = ['type' => 'text', 'text' => 'Photo '.($index + 1)];
+            $content[] = ['type' => 'image_url', 'image_url' => ['url' => 'data:image/jpeg;base64,'.$jpeg, 'detail' => 'low']];
+        }
+        $content[] = ['type' => 'text', 'text' => $task];
+        $response = app(LlmClient::class)->chatCompletion([
+            ['role' => 'system', 'content' => $prompt],
+            ['role' => 'user', 'content' => $content],
+        ], [], false, [
+            'model' => $model,
+            'temperature' => 0,
+            'max_tokens' => 1536,
+            'reasoning_effort' => 'low',
+            'response_format' => ['type' => 'json_schema', 'json_schema' => [
+                'name' => 'real_estate_photo_scenes',
+                'strict' => true,
+                'schema' => $schema,
+            ]],
+            'usage_feature' => 'photo_classification',
+            'timeout' => 45,
+            'private_media' => true,
+        ]);
+
+        if (data_get($response, 'choices.0.finish_reason') !== 'stop' || data_get($response, 'choices.0.message.refusal')) {
+            return null;
+        }
+        $decoded = json_decode((string) data_get($response, 'choices.0.message.content'), true);
+
+        return is_array($decoded) ? $decoded : null;
+    }
+
     private function geminiJson(#[\SensitiveParameter] string|array $data, #[\SensitiveParameter] string $key, string $prompt,
-        array $schema, int $maxOutputTokens, string $task = 'Return the photo scene type.', string $thinking = 'MINIMAL', ?string $model = null): ?array
+        array $schema, int $maxOutputTokens, string $task = 'Return the photo scene type.', string $thinking = 'MINIMAL',
+        ?string $model = null, bool $numbered = false, int $timeout = 60): ?array
     {
         $model ??= config('studio_providers.scene_classifier.gemini_model', 'gemini-3.5-flash-lite');
         if (! is_string($model) || ! preg_match('/^gemini-[a-z0-9.-]+$/', $model)) {
             throw new StudioProviderException('The Gemini photo type detection model is not configured correctly.');
         }
+        $parts = [];
+        foreach (array_values((array) $data) as $index => $jpeg) {
+            if ($numbered) {
+                $parts[] = ['text' => 'Photo '.($index + 1)];
+            }
+            $parts[] = ['inlineData' => ['mimeType' => 'image/jpeg', 'data' => $jpeg]];
+        }
+        $parts[] = ['text' => $task];
+
         try {
             $response = Http::withHeaders(['x-goog-api-key' => $key])->acceptJson()->asJson()
-                ->withOptions(['allow_redirects' => false])->connectTimeout(15)->timeout(60)
+                ->withOptions(['allow_redirects' => false])->connectTimeout(15)->timeout($timeout)
                 ->post('https://generativelanguage.googleapis.com/v1beta/models/'.$model.':generateContent', [
                     'systemInstruction' => ['parts' => [['text' => $prompt]]],
-                    'contents' => [['role' => 'user', 'parts' => [
-                        ...array_map(fn ($jpeg) => ['inlineData' => ['mimeType' => 'image/jpeg', 'data' => $jpeg]], (array) $data),
-                        ['text' => $task],
-                    ]]],
+                    'contents' => [['role' => 'user', 'parts' => $parts]],
                     'generationConfig' => [
                         ...(is_array($data) ? ['temperature' => 0] : []),
                         'maxOutputTokens' => $maxOutputTokens,
