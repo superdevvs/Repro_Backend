@@ -306,13 +306,21 @@ class LightboxAiEditApiTest extends TestCase
                 }
                 $db->exec('BEGIN IMMEDIATE');
                 touch($barrier);
-                usleep(120000);
+                // Hold longer than all three LockedWrite backoffs combined (at most 280 ms).
+                // SQLite must wait for the writer before taking its reservation read snapshot.
+                usleep(400000);
                 $db->exec('COMMIT');
                 $responses = [];
                 foreach ($workers as $worker) {
                     $worker->wait();
-                    $this->assertTrue($worker->isSuccessful(), $worker->getErrorOutput().$worker->getOutput());
-                    $responses[] = json_decode($worker->getOutput(), true, 512, JSON_THROW_ON_ERROR);
+                    $output = $worker->getOutput();
+                    $diagnostics = $output.$worker->getErrorOutput();
+                    $this->assertTrue($worker->isSuccessful(), $diagnostics);
+                    try {
+                        $responses[] = json_decode($output, true, 512, JSON_THROW_ON_ERROR);
+                    } catch (\JsonException $e) {
+                        $this->fail("Invalid reservation worker response ({$e->getMessage()}):\n".$diagnostics);
+                    }
                 }
                 $statuses = array_column($responses, 'status');
                 sort($statuses);

@@ -90,6 +90,11 @@ class EditRequests
         }
         return LockedWrite::run(fn () => DB::transaction(function () use ($actor, $shoot, $file, $input, $signature, $parent,
             $tool, $definition, $options, $version, $variation, $identity, $key, $fingerprint, $scene) {
+            if (DB::connection()->getDriverName() === 'sqlite') {
+                // SQLite ignores FOR UPDATE. A write matching no rows acquires its writer
+                // lock before the replay and quota reads, so busy_timeout can wait for it.
+                DB::statement('UPDATE lightbox_ai_edit_requests SET edit_id = edit_id WHERE 0');
+            }
             $actor = User::whereKey($actor->id)->lockForUpdate()->firstOrFail();
             abort_unless($actor->isAccountEligibleForAuthentication(), 403);
             if ($known = $this->requested($actor, $key, $fingerprint)) {

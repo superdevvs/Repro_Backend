@@ -10,6 +10,10 @@ require __DIR__.'/../../vendor/autoload.php';
 $app = require __DIR__.'/../../bootstrap/app.php';
 $app->loadEnvironmentFrom('__no_lightbox_test_environment__');
 $app->make(\Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+set_exception_handler(static function (Throwable $e): void {
+    fwrite(STDERR, $e::class.': '.$e->getMessage().PHP_EOL);
+    exit(1);
+});
 [, $database, $barrier, $worker, $mode, $actor, $shoot, $file] = $argv;
 config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => $database,
     'database.connections.sqlite.url' => null, 'database.connections.sqlite.busy_timeout' => 5000,
@@ -28,10 +32,13 @@ Http::preventStrayRequests();
 $actor = User::findOrFail($actor);
 $shoot = Shoot::findOrFail($shoot);
 $file = ShootFile::findOrFail($file);
-touch($barrier.'.'.$worker);
-$deadline = microtime(true) + 30;
-while (! is_file($barrier) && microtime(true) < $deadline) usleep(10000);
-if (! is_file($barrier)) exit(2);
+// Both processes must reach the reservation transaction before the parent releases them.
+DB::connection()->beforeStartingTransaction(function () use ($barrier, $worker) {
+    touch($barrier.'.'.$worker);
+    $deadline = microtime(true) + 30;
+    while (! is_file($barrier) && microtime(true) < $deadline) usleep(10000);
+    if (! is_file($barrier)) throw new RuntimeException('Timed out waiting for reservation barrier.');
+});
 try {
     $edit = app(EditRequests::class)->start($actor, $shoot, $file, [
         'tool' => 'golden-hour', 'source_version' => 1, 'idempotency_key' => (string) Str::uuid(), 'variation' => $mode === 'quota',
