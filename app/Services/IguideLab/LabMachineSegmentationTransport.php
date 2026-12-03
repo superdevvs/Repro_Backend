@@ -16,11 +16,16 @@ class LabMachineSegmentationTransport
     public function ready(): bool { return is_string(config('services.fal.key')) && trim(config('services.fal.key')) !== '' && config('services.fal.key') !== 'PASTE_YOUR_FAL_KEY_HERE'; }
 
     /** Called only after the durable workflow paid claim commits. */
-    public function submit(array $payload): array
+    public function submit(array $payload, bool $private = false): array
     {
         abort_unless($this->ready(), 503, 'Segmentation is unavailable.');
         try {
-            $response = $this->request()->post('https://queue.fal.run/'.self::MODEL, $payload);
+            $request = $this->request();
+            if ($private) {
+                $request = $request->withHeaders(['X-Fal-Store-IO' => '0',
+                    'X-Fal-Object-Lifecycle-Preference' => '{"expiration_duration_seconds":3600}']);
+            }
+            $response = $request->post('https://queue.fal.run/'.self::MODEL, $payload);
             $raw = $this->bounded($response, self::MAX_RESPONSE_BYTES);
             $body = json_decode($raw, true); $id = is_array($body) ? ($body['request_id'] ?? null) : null;
             $received = $response->successful() && is_string($id) && preg_match('/\A[A-Za-z0-9_-]{1,200}\z/D', $id);

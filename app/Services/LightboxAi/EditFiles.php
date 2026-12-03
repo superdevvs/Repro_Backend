@@ -10,6 +10,8 @@ use RuntimeException;
 
 final class EditFiles
 {
+    public const THUMBNAIL_EDGE = 256;
+
     public static function disk(): FilesystemAdapter
     {
         return Storage::disk('studio_media_enhancements');

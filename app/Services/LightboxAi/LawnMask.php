@@ -23,7 +23,7 @@ class LawnMask
             $jpeg = EditFiles::jpeg($sourceBytes, 1600);
             [$width, $height] = EditFiles::dimensions($jpeg);
             $progress->begin(self::STEP, 'fal', LabMachineSegmentationTransport::MODEL, $account);
-            $receipt = $this->transport->submit(self::payload($jpeg));
+            $receipt = $this->transport->submit(self::payload($jpeg), private: true);
             if ($receipt['status'] === 'rejected') throw new LawnSelectionRequired;
             if ($receipt['status'] === 'received') $progress->confirm(self::STEP, [
                 'id' => $receipt['providerRequestId'], 'width' => $width, 'height' => $height,
@@ -37,14 +37,14 @@ class LawnMask
         return $this->coverage($status['result'], $saved['width'], $saved['height']);
     }
 
-    public static function payload(string $jpeg): array
+    public static function payload(string $jpeg, string $tool = 'green-grass'): array
     {
         return ['image_url' => 'data:image/jpeg;base64,'.base64_encode($jpeg),
-            'prompt' => 'grass lawn', 'apply_mask' => false, 'output_format' => 'png',
+            'prompt' => $tool === 'sky-replacement' ? 'sky' : 'grass lawn', 'apply_mask' => false, 'output_format' => 'png',
             'return_multiple_masks' => true, 'max_masks' => self::LIMIT, 'include_scores' => true, 'include_boxes' => false];
     }
 
-    public function coverage(array $result, int $width, int $height): string
+    public function coverage(array $result, int $width, int $height, string $tool = 'green-grass'): string
     {
         $masks = $result['masks'] ?? [];
         if (! is_array($masks) || ! array_is_list($masks) || count($masks) > self::LIMIT || ! $masks
@@ -72,7 +72,7 @@ class LawnMask
                     if ($red < 128 || imagecolorat($coverage, $x, $y) === $white) continue;
                     imagesetpixel($coverage, $x, $y, $white);
                     $pixels++;
-                    if ($y >= $height * 0.4) $foreground++;
+                    if ($tool === 'sky-replacement' ? $y < $height * 0.6 : $y >= $height * 0.4) $foreground++;
                 }
             }
         }

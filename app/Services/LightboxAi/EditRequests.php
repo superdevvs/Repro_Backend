@@ -81,6 +81,11 @@ class EditRequests
         if ($known = $this->requested($actor, $key, $fingerprint)) {
             return $known;
         }
+        if (isset($options['auto_mask'])) {
+            $sourceKey = EditAreaMasks::sourceKey($actor->id, $shoot->id, $canonical->id, $signature, $parent?->id, $tool);
+            abort_unless(EditAreaMasks::ready($sourceKey, $options['auto_mask']), 422,
+                'The automatic selection is unavailable for this source. Select the area again.');
+        }
 
         // Scene eligibility reads cached classification. An unclassified source may queue one classification.
         $scene = $this->scenes->catalog($actor, $shoot, $canonical, $members, $signature, $parent);
@@ -90,11 +95,7 @@ class EditRequests
         }
         return LockedWrite::run(fn () => DB::transaction(function () use ($actor, $shoot, $file, $input, $signature, $parent,
             $tool, $definition, $options, $version, $variation, $identity, $key, $fingerprint, $scene) {
-            if (DB::connection()->getDriverName() === 'sqlite') {
-                // SQLite ignores FOR UPDATE. A write matching no rows acquires its writer
-                // lock before the replay and quota reads, so busy_timeout can wait for it.
-                DB::statement('UPDATE lightbox_ai_edit_requests SET edit_id = edit_id WHERE 0');
-            }
+            $this->reserveWriter();
             $actor = User::whereKey($actor->id)->lockForUpdate()->firstOrFail();
             abort_unless($actor->isAccountEligibleForAuthentication(), 403);
             if ($known = $this->requested($actor, $key, $fingerprint)) {
@@ -109,6 +110,11 @@ class EditRequests
                 ->where(fn ($q) => $q->where('status', '!=', 'ready')->orWhereNull('expires_at')->orWhere('expires_at', '>', now()))
                 ->latest('id')->first();
             if (! $existing) {
+                if (isset($options['auto_mask'])) {
+                    $retained = DB::table('lightbox_area_selections')->where('token', $options['auto_mask'])->where('state', 'ready')
+                        ->update(['updated_at' => now()]);
+                    abort_unless($retained, 422, 'The automatic selection has expired. Select the area again.');
+                }
                 abort_if($variation && LightboxAiEdit::where('identity_key', $identity)->where('status', 'reconciling')->exists(),
                     409, 'A previous request for this edit is still being checked.');
                 abort_unless($this->tools->available($tool, $definition, $this->providers->stored(), $scene['scene']), 503, 'This edit is currently unavailable.');
@@ -125,7 +131,8 @@ class EditRequests
                     'parent_id' => $parent?->id, 'tool' => $tool, 'options' => $options,
                     'lineage' => array_values(array_unique([...$lineage, $tool])), 'recipe_version' => $definition['recipe_version'],
                     'identity_key' => $identity, 'quota_bucket' => $period['bucket'], 'quota_state' => 'reserved',
-                    'status' => 'queued', 'phase' => 'queued', 'provider_state' => [],
+                    'status' => 'queued', 'phase' => 'queued', 'provider_state' => $tool === 'green-grass' && ! isset($options['auto_mask']) && empty($options['regions'])
+                        ? ['shared_lawn_selection' => true] : [],
                 ]);
                 // The studio queue uses the same database, so the row and its enqueue commit together.
                 ProcessLightboxAiEdit::dispatch($existing->id)->beforeCommit();
@@ -136,6 +143,31 @@ class EditRequests
 
             return $existing;
         }), 'lightbox-ai-reserve-preview');
+    }
+
+    public function startBatch(User $actor, Shoot $shoot, string $tool, array $items): array
+    {
+        // Only reservations and database queue rows are created here. Provider work starts
+        // after commit, so one ineligible photo cannot leave a half-charged selection.
+        return LockedWrite::run(fn () => DB::transaction(function () use ($actor, $shoot, $tool, $items) {
+            $this->reserveWriter();
+            $files = ShootFile::where('shoot_id', $shoot->id)->whereIn('id', array_column($items, 'file_id'))->get()->keyBy('id');
+            abort_if($files->count() !== count($items), 404, 'One of the selected photos is no longer available.');
+            $accepted = [];
+            foreach ($items as $item) {
+                $job = $this->start($actor, $shoot, $files->get($item['file_id']), ['tool' => $tool] + $item);
+                $accepted[] = ['file_id' => (int) $item['file_id'], 'job_id' => $job->id, 'status' => $job->status];
+            }
+            return $accepted;
+        }), 'lightbox-ai-reserve-batch');
+    }
+
+    private function reserveWriter(): void
+    {
+        if (DB::connection()->getDriverName() === 'sqlite') {
+            // SQLite ignores FOR UPDATE. Acquire the writer before replay and quota reads.
+            DB::statement('UPDATE lightbox_ai_edit_requests SET edit_id = edit_id WHERE 0');
+        }
     }
 
     private function requested(User $actor, string $key, string $fingerprint): ?LightboxAiEdit

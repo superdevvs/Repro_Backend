@@ -21,12 +21,18 @@ class EditComposite
     {
         if ($regions !== []) {
             $this->validateRegions($regions);
-            $maskBytes = null;
         } elseif ($maskBytes === null || strlen($maskBytes) > 100 * 1024 * 1024
             || ! str_starts_with($maskBytes, "\x89PNG\r\n\x1a\n")) {
             throw new EnhancementInputException('Select the lawn area to apply green grass.');
         }
         return $this->compose('grass', $sourceBytes, $guideBytes, $regions, $maskBytes);
+    }
+
+    public function sky(string $source, string $render, array $regions, ?string $mask, bool $proof): string
+    {
+        if ($regions) $this->validateRegions($regions);
+        if (! $regions && $mask === null) throw new EnhancementInputException('Select a sky area first.');
+        return $this->compose($proof ? 'sky-proof' : 'sky', $source, $render, $regions, $mask);
     }
 
     private function validateRegions(array $regions): void

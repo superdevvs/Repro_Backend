@@ -151,6 +151,29 @@ class LightboxAiRenderTest extends TestCase
         }
     }
 
+    public function test_selected_sky_is_composited_for_proof_and_clean_export_and_reuses_the_provider(): void
+    {
+        $this->fakeProviders();
+        $regions = [[[0.05, 0.05], [0.85, 0.05], [0.8, 0.4], [0.1, 0.4]]];
+        $edit = $this->row('sky-replacement', ['sky' => 'LOW_CLOUD', 'regions' => $regions], ['recipe_version' => 'lightbox-v2']);
+        $composite = $this->mock(\App\Services\LightboxAi\EditComposite::class);
+        foreach ([true, false] as $proof) {
+            $composite->shouldReceive('sky')->once()->withArgs(fn ($source, $guide, $selected, $mask, $isProof) =>
+                $source !== '' && $guide !== '' && $selected === $regions && $mask === null && $isProof === $proof)->andReturn($this->png);
+        }
+        $this->advance($edit);
+        $edit->refresh();
+        $this->assertSame('ready', $edit->status, $edit->error ?? '');
+        $this->assertNull($edit->result_path);
+        $this->assertCount(0, Http::recorded(fn ($r) => str_contains($r->url(), 'preview=false')));
+        $path = app(EditArtifacts::class)->clean($edit);
+        $this->assertSame($this->png, EditFiles::disk()->get($path));
+        $this->assertSame($path, app(EditArtifacts::class)->clean($edit));
+        $this->assertSame('image/png', $edit->fresh()->result_mime);
+        $this->assertCount(1, Http::recorded(fn ($r) => str_contains($r->url(), 'preview=false')));
+        $this->assertCount(1, Http::recorded(fn ($r) => $r->method() === 'POST'));
+    }
+
     public function test_unavailable_reference_fails_before_a_paid_request(): void
     {
         $this->assertFalse(EditRecipes::referencesReady('twilight'));
@@ -325,6 +348,103 @@ class LightboxAiRenderTest extends TestCase
             if ($url === 'https://media.example.com/room.jpg') return Http::response($this->jpeg);
             $this->fail('Unexpected provider request '.strtok($url, '?'));
         });
+    }
+
+    public static function stagingReviews(): array
+    {
+        return [
+            'first arrangement accepted' => [['pass'], 'ready', 0],
+            'one replacement accepted' => [['reject', 'pass'], 'ready', 1],
+            'both arrangements unacceptable' => [['reject', 'reject'], 'failed', 1],
+            'review inconclusive' => [['uncertain'], 'failed', 0],
+            'accepted variation after an ambiguous submission' => [['reject', 'pass'], 'ready', 1, true],
+            'classifier connection failed' => [['unavailable'], 'failed', 0],
+        ];
+    }
+
+    #[DataProvider('stagingReviews')]
+    public function test_staging_checks_the_finished_draft_before_consuming_a_use(array $verdicts, string $status, int $replacements, bool $lostResponse = false): void
+    {
+        config(['studio_providers.scene_classifier.provider' => 'gemini', 'studio_providers.scene_classifier.gemini_api_key' => 'fixture']);
+        $count = 0;
+        Http::fake(function (Request $r) use (&$count, $lostResponse) {
+            $url = $r->url();
+            if ($r->method() === 'POST') {
+                $this->assertSame(1, $r['variation_count']);
+                $this->assertSame(['style' => 'luxury', 'room_type' => 'kids_room'], $r['config']['add_furniture']);
+                if ($url === 'https://api.virtualstagingai.app/v2/renders') return Http::response(['id' => 'same-render']);
+                $this->assertSame('https://api.virtualstagingai.app/v2/renders/same-render/variations', $url);
+                $count++;
+                return Http::response(['variations' => []], $lostResponse ? 504 : 201);
+            }
+            if (str_starts_with($url, 'https://api.virtualstagingai.app/v2/renders/same-render')) {
+                $items = [];
+                foreach ($count ? ['first', 'next'] : ['first'] as $id) {
+                    $items[] = ['type' => 'staging', 'id' => $id, 'status' => 'done', 'result' => ['url' => 'https://media.example.com/'.$id.'.jpg']];
+                }
+                return Http::response(['variations' => ['items' => $items]]);
+            }
+            $this->assertContains($url, ['https://media.example.com/first.jpg', 'https://media.example.com/next.jpg']);
+            return Http::response($this->jpeg);
+        });
+        $reviewer = $this->mock(\App\Services\Studio\WorkspaceSceneClassifier::class);
+        foreach ($verdicts as $verdict) {
+            $expectation = $reviewer->shouldReceive('inspectImages')->once()->ordered()->withArgs(function ($images, $prompt) {
+                $this->assertCount(5, $images);
+                $this->assertStringContainsString('kids_room', $prompt);
+                return true;
+            });
+            if ($verdict === 'unavailable') $expectation->andThrow(new \RuntimeException('Fixture transport timeout'));
+            else $expectation->andReturn(['verdict' => $verdict, 'finding' => 'Fixture finding.',
+                'seating' => $verdict === 'reject' ? 'missing_surface_or_broken' : 'usable', 'floor_and_room' => 'preserved']);
+        }
+        $edit = $this->row('virtual-staging', ['room_type' => 'kids_room', 'style' => 'luxury'], ['recipe_version' => \App\Services\LightboxAi\StagingQualityReview::RECIPE]);
+        $held = \Illuminate\Support\Facades\Cache::store('database')->lock('lightbox:render:'.$edit->id, 30);
+        $this->assertTrue($held->get());
+        try {
+            $this->advance($edit);
+            Http::assertNothingSent();
+        } finally {
+            $held->release();
+        }
+        $this->advance($edit);
+        if ($replacements) {
+            $this->assertSame('reserved', $edit->fresh()->quota_state);
+            $this->assertNull($edit->fresh()->preview_path);
+        }
+        for ($i = 0; $i < 4; $i++) $this->advance($edit);
+        $edit->refresh();
+        $this->assertSame($status, $edit->status);
+        $this->assertSame($status === 'ready' ? 'consumed' : 'released', $edit->quota_state);
+        $this->assertSame($status === 'ready', $edit->preview_path !== null);
+        $this->assertSame($replacements, $count);
+        $this->assertSame(1 + $replacements, Http::recorded(fn ($r) => $r->method() === 'POST')->count());
+        $this->assertSame('first', $edit->provider_state['generation']['variation_id']);
+        if ($replacements) $this->assertSame('next', $edit->provider_state['staging_replacement']['variation_id']);
+    }
+
+    public function test_interrupted_quality_check_releases_preview_without_another_review_or_generation(): void
+    {
+        $edit = $this->row('virtual-staging', ['room_type' => 'kids_room', 'style' => 'luxury'], [
+            'recipe_version' => \App\Services\LightboxAi\StagingQualityReview::RECIPE,
+            'provider_state' => ['staging_review' => ['result_sha256' => hash('sha256', $this->jpeg), 'started_at' => time()]],
+        ]);
+        EditFiles::put(EditFiles::path($edit->id, 'native'), $this->jpeg);
+        $this->mock(\App\Services\Studio\WorkspaceSceneClassifier::class)->shouldNotReceive('inspectImages');
+        $this->advance($edit);
+        $this->assertSame('released', $edit->fresh()->quota_state);
+        $this->assertNull($edit->fresh()->preview_path);
+        Http::assertNothingSent();
+    }
+
+    public function test_a_single_geometry_objection_requires_independent_confirmation(): void
+    {
+        $reviewer = $this->mock(\App\Services\Studio\WorkspaceSceneClassifier::class);
+        $reviewer->shouldReceive('inspectImages')->once()->ordered()->withArgs(fn ($images, $prompt, $schema) => count($images) === 5)
+            ->andReturn(['verdict' => 'reject', 'finding' => 'Possible changed floor.', 'seating' => 'usable', 'floor_and_room' => 'material_or_geometry_changed']);
+        $reviewer->shouldReceive('inspectImages')->once()->ordered()->withArgs(fn ($images, $prompt, $schema, $confirm) => $confirm === true)
+            ->andReturn(['verdict' => 'pass', 'finding' => 'A rug is on the original flooring.', 'seating' => 'usable', 'floor_and_room' => 'preserved']);
+        $this->assertSame('pass', app(\App\Services\LightboxAi\StagingQualityReview::class)->inspect($this->jpeg, $this->jpeg, ['room_type' => 'living', 'style' => 'modern']));
     }
 
     private function file(int $id): ShootFile

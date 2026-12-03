@@ -35,8 +35,10 @@ class RenderEdit
             $progress->write(['provider_state' => $state, 'phase' => 'processing']);
         }
         $sky = $edit->tool === 'sky-replacement';
-        $v2 = $edit->recipe_version === 'lightbox-v2';
+        $reviewStaging = $edit->tool === 'virtual-staging' && $edit->recipe_version === StagingQualityReview::RECIPE;
+        $v2 = $edit->recipe_version === 'lightbox-v2' || $reviewStaging;
         $regions = $edit->options['regions'] ?? [];
+        $selectedSky = $sky && ($regions || ! empty($edit->options['auto_mask']));
         $lighting = $v2 && $edit->tool === 'golden-hour' && ($edit->options['source_scene'] ?? null) === 'interior';
         $exterior = $v2 && ($edit->tool === 'twilight' || ($edit->tool === 'golden-hour' && ($edit->options['source_scene'] ?? null) === 'exterior'));
         $grass = $v2 && $edit->tool === 'green-grass';
@@ -48,9 +50,11 @@ class RenderEdit
         if (! $disk->exists($full)) {
             $this->access->assertCurrent($edit);
             $progress->write(['phase' => 'processing']);
+            $selectedMask = EditAreaMasks::forEdit($edit);
             if ($sky) {
                 $bytes = $this->autoenhance->prepare($progress, $source, true);
                 if ($bytes === null) return false;
+                if ($selectedSky) $bytes = app(EditComposite::class)->sky($disk->get($source), $bytes, $regions, $selectedMask, true);
             } else {
                 if (! $v2 && in_array($edit->tool, ['green-grass', 'twilight'], true)) {
                     $prepared = EditFiles::path($edit->id, 'prepared.jpg');
@@ -61,15 +65,18 @@ class RenderEdit
                     }
                     $source = $prepared;
                 }
-                $native = EditFiles::path($edit->id, 'native');
-                $lawn = null;
-                if ($grass && ! $regions) {
+                $replacement = $reviewStaging && StagingQualityReview::replacement($progress);
+                $native = EditFiles::path($edit->id, $replacement ? 'native-replacement' : 'native');
+                $lawn = $selectedMask;
+                if ($grass && ! $regions && $lawn === null) {
                     $maskPath = EditFiles::path($edit->id, 'lawn-mask.png');
                     if (! $disk->exists($maskPath)) {
                         if (! $progress->get('generation') && ! EditRecipes::referencesReady('green-grass')) {
                             throw new EnhancementInputException('The reference photo for this edit is unavailable.');
                         }
-                        $lawn = app(LawnMask::class)->detect($progress, $disk->get($source));
+                        $lawn = ! empty($edit->provider_state['shared_lawn_selection'])
+                            ? app(EditAreaMasks::class)->automaticLawn($edit)
+                            : app(LawnMask::class)->detect($progress, $disk->get($source));
                         if ($lawn === null) return false;
                         EditFiles::put($maskPath, $lawn);
                     } else {
@@ -95,14 +102,18 @@ class RenderEdit
                 }
             }
             $this->access->assertCurrent($edit);
-            EditFiles::put($full, $lossless ? $bytes : EditFiles::jpeg($bytes));
+            $output = $lossless ? $bytes : EditFiles::jpeg($bytes);
+            if ($reviewStaging && ! app(StagingQualityReview::class)->accept($progress, $disk->get($source), $output)) return false;
+            EditFiles::put($full, $output);
         }
         [$width, $height] = getimagesize($disk->path($full));
         if (! $disk->exists($preview)) EditFiles::put($preview, EditFiles::jpeg($disk->get($full), 1600));
+        $thumbnail = EditFiles::path($edit->id, 'thumbnail.jpg');
+        if (! $disk->exists($thumbnail)) EditFiles::put($thumbnail, EditFiles::jpeg($disk->get($preview), EditFiles::THUMBNAIL_EDGE));
         $this->access->assertCurrent($edit);
         $progress->write(['status' => 'ready', 'phase' => 'ready', 'preview_path' => $preview,
             'result_path' => $sky ? null : $clean, 'width' => $width, 'height' => $height,
-            'preview_mime' => 'image/jpeg', 'result_mime' => $lossless ? 'image/png' : 'image/jpeg', 'expires_at' => now()->addDays(30),
+            'preview_mime' => 'image/jpeg', 'result_mime' => $lossless || $selectedSky ? 'image/png' : 'image/jpeg', 'expires_at' => now()->addDays(30),
             'provider_state' => array_replace($edit->provider_state ?? [], ['review_width' => $width, 'review_height' => $height]),
             'error' => null, 'quota_state' => 'consumed']);
         return true;

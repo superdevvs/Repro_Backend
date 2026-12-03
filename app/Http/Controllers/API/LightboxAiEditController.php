@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Jobs\PrepareLightboxSelection;
 use App\Models\{LightboxAiEdit, Shoot, ShootFile, User};
 use App\Services\LightboxAi\{EditAccess, EditArtifacts, EditFiles, EditPresentation, EditPublisher, EditRequests, EditSources};
+use App\Services\LightboxAi\EditAreaMasks;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Cache;
@@ -57,6 +58,41 @@ class LightboxAiEditController extends Controller
         return response()->json(['data' => ['status' => 'preparing']], 202, ['Cache-Control' => 'private, no-store', 'Retry-After' => '3']);
     }
 
+    public function selectionMask(Request $request, Shoot $shoot, ShootFile $file, EditAreaMasks $masks)
+    {
+        $actor = $this->actor($request, true);
+        abort_unless($actor->isAccountEligibleForAuthentication(), 403);
+        $input = $request->validate(self::SOURCE_RULES + ['tool' => ['required', Rule::in(EditAreaMasks::TOOLS)],
+            'source_signature' => 'required|string|size:64', 'mask_token' => 'sometimes|string|size:64']);
+        [, $canonical, $signature, $parent] = $this->edits->source($actor, $shoot, $file, $input);
+        abort_unless(hash_equals($signature, $input['source_signature']), 409, 'The photo has changed. Reopen the selection.');
+        $tool = $input['tool'];
+        if ($request->isMethod('post')) {
+            $catalog = $this->edits->catalog($actor, $shoot, $file, $input);
+            $entry = collect($catalog['tools'])->firstWhere('id', $tool);
+            abort_unless($entry && in_array($tool, $catalog['scene']['tools'], true), 422, 'This selection is unavailable for this photo.');
+            abort_if(! $entry['enabled'] && $entry['remaining'] > 0, 503, 'This edit is unavailable.');
+            $token = $masks->reserve($actor, $shoot, $canonical, $signature, $parent?->id, $tool);
+        } else {
+            $sourceKey = EditAreaMasks::sourceKey($actor->id, $shoot->id, $canonical->id, $signature, $parent?->id, $tool);
+            $token = \Illuminate\Support\Facades\DB::table('lightbox_area_selections')->where('source_key', $sourceKey)->value('token');
+            abort_if(! $token, 404);
+            abort_if(isset($input['mask_token']) && ! hash_equals($token, $input['mask_token']), 409, 'This selection changed. Select the area again.');
+        }
+        $state = \Illuminate\Support\Facades\DB::table('lightbox_area_selections')->where('token', $token)->value('state');
+        abort_if(! $state, 404);
+        abort_if(in_array($state, ['failed', 'unconfirmed', 'expired'], true), 422, 'Automatic selection could not be confirmed. Mark the area manually.');
+        $ready = $state === 'ready';
+        $headers = ['Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff'];
+        if ($ready && ! $request->isMethod('post')) {
+            $path = EditAreaMasks::path($token);
+            abort_unless(EditFiles::disk()->exists($path), 410, 'This selection has expired. Mark an area manually.');
+            return EditFiles::disk()->response($path, null, $headers + ['Content-Type' => 'image/png']);
+        }
+        return response()->json(['data' => ['token' => $token, 'status' => $ready ? 'ready' : 'preparing']],
+            $ready ? 200 : 202, $headers + ['Retry-After' => '3']);
+    }
+
     public function store(Request $request, Shoot $shoot, ShootFile $file)
     {
         $actor = $this->actor($request, true);
@@ -68,6 +104,27 @@ class LightboxAiEditController extends Controller
         ]);
         $edit = $this->edits->start($actor, $shoot, $file, $input);
         return $this->response($edit, 202);
+    }
+
+    public function batch(Request $request, Shoot $shoot)
+    {
+        $actor = $this->actor($request, true);
+        $tools = config('lightbox-ai.tools');
+        $tool = $request->validate(['tool' => ['required', 'string', Rule::in(array_keys($tools))]])['tool'];
+        $maxImages = max(1, ...array_values($tools[$tool]['limits']));
+        $items = $request->validate([
+            'photos' => "required|array|min:1|max:{$maxImages}",
+            'photos.*' => 'required|array:file_id,source_version,source_signature,settings,idempotency_key,stack_file_ids',
+            'photos.*.stack_file_ids' => self::SOURCE_RULES['stack_file_ids'],
+            'photos.*.stack_file_ids.*' => 'integer|min:1',
+            'photos.*.file_id' => 'required|integer|min:1|distinct',
+            'photos.*.source_version' => 'required|integer|min:1',
+            'photos.*.source_signature' => 'required|string|size:64|distinct',
+            'photos.*.idempotency_key' => 'required|uuid|distinct',
+            'photos.*.settings' => 'sometimes|array',
+        ])['photos'];
+        $jobs = $this->edits->startBatch($actor, $shoot, $tool, $items);
+        return response()->json(['data' => $jobs], 202, ['Cache-Control' => 'private, no-store']);
     }
 
     public function show(Request $request, Shoot $shoot, ShootFile $file, LightboxAiEdit $edit)
@@ -90,6 +147,13 @@ class LightboxAiEditController extends Controller
             default => $edit->preview_path,
         };
         abort_unless($path && $disk->exists($path), 404);
+        if ($asset === 'thumbnail') {
+            $thumbnail = EditFiles::path($edit->id, 'thumbnail.jpg');
+            $headers = ['Content-Type' => 'image/jpeg', 'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff'];
+            // Jobs rendered before history thumbnails shipped still have a bounded review preview.
+            return $disk->exists($thumbnail) ? $disk->response($thumbnail, null, $headers)
+                : response(EditFiles::jpeg($disk->get($path), EditFiles::THUMBNAIL_EDGE), 200, $headers);
+        }
         $mime = match ($asset) {
             'download' => $edit->result_mime,
             'original' => match (strtolower(pathinfo($path, PATHINFO_EXTENSION))) {

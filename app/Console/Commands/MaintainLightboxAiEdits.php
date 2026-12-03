@@ -51,6 +51,17 @@ class MaintainLightboxAiEdits extends Command
                     'lightbox-ai-expire-drafts');
             });
         $disk = Storage::disk(LightboxAiEdit::DISK);
+        if (Schema::hasTable('lightbox_area_selections')) {
+            $older = DB::table('lightbox_area_selections')->where('updated_at', '<', now()->subDays(30));
+            $tokens = (clone $older)->where('state', 'ready')->limit(500)->pluck('token');
+            foreach ($tokens as $token) {
+                $claimed = LockedWrite::run(fn () => (clone $older)->where('token', $token)->where('state', 'ready')
+                    ->update(['state' => 'expired', 'receipt' => null, 'account' => null]), 'lightbox-area.expire');
+                if ($claimed) $disk->delete(\App\Services\LightboxAi\EditAreaMasks::path($token));
+            }
+            LockedWrite::run(fn () => DB::table('lightbox_area_selections')->where('updated_at', '<', now()->subDay())
+                ->whereIn('state', ['queued', 'submitting', 'polling'])->update(['state' => 'failed']), 'lightbox-area.abandoned');
+        }
         LightboxAiEdit::whereNull('private_bytes_deleted_at')->where(function ($q) {
             $q->where('status', 'expired')->orWhere(fn ($q) => $q->where('status', 'failed')->where('updated_at', '<', now()->subDay()));
         })->chunkById(100, function ($edits) use ($disk) {
@@ -71,9 +82,11 @@ class MaintainLightboxAiEdits extends Command
                     'preview_path' => null, 'result_path' => null]), 'lightbox-ai-clean-draft');
             }
         });
-        foreach (glob($disk->path('lightbox-{source,selection}-*.jpg'), GLOB_BRACE) ?: [] as $path) {
-            if (preg_match('/^lightbox-(source|selection)-[0-9a-f]{64}\.jpg$/D', basename($path))
+        foreach (glob($disk->path('lightbox-{source-*.jpg,selection-*.jpg,area-*.png}'), GLOB_BRACE) ?: [] as $path) {
+            if (preg_match('/^lightbox-(?:(?:source|selection)-[0-9a-f]{64}\.jpg|area-[0-9a-f]{64}\.png)$/D', basename($path))
                 && is_file($path) && filemtime($path) < now()->subDays(30)->timestamp) {
+                if (preg_match('/^lightbox-area-([a-f0-9]{64})\.png$/D', basename($path), $matches)
+                    && DB::table('lightbox_area_selections')->where('token', $matches[1])->where('state', '!=', 'expired')->exists()) continue;
                 $disk->delete(basename($path));
             }
         }

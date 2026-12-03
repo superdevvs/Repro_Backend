@@ -110,15 +110,23 @@ def registration(source, guide, regions, lawn=None):
     return np.linalg.inv(scale_matrix(source.size, size)) @ H @ scale_matrix(guide.size, size)
 
 
-def compose_regions(source, guide, matrix, regions):
+def compose_regions(source, guide, matrix, regions, selection=None):
     """Match original coordinates. Feather inward only; alpha outside is always zero."""
-    contours = points(regions, *source.size)
     source_out = source.copy()
     donor = np.asarray(guide)
-    left, top, width, height = cv2.boundingRect(np.concatenate(contours))
+    if selection is None:
+        contours = points(regions, *source.size)
+        left, top, width, height = cv2.boundingRect(np.concatenate(contours))
+        full_mask = fill_union((height, width), contours, (-left, -top))
+    else:
+        box = selection.getbbox()
+        if not box:
+            raise Hold("region")
+        left, top, right, bottom = box
+        width, height = right - left, bottom - top
+        full_mask = np.asarray(selection.crop(box))
     feather = max(1, min(8, round(max(source.size) / 650)))
     # Rasterize once in source coordinates; clipping and redrawing a contour per strip moves some edge pixels.
-    full_mask = fill_union((height, width), contours, (-left, -top))
     inverse = np.linalg.inv(matrix)
     for y in range(top, top + height, 256):
         bottom = min(y + 256, top + height)
@@ -215,7 +223,7 @@ def compose_lighting(source, guide, matrix):
 
 
 def lawn_selection(size, regions, mask_path):
-    if regions:
+    if not mask_path and regions:
         mask = Image.new("L", size, 0)
         draw = ImageDraw.Draw(mask)
         for contour in points(regions, *size):
@@ -236,7 +244,12 @@ def lawn_selection(size, regions, mask_path):
                     raise Hold("lawn")
                 mask = Image.fromarray(rgba[:, :, 0])
             # A source pixel mapped to black remains protected even with a lower-resolution segmentation.
-            return mask if mask.size == size else mask.resize(size, Image.Resampling.NEAREST)
+            mask = mask.copy() if mask.size == size else mask.resize(size, Image.Resampling.NEAREST)
+            if regions:
+                draw = ImageDraw.Draw(mask)
+                for contour in points(regions, *size):
+                    draw.polygon([tuple(map(int, vertex)) for vertex in contour], fill=255)
+            return mask
     except (OSError, Image.DecompressionBombError):
         raise Hold("lawn") from None
 
@@ -382,14 +395,24 @@ def main():
     cv2.setRNGSeed(0)
     source, guide = read_photo(source_file), read_photo(guide_file)
     regions = json.loads(Path(region_file).read_text(encoding="utf-8"))
-    if mode not in ("regions", "lighting", "grass", "golden-exterior", "twilight-exterior") or (mode == "regions" and not regions):
+    sky = mode in ("sky", "sky-proof")
+    if not sky and (mode not in ("regions", "lighting", "grass", "golden-exterior", "twilight-exterior") or (mode == "regions" and not regions)):
         raise Hold("region")
-    lawn = lawn_selection(source.size, regions, next(iter(mask_path), None)) if mode == "grass" else None
-    if lawn is not None:
+    if sky and max(guide.size) < max(source.size):
+        source = source.resize(scaled_size(source.size, max(guide.size)), Image.Resampling.LANCZOS)
+    lawn = lawn_selection(source.size, regions, next(iter(mask_path), None)) if mode == "grass" or sky else None
+    if mode == "grass":
         validate_lawn(lawn)
     matrix = registration(source, guide, regions, lawn)
-    if mode == "regions":
-        result = compose_regions(source, guide, matrix, regions)
+    if mode == "regions" or sky:
+        result = compose_regions(source, guide, matrix, regions, lawn)
+        if mode == "sky-proof":
+            # Keep a visible proof label even when the user's mask excludes the provider's watermark.
+            label = Image.new("RGB", (142, 19), "#29252c")
+            ImageDraw.Draw(label).text((6, 3), "AUTOENHANCE PREVIEW", fill="white")
+            size = max(110, result.width // 4)
+            label = label.resize((size, max(16, round(size * 19 / 142))), Image.Resampling.LANCZOS)
+            result.paste(label, ((result.width - label.width) // 2, max(0, result.height - label.height - 8)))
     elif mode == "grass":
         result = compose_grass(source, guide, matrix, lawn)
     elif mode in ("golden-exterior", "twilight-exterior"):

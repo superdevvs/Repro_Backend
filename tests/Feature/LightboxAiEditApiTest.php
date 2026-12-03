@@ -64,6 +64,103 @@ class LightboxAiEditApiTest extends TestCase
         return $extra + ['idempotency_key' => (string) Str::uuid(), 'source_version' => 1, 'tool' => 'golden-hour'];
     }
 
+    public function test_automatic_sky_selection_recovers_one_receipt_and_binds_the_mask_to_actor_source_and_tool(): void
+    {
+        config(['services.autoenhance.api_key' => 'qa-auto', 'lightbox-ai.tools.sky-replacement.limits.free' => 1]);
+        $this->correct(extra: ['signals' => ['sky' => true, 'lawn' => true]]);
+        $signature = $this->getJson($this->url())->json('data.source.signature');
+        $input = ['source_signature' => $signature, 'tool' => 'sky-replacement'];
+        $endpoint = $this->url().'/selection-mask';
+        $this->getJson($endpoint.'?'.http_build_query($input))->assertNotFound();
+        $token = $this->postJson($endpoint, $input)->assertAccepted()->json('data.token');
+        $this->postJson($endpoint, $input)->assertAccepted()->assertJsonPath('data.token', $token);
+        Queue::assertPushed(\App\Jobs\DetectLightboxArea::class, 1);
+        $this->assertDatabaseCount('lightbox_ai_edits', 0);
+        $image = imagecreatetruecolor(100, 80);
+        imagefilledrectangle($image, 0, 0, 99, 32, 0xffffff);
+        imagefilledrectangle($image, 30, 8, 35, 20, 0);
+        ob_start(); imagepng($image); $png = ob_get_clean();
+        \App\Services\LightboxAi\EditFiles::put('source.png', $png);
+        $this->mock(\App\Services\LightboxAi\EditSources::class)->shouldReceive('prepare')->once()->andReturn('source.png');
+        $transport = $this->mock(\App\Services\IguideLab\LabMachineSegmentationTransport::class);
+        $transport->shouldReceive('ready')->andReturn(true);
+        $transport->shouldReceive('submit')->once()->withArgs(fn ($args) => $args['prompt'] === 'sky')->andReturn(['status' => 'received', 'providerRequestId' => 'receipt-1']);
+        $transport->shouldReceive('poll')->twice()->with('receipt-1')->andReturn(null, ['status' => 'completed',
+            'result' => ['masks' => [['url' => 'safe-mask']], 'scores' => [.94]]]);
+        $transport->shouldReceive('mask')->once()->with('safe-mask')->andReturn($png);
+        $job = Queue::pushed(\App\Jobs\DetectLightboxArea::class)->first();
+        for ($i = 0; $i < 4; $i++) app()->call([$job, 'handle']);
+        $this->get($endpoint.'?'.http_build_query($input))->assertOk()->assertHeader('Content-Type', 'image/png');
+        $this->postJson($this->url(), $this->request(['tool' => 'green-grass', 'settings' => ['auto_mask' => $token]]))->assertUnprocessable();
+        $this->postJson($this->url(), $this->request(['tool' => 'sky-replacement', 'settings' => ['auto_mask' => $token]]))->assertAccepted();
+        $other = $this->file();
+        $this->correct($other, ['signals' => ['sky' => true]]);
+        $otherSignature = $this->getJson($this->url($other))->json('data.source.signature');
+        $this->postJson($this->url($other), $this->request(['tool' => 'sky-replacement', 'settings' => ['auto_mask' => $token]]))->assertUnprocessable();
+        $this->postJson($this->url($other).'/selection-mask', ['source_signature' => $otherSignature, 'tool' => 'sky-replacement'])->assertStatus(429);
+        Sanctum::actingAs($this->manager);
+        $this->getJson($endpoint.'?'.http_build_query($input))->assertNotFound();
+        Sanctum::actingAs($this->client);
+        $this->file->update(['content_version' => 2]);
+        $this->getJson($endpoint.'?'.http_build_query($input))->assertStatus(409);
+    }
+
+    public function test_ambiguous_selection_is_never_resubmitted_and_a_different_source_can_be_selected_without_spending_edit_credits(): void
+    {
+        config(['lightbox-ai.tools.green-grass.limits.free' => 1]);
+        $this->correct(extra: ['signals' => ['lawn' => true]]);
+        $input = ['tool' => 'green-grass', 'source_signature' => $this->getJson($this->url())->json('data.source.signature')];
+        $token = $this->postJson($this->url().'/selection-mask', $input)->assertAccepted()->json('data.token');
+        DB::table('lightbox_area_selections')->where('token', $token)->update(['state' => 'submitting']);
+        $transport = $this->mock(\App\Services\IguideLab\LabMachineSegmentationTransport::class);
+        $transport->shouldNotReceive('submit');
+        $job = Queue::pushed(\App\Jobs\DetectLightboxArea::class)->first();
+        app()->call([$job, 'handle']);
+        $this->postJson($this->url().'/selection-mask', $input)->assertUnprocessable();
+        $other = $this->file();
+        $this->correct($other, ['signals' => ['lawn' => true]]);
+        $transport->shouldReceive('ready')->andReturn(true);
+        $this->postJson($this->url($other).'/selection-mask', ['tool' => 'green-grass', 'source_signature' =>
+            $this->getJson($this->url($other))->json('data.source.signature')])->assertAccepted();
+        $this->assertDatabaseCount('lightbox_ai_edits', 0);
+        Queue::assertPushed(\App\Jobs\DetectLightboxArea::class, 2);
+    }
+
+    public function test_expired_masks_get_a_new_generation_and_recent_missing_masks_reuse_the_completed_receipt(): void
+    {
+        $this->correct(extra: ['signals' => ['lawn' => true]]);
+        $input = ['tool' => 'green-grass', 'source_signature' => $this->getJson($this->url())->json('data.source.signature')];
+        $endpoint = $this->url().'/selection-mask';
+        $token = $this->postJson($endpoint, $input)->assertAccepted()->json('data.token');
+        $rows = DB::table('lightbox_area_selections');
+        $oldWorker = Queue::pushed(\App\Jobs\DetectLightboxArea::class)->first();
+        $disk = Storage::disk(LightboxAiEdit::DISK);
+        $oldPath = \App\Services\LightboxAi\EditAreaMasks::path($token);
+        $disk->put($oldPath, 'old selection');
+        $rows->where('token', $token)->update(['state' => 'ready', 'receipt' => 'old', 'updated_at' => now()->subDays(31)]);
+        $this->artisan('lightbox-ai:maintain')->assertSuccessful();
+        $disk->assertMissing($oldPath);
+        $new = $this->postJson($endpoint, $input)->assertAccepted()->json('data.token');
+        $this->assertNotSame($token, $new);
+        $this->postJson($endpoint, $input)->assertAccepted()->assertJsonPath('data.token', $new);
+        $this->getJson($endpoint.'?'.http_build_query($input + ['mask_token' => $token]))->assertStatus(409);
+        $this->assertDatabaseCount('lightbox_area_selections', 1);
+        Queue::assertPushed(\App\Jobs\DetectLightboxArea::class, 2);
+        $oldWorker->failed(null);
+        $this->assertDatabaseHas('lightbox_area_selections', ['token' => $new, 'state' => 'queued']);
+        DB::table('lightbox_area_selections')->where('token', $new)->update(['state' => 'ready', 'receipt' => 'confirmed-2']);
+        $this->postJson($endpoint, $input)->assertAccepted()->assertJsonPath('data.token', $new);
+        $this->assertDatabaseHas('lightbox_area_selections', ['token' => $new, 'state' => 'polling', 'receipt' => 'confirmed-2']);
+        $this->postJson($endpoint, $input)->assertAccepted();
+        Queue::assertPushed(\App\Jobs\DetectLightboxArea::class, 3);
+        $newPath = \App\Services\LightboxAi\EditAreaMasks::path($new);
+        $disk->put($newPath, 'restored selection');
+        touch($disk->path($newPath), now()->subDays(32)->timestamp);
+        DB::table('lightbox_area_selections')->where('token', $new)->update(['state' => 'ready', 'updated_at' => now()]);
+        $this->artisan('lightbox-ai:maintain')->assertSuccessful();
+        $disk->assertExists($newPath);
+    }
+
     public function test_eligibility_flags_scene_constraints_and_user_settings_are_enforced_before_reserving(): void
     {
         $url = $this->url();
@@ -125,6 +222,83 @@ class LightboxAiEditApiTest extends TestCase
         $this->getJson($url.$catalog['signature'])->assertForbidden();
         $this->assertDatabaseCount('lightbox_ai_edit_requests', 0);
         Queue::assertNotPushed(ProcessLightboxAiEdit::class);
+    }
+
+    public function test_history_thumbnails_are_private_bounded_and_support_existing_edits(): void
+    {
+        $this->correct();
+        $url = $this->url();
+        $id = $this->postJson($url, $this->request())->assertAccepted()->json('data.id');
+        $target = $url.'/'.$id.'/thumbnail';
+        $this->getJson($target)->assertConflict();
+        $disk = Storage::disk(LightboxAiEdit::DISK);
+        $image = imagecreatetruecolor(800, 400);
+        ob_start();
+        imagejpeg($image);
+        $disk->put('history-proof.jpg', ob_get_clean());
+        $edit = LightboxAiEdit::findOrFail($id);
+        $edit->update(['status' => 'ready', 'quota_state' => 'consumed', 'preview_path' => 'history-proof.jpg',
+            'preview_mime' => 'image/jpeg', 'expires_at' => now()->addDay()]);
+        $response = $this->get($target)->assertOk()->assertHeader('Content-Type', 'image/jpeg');
+        $this->assertStringContainsString('no-store', $response->headers->get('Cache-Control'));
+        $this->assertSame([256, 128], array_slice(getimagesizefromstring($response->getContent()), 0, 2));
+        $thumbnail = 'lightbox-edit-'.$id.'-thumbnail.jpg';
+        $disk->put($thumbnail, $response->getContent());
+        $this->get($target)->assertOk()->assertStreamedContent($disk->get($thumbnail));
+        $this->assertDatabaseCount('lightbox_ai_edit_requests', 1);
+        Sanctum::actingAs(User::factory()->create(['role' => 'client']));
+        $this->getJson($target)->assertNotFound();
+        Sanctum::actingAs($this->client);
+        $edit->update(['expires_at' => now()->subMinute()]);
+        $this->getJson($target)->assertGone();
+    }
+
+    public function test_batch_uses_each_approved_source_and_replays_the_same_private_jobs(): void
+    {
+        Queue::except(ProcessLightboxAiEdit::class);
+        $other = $this->file(['filename' => 'Kitchen.jpg']);
+        $entries = [];
+        foreach ([$this->file, $other] as $file) {
+            $this->correct($file);
+            $entries[] = ['file_id' => $file->id, 'source_version' => 1, 'source_signature' =>
+                $this->getJson($this->url($file))->assertOk()->json('data.source.signature'),
+                'idempotency_key' => (string) Str::uuid(), 'settings' => ['ratio' => '9:16']];
+        }
+        $url = '/api/shoots/'.$this->shoot->id.'/ai-edits/batch';
+        $payload = ['tool' => 'extend-vertically', 'photos' => $entries];
+        $first = $this->postJson($url, $payload)->assertAccepted()->assertJsonCount(2, 'data')->json('data');
+        $this->assertSame(array_column($entries, 'file_id'), array_column($first, 'file_id'));
+        $this->assertNotEquals($first[0]['job_id'], $first[1]['job_id']);
+        $this->postJson($url, $payload)->assertAccepted()->assertJsonPath('data', $first);
+        $this->assertDatabaseCount('lightbox_ai_edits', 2);
+        $this->assertDatabaseCount('lightbox_ai_edit_requests', 2);
+        $this->assertSame(2, DB::table('jobs')->where('queue', 'studio')->count());
+        $this->assertSame(['9:16','9:16'], LightboxAiEdit::all()->pluck('options.ratio')->all());
+    }
+
+    public function test_invalid_or_over_allowance_batch_rolls_back_earlier_jobs_and_queue_rows(): void
+    {
+        Queue::except(ProcessLightboxAiEdit::class);
+        $entries = [];
+        foreach ([$this->file, $this->file(['filename' => 'Hall.jpg'])] as $file) {
+            $this->correct($file);
+            $entries[] = ['file_id' => $file->id, 'source_version' => 1, 'source_signature' =>
+                $this->getJson($this->url($file))->assertOk()->json('data.source.signature'),
+                'idempotency_key' => (string) Str::uuid()];
+        }
+        $post = fn ($items) => $this->postJson('/api/shoots/'.$this->shoot->id.'/ai-edits/batch', ['tool' => 'golden-hour', 'photos' => $items]);
+        $stale = $entries;
+        $stale[1]['source_version']++;
+        $post($stale)->assertConflict();
+        $outside = $entries;
+        $outside[1]['file_id'] = $this->file(['shoot_id' => Shoot::factory()->create()->id])->id;
+        $post($outside)->assertNotFound();
+        $post([$entries[0], $entries[0]])->assertUnprocessable();
+        config(['lightbox-ai.tools.golden-hour.limits.free' => 1]);
+        $post($entries)->assertStatus(429);
+        $this->assertDatabaseCount('lightbox_ai_edits', 0);
+        $this->assertDatabaseCount('lightbox_ai_edit_requests', 0);
+        $this->assertSame(0, DB::table('jobs')->where('queue', 'studio')->count());
     }
 
     public function test_duplicate_requests_variations_and_reopens_share_only_the_intended_reservations(): void

@@ -69,9 +69,20 @@ class WorkspaceSceneClassifier
         return is_string($decoded['scene'] ?? null) ? $decoded['scene'] : null;
     }
 
-    private function geminiJson(#[\SensitiveParameter] string $data, #[\SensitiveParameter] string $key, string $prompt, array $schema, int $maxOutputTokens): ?array
+    /** Use the staging reviewer calibrated on furniture details, independently of the scene classifier model. */
+    public function inspectImages(#[\SensitiveParameter] array $images, string $prompt, array $schema, bool $confirm = false): ?array
     {
-        $model = config('studio_providers.scene_classifier.gemini_model', 'gemini-3.5-flash-lite');
+        if (! filled($key = config('studio_providers.scene_classifier.gemini_api_key'))) {
+            throw new StudioProviderException('Furniture quality review is unavailable.');
+        }
+        return $this->geminiJson($images, $key, $prompt, $schema, $confirm ? 512 : 3072, 'Inspect the original, staged result and detail views.',
+            $confirm ? 'MINIMAL' : 'HIGH', $confirm ? 'gemini-3.5-flash-lite' : config('studio_providers.scene_classifier.staging_review_model', 'gemini-3.1-pro-preview'));
+    }
+
+    private function geminiJson(#[\SensitiveParameter] string|array $data, #[\SensitiveParameter] string $key, string $prompt,
+        array $schema, int $maxOutputTokens, string $task = 'Return the photo scene type.', string $thinking = 'MINIMAL', ?string $model = null): ?array
+    {
+        $model ??= config('studio_providers.scene_classifier.gemini_model', 'gemini-3.5-flash-lite');
         if (! is_string($model) || ! preg_match('/^gemini-[a-z0-9.-]+$/', $model)) {
             throw new StudioProviderException('The Gemini photo type detection model is not configured correctly.');
         }
@@ -81,12 +92,13 @@ class WorkspaceSceneClassifier
                 ->post('https://generativelanguage.googleapis.com/v1beta/models/'.$model.':generateContent', [
                     'systemInstruction' => ['parts' => [['text' => $prompt]]],
                     'contents' => [['role' => 'user', 'parts' => [
-                        ['inlineData' => ['mimeType' => 'image/jpeg', 'data' => $data]],
-                        ['text' => 'Return the photo scene type.'],
+                        ...array_map(fn ($jpeg) => ['inlineData' => ['mimeType' => 'image/jpeg', 'data' => $jpeg]], (array) $data),
+                        ['text' => $task],
                     ]]],
                     'generationConfig' => [
+                        ...(is_array($data) ? ['temperature' => 0] : []),
                         'maxOutputTokens' => $maxOutputTokens,
-                        'thinkingConfig' => ['thinkingLevel' => 'MINIMAL'],
+                        'thinkingConfig' => ['thinkingLevel' => $thinking],
                         'responseMimeType' => 'application/json',
                         'responseJsonSchema' => $schema,
                     ],

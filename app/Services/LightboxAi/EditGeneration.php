@@ -108,11 +108,14 @@ class EditGeneration
         if (empty($credentials['api_key']) && ! $saved) throw new EnhancementInputException('The virtual staging account needs configuration.');
         $client = app()->makeWith(VirtualStagingAiClient::class, ['configuration' => $credentials]);
         $progress->verifyAccount('generation', $client->accountFingerprint());
+        $options = $progress->edit->options;
+        $normalized = VirtualStagingOptions::normalize(['roomType' => $options['room_type'], 'style' => $options['style'],
+            'removal' => 'off', 'addFurniture' => true, 'variationCount' => 1, 'watermark' => false]);
+        $config = VirtualStagingOptions::config($normalized, null, null);
         if (empty($saved['id'])) {
-            $options = $progress->edit->options;
-            $normalized = VirtualStagingOptions::normalize(['roomType' => $options['room_type'], 'style' => $options['style'],
-                'removal' => 'off', 'addFurniture' => true, 'variationCount' => 1, 'watermark' => false]);
-            $config = VirtualStagingOptions::config($normalized, null, null);
+            if ($progress->edit->recipe_version === StagingQualityReview::RECIPE && ! StagingQualityReview::configured()) {
+                throw new EnhancementInputException('Furniture quality review is unavailable. Your use was returned.');
+            }
             $input = $this->data(EditFiles::jpeg(EditFiles::disk()->get($source), 3072));
             $progress->begin('generation', 'virtualstagingai', 'v2', $client->accountFingerprint());
             $render = $client->createRender($input, $config, 1);
@@ -121,13 +124,33 @@ class EditGeneration
             $saved = $progress->get('generation');
         }
         $render = $client->render($saved['id']);
-        foreach ($render['variations']['items'] ?? [] as $variation) {
+        $variations = $render['variations']['items'] ?? [];
+        $receiptKey = 'generation';
+        if (StagingQualityReview::replacement($progress)) {
+            $receiptKey = 'staging_replacement';
+            $checkpoint = $progress->get($receiptKey);
+            if (! $checkpoint) {
+                // Only one variation on the original render. Save every existing ID before the request.
+                if (empty($saved['variation_id'])) throw new EnhancementInputException('The original furniture arrangement could not be identified. Your use was returned.');
+                $known = array_values(array_unique([$saved['variation_id'], ...array_column($variations, 'id')]));
+                $progress->write(['phase' => 'rendering']);
+                $progress->receipt($receiptKey, ['render_id' => $saved['id'], 'known' => $known]);
+                $client->createVariations($saved['id'], $config, 1);
+                return null;
+            }
+            $variations = array_values(array_filter($variations, fn ($variation) =>
+                ($variation['type'] ?? 'staging') === 'staging' && is_string($variation['id'] ?? null)
+                && ! in_array($variation['id'], $checkpoint['known'], true)));
+            if (count($variations) > 1) throw new EnhancementInputException('The replacement arrangement could not be identified. Your use was returned.');
+        }
+        foreach ($variations as $variation) {
             if (($variation['type'] ?? 'staging') !== 'staging') continue;
+            if (isset($progress->get($receiptKey)['variation_id']) && $progress->get($receiptKey)['variation_id'] !== ($variation['id'] ?? null)) continue;
             if (in_array($variation['status'] ?? '', ['error', 'deleted'], true)) throw new EnhancementInputException('The staging provider could not stage this room.');
             if (($variation['status'] ?? '') !== 'done') continue;
             $url = $variation['result']['url'] ?? $variation['result'][0]['url'] ?? null;
             if (! is_string($url)) throw new RuntimeException('The staged image is temporarily unavailable.');
-            $progress->confirm('generation', ['variation_id' => $variation['id']]);
+            $progress->confirm($receiptKey, ['variation_id' => $variation['id']]);
             return $client->download($url);
         }
         return null;

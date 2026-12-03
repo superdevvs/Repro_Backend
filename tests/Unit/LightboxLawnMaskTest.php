@@ -9,6 +9,16 @@ use Tests\TestCase;
 
 class LightboxLawnMaskTest extends TestCase
 {
+    public function test_private_selection_requests_disable_payload_history_and_limit_cdn_retention(): void
+    {
+        config(['services.fal.key' => 'qa-key']);
+        \Illuminate\Support\Facades\Http::fake(['queue.fal.run/*' => \Illuminate\Support\Facades\Http::response(['request_id' => 'qa-1'])]);
+        $receipt = (new LabMachineSegmentationTransport)->submit(LawnMask::payload('private-source', 'sky-replacement'), private: true);
+        $this->assertSame('received', $receipt['status']);
+        \Illuminate\Support\Facades\Http::assertSent(fn ($request) => $request->hasHeader('X-Fal-Store-IO', '0')
+            && $request->hasHeader('X-Fal-Object-Lifecycle-Preference', '{"expiration_duration_seconds":3600}') && $request['prompt'] === 'sky');
+    }
+
     public function test_confident_lawn_regions_are_combined_without_coloring_the_walk_between_them(): void
     {
         $fixture = function (int $left, int $right) {

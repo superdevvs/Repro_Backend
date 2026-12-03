@@ -839,13 +839,16 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/editing-tasks/{item}/submit', [\App\Http\Controllers\API\EditingTaskController::class, 'submit']);
     Route::post('/editing-dispatches/{dispatch}/retry', [\App\Http\Controllers\API\EditingTaskController::class, 'retry']);
     Route::get('/shoots/{shoot}/files/{file}/enhancement', [\App\Http\Controllers\API\MediaEnhancementController::class, 'show']);
+    Route::post('/shoots/{shoot}/ai-edits/batch', [\App\Http\Controllers\API\LightboxAiEditController::class, 'batch']);
     Route::prefix('/shoots/{shoot}/files/{file}/ai-edits')->controller(\App\Http\Controllers\API\LightboxAiEditController::class)->group(function () {
         Route::get('/', 'index');
         Route::post('/', 'store');
         Route::post('/scene', 'correct');
         Route::get('/selection-source', 'selectionSource');
+        Route::post('/selection-mask', 'selectionMask')->middleware('throttle:60,1');
+        Route::get('/selection-mask', 'selectionMask');
         Route::get('/{edit}', 'show')->whereNumber('edit');
-        Route::get('/{edit}/{asset}', 'asset')->whereNumber('edit')->whereIn('asset', ['original', 'preview', 'download']);
+        Route::get('/{edit}/{asset}', 'asset')->whereNumber('edit')->whereIn('asset', ['original', 'thumbnail', 'preview', 'download']);
         Route::post('/{edit}/publish', 'publish')->whereNumber('edit');
         Route::post('/{edit}/undo', 'undo')->whereNumber('edit');
     });

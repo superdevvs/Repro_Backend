@@ -16,6 +16,7 @@ class EditTools
         if (! $definition['enabled']) {
             return false;
         }
+        if ($id === 'virtual-staging' && ($definition['recipe_version'] ?? null) === StagingQualityReview::RECIPE && ! StagingQualityReview::configured()) return false;
         if (! EditRecipes::referencesReady($id, $scene)) {
             return false;
         }
@@ -43,7 +44,12 @@ class EditTools
     public function options(string $tool, array $input): array
     {
         $regions = null;
-        if (in_array($tool, ['declutter', 'virtual-staging', 'green-grass'], true)) {
+        $mask = null;
+        if (in_array($tool, EditAreaMasks::TOOLS, true) && array_key_exists('auto_mask', $input)) {
+            $mask = Validator::make($input, ['auto_mask' => ['required', 'string', 'regex:/\A[a-f0-9]{64}\z/D']])->validate()['auto_mask'];
+            unset($input['auto_mask']);
+        }
+        if (in_array($tool, ['declutter', 'virtual-staging', 'green-grass', 'sky-replacement'], true)) {
             if (array_key_exists('regions', $input) || $tool === 'declutter') {
                 $regions = $this->regions($input['regions'] ?? null);
             }
@@ -65,6 +71,7 @@ class EditTools
             Validator::make([$key => $value], [$key => ['required', 'string', Rule::in($choices[$key])]])->validate();
         }
         if ($regions !== null) $options['regions'] = $regions;
+        if ($mask !== null) $options['auto_mask'] = $mask;
         return $options;
     }
 
