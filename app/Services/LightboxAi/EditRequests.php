@@ -82,8 +82,8 @@ class EditRequests
             return $known;
         }
         if (isset($options['auto_mask'])) {
-            $sourceKey = EditAreaMasks::sourceKey($actor->id, $shoot->id, $canonical->id, $signature, $parent?->id, $tool);
-            abort_unless(EditAreaMasks::ready($sourceKey, $options['auto_mask']), 422,
+            $sourceKeys = EditAreaMasks::sourceKeys($actor->id, $shoot->id, $canonical->id, $signature, $parent?->id, $tool);
+            abort_unless(EditAreaMasks::ready($sourceKeys, $options['auto_mask']), 422,
                 'The automatic selection is unavailable for this source. Select the area again.');
         }
 

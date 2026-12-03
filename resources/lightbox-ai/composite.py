@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 from exterior import changed_fixtures, ellipse, illuminated_panes, open_sky, window_light
+from sky_matte import SKY_MATTE_VERSION, native_matte
 
 
 class Hold(Exception):
@@ -60,11 +61,15 @@ def features(image, size, mask=None):
     return cv2.SIFT_create(nfeatures=8000, contrastThreshold=.022).detectAndCompute(gray, mask)
 
 
-def scale_matrix(old_size, new_size):
-    return np.diag([new_size[0] / old_size[0], new_size[1] / old_size[1], 1.0])
+def scale_matrix(old_size, new_size, *, pixel_centers=False):
+    scale = np.diag([new_size[0] / old_size[0], new_size[1] / old_size[1], 1.0])
+    if pixel_centers:
+        # Pillow samples (x + .5) * scale - .5 during a resize.
+        scale[:2, 2] = (np.diag(scale)[:2] - 1) / 2
+    return scale
 
 
-def registration(source, guide, regions, lawn=None):
+def registration(source, guide, regions, lawn=None, *, pixel_centers=False):
     width, height = size = scaled_size(source.size, 1400)
     if abs(math.log((source.width / source.height) / (guide.width / guide.height))) > .035:
         raise Hold("alignment")
@@ -107,10 +112,18 @@ def registration(source, guide, regions, lawn=None):
     if (not cv2.isContourConvex(corners) or movement.max() > .055 * max(size)
             or np.any(np.abs(sides / original_sides - 1) > .085)):
         raise Hold("alignment")
-    return np.linalg.inv(scale_matrix(source.size, size)) @ H @ scale_matrix(guide.size, size)
+    source_to_work = scale_matrix(source.size, size, pixel_centers=pixel_centers)
+    guide_to_work = scale_matrix(guide.size, size, pixel_centers=pixel_centers)
+    return np.linalg.inv(source_to_work) @ H @ guide_to_work
 
 
-def compose_regions(source, guide, matrix, regions, selection=None):
+def inward_alpha(mask, feather):
+    padded = cv2.copyMakeBorder(mask, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+    distance = cv2.distanceTransform(padded, cv2.DIST_L2, 5)[1:-1, 1:-1]
+    return np.clip(distance / feather, 0, 1)
+
+
+def compose_regions(source, guide, matrix, regions, selection=None, *, soft=False):
     """Match original coordinates. Feather inward only; alpha outside is always zero."""
     source_out = source.copy()
     donor = np.asarray(guide)
@@ -135,10 +148,10 @@ def compose_regions(source, guide, matrix, regions, selection=None):
         mask = full_mask[start - top:end - top]
         if not mask.any():
             continue
-        padded = cv2.copyMakeBorder(mask, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
-        distance = cv2.distanceTransform(padded, cv2.DIST_L2, 5)[1:-1, 1:-1]
-        alpha = distance[y - start:bottom - start]
-        alpha = np.clip(alpha / feather, 0, 1)
+        if soft:
+            alpha = mask[y - start:bottom - start].astype(np.float32) / 255
+        else:
+            alpha = inward_alpha(mask, feather)[y - start:bottom - start]
         selected = alpha > 0
         if not selected.any():
             continue
@@ -252,6 +265,38 @@ def lawn_selection(size, regions, mask_path):
             return mask
     except (OSError, Image.DecompressionBombError):
         raise Hold("lawn") from None
+
+
+def read_sky_matte(mask_path, source_size):
+    """Older SAM receipts have no marker and continue down the binary selection path."""
+    if not mask_path:
+        return None
+    with Image.open(mask_path) as encoded:
+        version = encoded.info.get("lightbox_sky_matte")
+        if version is None:
+            return None
+        if (version != SKY_MATTE_VERSION or encoded.format != "PNG" or encoded.mode != "L"
+                or "transparency" in encoded.info or max(encoded.size) > 1600 or min(encoded.size) < 24
+                or abs(math.log((encoded.width / encoded.height) / (source_size[0] / source_size[1]))) > .01):
+            raise Hold("region")
+        return encoded.copy()
+
+
+def sky_selection(source, mask, regions):
+    matte = native_matte(source, mask)
+    if regions:
+        contours = points(regions, *source.size)
+        x, y, width, height = cv2.boundingRect(np.concatenate(contours))
+        binary = fill_union((height, width), contours, (-x, -y))
+        feather = max(1, min(8, round(max(source.size) / 650)))
+        for offset in range(0, height, 256):
+            bottom = min(offset + 256, height)
+            first, last = max(0, offset - feather - 2), min(height, bottom + feather + 2)
+            manual = inward_alpha(binary[first:last], feather)[offset-first:bottom-first]
+            box = (x, y+offset, x+width, y+bottom)
+            mixed = np.maximum(np.asarray(matte.crop(box)), np.rint(255 * manual).astype(np.uint8))
+            matte.paste(Image.fromarray(mixed), box)
+    return matte
 
 
 def turf_weight(rgb):
@@ -398,14 +443,19 @@ def main():
     sky = mode in ("sky", "sky-proof")
     if not sky and (mode not in ("regions", "lighting", "grass", "golden-exterior", "twilight-exterior") or (mode == "regions" and not regions)):
         raise Hold("region")
-    if sky and max(guide.size) < max(source.size):
+    mask_file = next(iter(mask_path), None)
+    matte = read_sky_matte(mask_file, source.size) if sky else None
+    if sky and max(guide.size) < max(source.size) and (mode == "sky-proof" or matte is None):
         source = source.resize(scaled_size(source.size, max(guide.size)), Image.Resampling.LANCZOS)
-    lawn = lawn_selection(source.size, regions, next(iter(mask_path), None)) if mode == "grass" or sky else None
+    if matte is not None:
+        selection = sky_selection(source, matte, regions)
+    else:
+        selection = lawn_selection(source.size, regions, mask_file) if mode == "grass" or sky else None
     if mode == "grass":
-        validate_lawn(lawn)
-    matrix = registration(source, guide, regions, lawn)
+        validate_lawn(selection)
+    matrix = registration(source, guide, regions, selection, pixel_centers=matte is not None)
     if mode == "regions" or sky:
-        result = compose_regions(source, guide, matrix, regions, lawn)
+        result = compose_regions(source, guide, matrix, regions, selection, soft=matte is not None)
         if mode == "sky-proof":
             # Keep a visible proof label even when the user's mask excludes the provider's watermark.
             label = Image.new("RGB", (142, 19), "#29252c")
@@ -414,7 +464,7 @@ def main():
             label = label.resize((size, max(16, round(size * 19 / 142))), Image.Resampling.LANCZOS)
             result.paste(label, ((result.width - label.width) // 2, max(0, result.height - label.height - 8)))
     elif mode == "grass":
-        result = compose_grass(source, guide, matrix, lawn)
+        result = compose_grass(source, guide, matrix, selection)
     elif mode in ("golden-exterior", "twilight-exterior"):
         result = compose_exterior(source, guide, matrix, mode == "twilight-exterior")
     else:

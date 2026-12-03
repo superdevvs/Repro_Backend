@@ -4,6 +4,12 @@ Enable the lightbox on a configured installation with `LIGHTBOX_AI_ENABLED=true`
 
 Automatic grass selection uses the existing fal SAM 3.1 transport. Only high-confidence lawn segments proceed to the Flare color edit. If the lawn is ambiguous, the user can mark it in the lightbox and preview it with a new request. A manual selection skips segmentation.
 
+### Provisioning or restoring automatic sky selection
+
+Run `bash scripts/deploy/install-lightbox-sky-model.sh` from the backend checkout as the deployment account on each host running the lightbox worker. The installer fetches the pinned U²-Net model, verifies its SHA-256, and atomically installs the weights and upstream MIT notice under `/var/www/backend/storage/app/private/lightbox-models/`. Keep that directory on persistent private storage. The deployment account owns it, and the `www-data` group can read it.
+
+To restore offline, run `bash scripts/deploy/install-lightbox-sky-model.sh --source /path/to/backup/skyseg.onnx`. The installer applies the same verification and reuses an existing verified copy. To move it, set `LIGHTBOX_AI_SKY_MODEL_PATH` to the new absolute ONNX filename for both the installer shell and Laravel, then refresh the configuration cache and restart the lightbox workers. Use a dedicated model directory that the deployment account can create, or one it owns with group `www-data` and mode `2750`. The worker loads the model with the configured media Python interpreter and OpenCV DNN.
+
 The queue worker calls `EditComposite::regions` for registered source-space polygons and `EditComposite::lighting` for Golden Hour interiors. Both return RGB PNGs at the oriented source dimensions. Polygons contain normalized `[x, y]` vertices, with the origin at the top left. Overlapping polygons are combined.
 
 Install Python 3 with NumPy, Pillow and OpenCV with SIFT on the queue worker. The service uses `lightbox-ai.composite_python` when configured, then the existing `iguide-lab.staging_support_python_path` setting (`IGUIDE_LAB_STAGING_SUPPORT_PYTHON`), then the local Python executable. There are no model downloads or network requests. Temporary files are private to the process and removed after composition. The production staging-support Python already supplies these packages.

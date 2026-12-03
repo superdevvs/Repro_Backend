@@ -174,6 +174,37 @@ class LightboxAiRenderTest extends TestCase
         $this->assertCount(1, Http::recorded(fn ($r) => $r->method() === 'POST'));
     }
 
+    public static function skyOutputSizes(): array
+    {
+        return [[true, false], [true, true], [false, true]];
+    }
+
+    #[DataProvider('skyOutputSizes')]
+    public function test_soft_sky_matte_advertises_native_export_size_separately_from_proof_size(bool $soft, bool $cachedProof): void
+    {
+        $edit = $this->row('sky-replacement', ['sky' => 'CLEAR', 'auto_mask' => str_repeat('e', 64)]);
+        $png = imagecreatetruecolor(64, 48);
+        ob_start(); imagepng($png); $proof = ob_get_clean();
+        $chunk = fn ($name, $content) => pack('N', strlen($content)).$name.$content.pack('N', crc32($name.$content));
+        $matte = "\x89PNG\r\n\x1a\n".$chunk('IHDR', pack('NNCCCCC', 128, 96, 8, 0, 0, 0, 0))
+            .($soft ? $chunk('tEXt', "lightbox_sky_matte\x001") : '')
+            .$chunk('IDAT', gzcompress(str_repeat("\0".str_repeat("\x80", 128), 96))).$chunk('IEND', '');
+        EditFiles::put(EditFiles::path($edit->id, 'area.png'), $matte);
+        if ($cachedProof) {
+            EditFiles::put(EditFiles::path($edit->id, 'proof.jpg'), EditFiles::jpeg($proof));
+        } else {
+            $this->fakeProviders();
+            $this->mock(\App\Services\LightboxAi\EditComposite::class)->shouldReceive('sky')->once()
+                ->withArgs(fn ($source, $guide, $regions, $mask, $isProof) => $mask === $matte && $isProof)->andReturn($proof);
+        }
+        $this->advance($edit);
+        $edit->refresh();
+        $this->assertSame('ready', $edit->status, $edit->error ?? '');
+        $this->assertEquals($soft ? [128, 96] : [64, 48], [$edit->width, $edit->height]);
+        $this->assertSame([64, 48], [$edit->provider_state['review_width'], $edit->provider_state['review_height']]);
+        if ($cachedProof) Http::assertNothingSent();
+    }
+
     public function test_unavailable_reference_fails_before_a_paid_request(): void
     {
         $this->assertFalse(EditRecipes::referencesReady('twilight'));

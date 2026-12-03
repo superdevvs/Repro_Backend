@@ -14,9 +14,11 @@ class EditAreaMasks
 {
     public const TOOLS = ['green-grass', 'sky-replacement'];
 
-    public static function sourceKey(int $actor, int $shoot, int $file, string $signature, ?int $parent, string $tool): string
+    /** The first key receives new reservations. Older keys only resolve an explicitly retained token. */
+    public static function sourceKeys(int $actor, int $shoot, int $file, string $signature, ?int $parent, string $tool): array
     {
-        return hash('sha256', json_encode(['sam-3.1-v1', $actor, $shoot, $file, $signature, $parent, $tool], JSON_THROW_ON_ERROR));
+        $versions = $tool === 'sky-replacement' ? ['sky-u2net-matte-v1', 'sam-3.1-v1'] : ['sam-3.1-v1'];
+        return array_map(fn ($version) => hash('sha256', json_encode([$version, $actor, $shoot, $file, $signature, $parent, $tool], JSON_THROW_ON_ERROR)), $versions);
     }
 
     public static function path(string $token): string
@@ -24,9 +26,9 @@ class EditAreaMasks
         return 'lightbox-area-'.$token.'.png';
     }
 
-    public static function ready(string $sourceKey, string $token): bool
+    public static function ready(array $sourceKeys, string $token): bool
     {
-        return DB::table('lightbox_area_selections')->where('source_key', $sourceKey)->where('token', $token)->where('state', 'ready')->exists()
+        return DB::table('lightbox_area_selections')->whereIn('source_key', $sourceKeys)->where('token', $token)->where('state', 'ready')->exists()
             && EditFiles::disk()->exists(self::path($token));
     }
 
@@ -34,11 +36,11 @@ class EditAreaMasks
     {
         $token = $edit->options['auto_mask'] ?? null;
         if (! $token) return null;
-        $sourceKey = self::sourceKey($edit->actor_id, $edit->shoot_id, $edit->shoot_file_id, $edit->source_signature, $edit->parent_id, $edit->tool);
+        $sourceKeys = self::sourceKeys($edit->actor_id, $edit->shoot_id, $edit->shoot_file_id, $edit->source_signature, $edit->parent_id, $edit->tool);
         $disk = EditFiles::disk();
         $snapshot = EditFiles::path($edit->id, 'area.png');
         if (! $disk->exists($snapshot)) {
-            if (! self::ready($sourceKey, $token)) throw new EnhancementInputException('The automatic selection has expired. Select an area again.');
+            if (! self::ready($sourceKeys, $token)) throw new EnhancementInputException('The automatic selection has expired. Select an area again.');
             EditFiles::put($snapshot, $disk->get(self::path($token)));
         }
         return $disk->get($snapshot);
@@ -62,7 +64,7 @@ class EditAreaMasks
 
     public function reserve(User $actor, Shoot $shoot, ShootFile $file, string $signature, ?int $parent, string $tool, bool $previewReserved = false): string
     {
-        $sourceKey = self::sourceKey($actor->id, $shoot->id, $file->id, $signature, $parent, $tool);
+        [$sourceKey] = self::sourceKeys($actor->id, $shoot->id, $file->id, $signature, $parent, $tool);
         $rows = DB::table('lightbox_area_selections')->where('source_key', $sourceKey);
         $row = (clone $rows)->first();
         if ($this->reusable($row)) return $row->token;
@@ -70,7 +72,8 @@ class EditAreaMasks
             User::whereKey($actor->id)->lockForUpdate()->firstOrFail();
             $row = (clone $rows)->lockForUpdate()->first();
             if ($this->reusable($row)) return $row->token;
-            abort_unless(app(LabMachineSegmentationTransport::class)->ready(), 503, 'Automatic selection is unavailable. You can mark the area manually.');
+            $available = $tool === 'sky-replacement' ? app(SkyMask::class)->ready() : app(LabMachineSegmentationTransport::class)->ready();
+            abort_unless($available, 503, 'Automatic selection is unavailable. You can mark the area manually.');
             $allowance = app(EditAllowance::class);
             $period = $allowance->period($actor);
             $balance = $allowance->balances($actor, $period)[$tool];
@@ -94,6 +97,7 @@ class EditAreaMasks
     private function reusable(?object $row): bool
     {
         if (! $row || $row->state === 'expired') return false;
+        if ($row->tool === 'sky-replacement' && $row->state === 'failed') return false;
         return $row->state !== 'ready' || EditFiles::disk()->exists(self::path($row->token));
     }
 }

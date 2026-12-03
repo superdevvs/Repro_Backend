@@ -4,8 +4,6 @@ namespace App\Services\LightboxAi;
 
 use App\Exceptions\EnhancementInputException;
 use RuntimeException;
-use Symfony\Component\Process\ExecutableFinder;
-use Symfony\Component\Process\Process;
 
 class EditComposite
 {
@@ -75,13 +73,6 @@ class EditComposite
     {
         EditFiles::dimensions($source);
         EditFiles::dimensions($guide);
-        $finder = new ExecutableFinder;
-        $python = config('lightbox-ai.composite_python') ?: config('iguide-lab.staging_support_python_path')
-            ?: $finder->find(PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3');
-        if (! $python) {
-            throw new RuntimeException('The photo composition runtime is unavailable.');
-        }
-
         $scratch = sys_get_temp_dir().DIRECTORY_SEPARATOR.'lightbox-composite-'.bin2hex(random_bytes(12));
         if (! mkdir($scratch, 0700)) {
             throw new RuntimeException('The photo composition workspace is unavailable.');
@@ -99,11 +90,7 @@ class EditComposite
                     throw new RuntimeException('The private composition input could not be saved.');
                 }
             }
-            $process = new Process([$python, '-E', '-B', resource_path('lightbox-ai/composite.py'), $mode, ...$files], $scratch, [
-                'PYTHONDONTWRITEBYTECODE' => '1',
-                'OMP_NUM_THREADS' => '1', 'OPENBLAS_NUM_THREADS' => '1', 'MKL_NUM_THREADS' => '1',
-            ], null, 180);
-            $process->run();
+            $process = EditPython::run('composite.py', [$mode, ...$files], $scratch, 180);
             if (! $process->isSuccessful()) {
                 $error = trim($process->getOutput());
                 $reason = match ($error) {

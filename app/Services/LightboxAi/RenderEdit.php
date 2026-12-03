@@ -106,7 +106,16 @@ class RenderEdit
             if ($reviewStaging && ! app(StagingQualityReview::class)->accept($progress, $disk->get($source), $output)) return false;
             EditFiles::put($full, $output);
         }
-        [$width, $height] = getimagesize($disk->path($full));
+        [$reviewWidth, $reviewHeight] = getimagesize($disk->path($full));
+        $width = $reviewWidth;
+        $height = $reviewHeight;
+        if ($sky && ! empty($edit->options['auto_mask'])) {
+            // The frozen matte survives expiry of the interactive selection and retries after the proof was written.
+            $snapshot = $disk->path(EditFiles::path($edit->id, 'area.png'));
+            if (is_file($snapshot) && SkyMask::marked((string) file_get_contents($snapshot, false, null, 0, 128))) {
+                [$width, $height] = getimagesize($disk->path($source));
+            }
+        }
         if (! $disk->exists($preview)) EditFiles::put($preview, EditFiles::jpeg($disk->get($full), 1600));
         $thumbnail = EditFiles::path($edit->id, 'thumbnail.jpg');
         if (! $disk->exists($thumbnail)) EditFiles::put($thumbnail, EditFiles::jpeg($disk->get($preview), EditFiles::THUMBNAIL_EDGE));
@@ -114,7 +123,7 @@ class RenderEdit
         $progress->write(['status' => 'ready', 'phase' => 'ready', 'preview_path' => $preview,
             'result_path' => $sky ? null : $clean, 'width' => $width, 'height' => $height,
             'preview_mime' => 'image/jpeg', 'result_mime' => $lossless || $selectedSky ? 'image/png' : 'image/jpeg', 'expires_at' => now()->addDays(30),
-            'provider_state' => array_replace($edit->provider_state ?? [], ['review_width' => $width, 'review_height' => $height]),
+            'provider_state' => array_replace($edit->provider_state ?? [], ['review_width' => $reviewWidth, 'review_height' => $reviewHeight]),
             'error' => null, 'quota_state' => 'consumed']);
         return true;
     }

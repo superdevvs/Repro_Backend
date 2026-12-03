@@ -4,7 +4,7 @@ namespace App\Jobs;
 
 use App\Models\{Shoot, ShootFile, User};
 use App\Services\IguideLab\LabMachineSegmentationTransport;
-use App\Services\LightboxAi\{EditAreaMasks, EditFiles, EditRequests, EditSources, LawnMask};
+use App\Services\LightboxAi\{EditAreaMasks, EditFiles, EditRequests, EditSources, LawnMask, SkyMask};
 use App\Support\LockedWrite;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -33,7 +33,7 @@ class DetectLightboxArea implements ShouldQueue
             ->where('state', $expected)->update($fields + ['updated_at' => now()]), 'lightbox-area.worker');
     }
 
-    public function handle(EditRequests $edits, EditSources $sources, LabMachineSegmentationTransport $transport, LawnMask $masks): void
+    public function handle(EditRequests $edits, EditSources $sources, LabMachineSegmentationTransport $transport, LawnMask $masks, SkyMask $sky): void
     {
         $token = $this->token;
         $lock = Cache::store('database')->lock('lightbox:area:'.$token, $this->timeout + 30);
@@ -55,6 +55,10 @@ class DetectLightboxArea implements ShouldQueue
             if ($row->state === 'queued') {
                 $path = $parent ? $parent->preview_path : $sources->prepare($this->shoot, $signature, $members);
                 abort_unless($path && $disk->exists($path), 422);
+                if ($this->tool === 'sky-replacement') {
+                    $this->detectSky($sky, $path, $source);
+                    return;
+                }
                 $photo = EditFiles::jpeg($disk->get($path), 1600);
                 [$width, $height] = EditFiles::dimensions($photo);
                 abort_unless(hash_equals($this->signature, $source()[2]) && $transport->ready(), 409);
@@ -80,6 +84,34 @@ class DetectLightboxArea implements ShouldQueue
             $this->failed(null);
         } finally {
             $lock->release();
+        }
+    }
+
+    private function detectSky(SkyMask $sky, string $path, callable $source): void
+    {
+        // One model per host cluster keeps simultaneous requests within the Studio worker memory budget.
+        $slot = Cache::store('database')->lock('lightbox:sky-matte:inference', SkyMask::TIMEOUT + 60);
+        if (! $slot->get()) { $this->release(4); return; }
+        try {
+            $jpeg = EditFiles::jpeg(EditFiles::disk()->get($path), 1600);
+            try {
+                $png = $sky->detect($jpeg);
+            } catch (\RuntimeException $e) {
+                if ($this->attempts() < 3) throw $e;
+                report($e);
+                $this->update(['state' => 'failed'], 'queued');
+                return;
+            }
+            abort_unless(hash_equals($this->signature, $source()[2]), 409);
+            if ($png === null) {
+                $this->update(['state' => 'no_sky'], 'queued');
+                return;
+            }
+            [$width, $height] = EditFiles::dimensions($png);
+            EditFiles::put(EditAreaMasks::path($this->token), $png);
+            $this->update(['state' => 'ready', 'width' => $width, 'height' => $height], 'queued');
+        } finally {
+            $slot->release();
         }
     }
 

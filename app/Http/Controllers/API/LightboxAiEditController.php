@@ -74,13 +74,19 @@ class LightboxAiEditController extends Controller
             abort_if(! $entry['enabled'] && $entry['remaining'] > 0, 503, 'This edit is unavailable.');
             $token = $masks->reserve($actor, $shoot, $canonical, $signature, $parent?->id, $tool);
         } else {
-            $sourceKey = EditAreaMasks::sourceKey($actor->id, $shoot->id, $canonical->id, $signature, $parent?->id, $tool);
-            $token = \Illuminate\Support\Facades\DB::table('lightbox_area_selections')->where('source_key', $sourceKey)->value('token');
-            abort_if(! $token, 404);
-            abort_if(isset($input['mask_token']) && ! hash_equals($token, $input['mask_token']), 409, 'This selection changed. Select the area again.');
+            $sourceKeys = EditAreaMasks::sourceKeys($actor->id, $shoot->id, $canonical->id, $signature, $parent?->id, $tool);
+            $rows = \Illuminate\Support\Facades\DB::table('lightbox_area_selections');
+            if (isset($input['mask_token'])) {
+                $token = (clone $rows)->whereIn('source_key', $sourceKeys)->where('token', $input['mask_token'])->value('token');
+                abort_if(! $token && $rows->whereIn('source_key', $sourceKeys)->exists(), 409, 'This selection changed. Select the area again.');
+            } else {
+                $token = $rows->where('source_key', $sourceKeys[0])->value('token');
+            }
+            abort_unless($token, 404);
         }
         $state = \Illuminate\Support\Facades\DB::table('lightbox_area_selections')->where('token', $token)->value('state');
         abort_if(! $state, 404);
+        abort_if($state === 'no_sky', 422, 'No sky could be selected confidently. Mark the sky manually.');
         abort_if(in_array($state, ['failed', 'unconfirmed', 'expired'], true), 422, 'Automatic selection could not be confirmed. Mark the area manually.');
         $ready = $state === 'ready';
         $headers = ['Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff'];

@@ -4,7 +4,7 @@ namespace Tests\Feature;
 
 use App\Jobs\{DetectLightboxScene, ProcessLightboxAiEdit};
 use App\Models\{LightboxAiEdit, ListingStudioSubscription, Shoot, ShootFile, User};
-use App\Services\LightboxAi\EditAllowance;
+use App\Services\LightboxAi\{EditAllowance, EditAreaMasks, EditFiles, EditSources, SkyMask};
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\{Queue, Storage};
 use Illuminate\Support\Str;
@@ -64,9 +64,11 @@ class LightboxAiEditApiTest extends TestCase
         return $extra + ['idempotency_key' => (string) Str::uuid(), 'source_version' => 1, 'tool' => 'golden-hour'];
     }
 
-    public function test_automatic_sky_selection_recovers_one_receipt_and_binds_the_mask_to_actor_source_and_tool(): void
+    public function test_local_sky_selection_runs_once_and_binds_the_mask_to_actor_source_and_tool(): void
     {
-        config(['services.autoenhance.api_key' => 'qa-auto', 'lightbox-ai.tools.sky-replacement.limits.free' => 1]);
+        config(['services.autoenhance.api_key' => 'qa-auto', 'services.fal.key' => '', 'lightbox-ai.tools.sky-replacement.limits.free' => 1]);
+        $sky = $this->mock(SkyMask::class);
+        $sky->shouldReceive('ready')->andReturn(true);
         $this->correct(extra: ['signals' => ['sky' => true, 'lawn' => true]]);
         $signature = $this->getJson($this->url())->json('data.source.signature');
         $input = ['source_signature' => $signature, 'tool' => 'sky-replacement'];
@@ -83,13 +85,12 @@ class LightboxAiEditApiTest extends TestCase
         \App\Services\LightboxAi\EditFiles::put('source.png', $png);
         $this->mock(\App\Services\LightboxAi\EditSources::class)->shouldReceive('prepare')->once()->andReturn('source.png');
         $transport = $this->mock(\App\Services\IguideLab\LabMachineSegmentationTransport::class);
-        $transport->shouldReceive('ready')->andReturn(true);
-        $transport->shouldReceive('submit')->once()->withArgs(fn ($args) => $args['prompt'] === 'sky')->andReturn(['status' => 'received', 'providerRequestId' => 'receipt-1']);
-        $transport->shouldReceive('poll')->twice()->with('receipt-1')->andReturn(null, ['status' => 'completed',
-            'result' => ['masks' => [['url' => 'safe-mask']], 'scores' => [.94]]]);
-        $transport->shouldReceive('mask')->once()->with('safe-mask')->andReturn($png);
+        $transport->shouldNotReceive('submit', 'poll', 'mask');
+        $sky->shouldReceive('detect')->once()->andReturn($png);
         $job = Queue::pushed(\App\Jobs\DetectLightboxArea::class)->first();
         for ($i = 0; $i < 4; $i++) app()->call([$job, 'handle']);
+        $this->assertSame($png, EditFiles::disk()->get(EditAreaMasks::path($token)));
+        $this->assertDatabaseHas('lightbox_area_selections', ['token' => $token, 'receipt' => null, 'account' => null, 'width' => 100, 'height' => 80]);
         $this->get($endpoint.'?'.http_build_query($input))->assertOk()->assertHeader('Content-Type', 'image/png');
         $this->postJson($this->url(), $this->request(['tool' => 'green-grass', 'settings' => ['auto_mask' => $token]]))->assertUnprocessable();
         $this->postJson($this->url(), $this->request(['tool' => 'sky-replacement', 'settings' => ['auto_mask' => $token]]))->assertAccepted();
@@ -103,6 +104,76 @@ class LightboxAiEditApiTest extends TestCase
         Sanctum::actingAs($this->client);
         $this->file->update(['content_version' => 2]);
         $this->getJson($endpoint.'?'.http_build_query($input))->assertStatus(409);
+    }
+
+    public function test_existing_sky_receipt_finishes_and_its_edit_keeps_the_frozen_mask_after_a_new_selection(): void
+    {
+        config(['services.autoenhance.api_key' => 'qa-auto']);
+        $this->correct(extra: ['signals' => ['sky' => true]]);
+        $signature = $this->getJson($this->url())->json('data.source.signature');
+        $tool = 'sky-replacement';
+        $endpoint = $this->url().'/selection-mask';
+        $input = ['source_signature' => $signature, 'tool' => $tool];
+        $oldToken = bin2hex(random_bytes(32));
+        $legacyKey = hash('sha256', json_encode(['sam-3.1-v1', $this->client->id, $this->shoot->id, $this->file->id, $signature, null, $tool]));
+        DB::table('lightbox_area_selections')->insert([
+            'source_key' => $legacyKey, 'token' => $oldToken, 'actor_id' => $this->client->id, 'tool' => $tool,
+            'state' => 'polling', 'receipt' => 'paid-before-deploy', 'account' => hash('sha256', 'fixture-key'), 'width' => 100, 'height' => 80,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $image = imagecreatetruecolor(100, 80);
+        imagefilledrectangle($image, 0, 0, 99, 29, 0xffffff);
+        ob_start(); imagepng($image); $png = ob_get_clean();
+        $transport = $this->mock(\App\Services\IguideLab\LabMachineSegmentationTransport::class);
+        $transport->shouldNotReceive('submit');
+        $transport->shouldReceive('poll')->once()->with('paid-before-deploy')->andReturn(['status' => 'completed',
+            'result' => ['masks' => [['url' => 'legacy-mask']], 'scores' => [.94]]]);
+        $transport->shouldReceive('mask')->once()->with('legacy-mask')->andReturn($png);
+        $job = new \App\Jobs\DetectLightboxArea($this->client->id, $this->shoot->id, $this->file->id, $signature, null, $tool, $oldToken);
+        app()->call([$job, 'handle']);
+        $this->mock(SkyMask::class)->shouldReceive('ready')->once()->andReturn(true);
+        $newToken = $this->postJson($endpoint, $input)->assertAccepted()->json('data.token');
+        $this->assertNotSame($oldToken, $newToken);
+        $this->get($endpoint.'?'.http_build_query($input + ['mask_token' => $oldToken]))->assertOk()->assertHeader('Content-Type', 'image/png');
+        $editId = $this->postJson($this->url(), $this->request(['tool' => $tool, 'settings' => ['auto_mask' => $oldToken]]))->assertAccepted()->json('data.id');
+        $edit = LightboxAiEdit::findOrFail($editId);
+        $frozen = EditAreaMasks::forEdit($edit);
+        $this->assertSame(EditFiles::disk()->get(EditAreaMasks::path($oldToken)), $frozen);
+        DB::table('lightbox_area_selections')->where('token', $oldToken)->delete();
+        EditFiles::disk()->delete(EditAreaMasks::path($oldToken));
+        $this->assertSame($frozen, EditAreaMasks::forEdit($edit));
+    }
+
+    public function test_sky_model_unavailable_and_empty_selection_allow_manual_recovery_without_spending_quota(): void
+    {
+        config(['services.autoenhance.api_key' => 'qa-auto', 'lightbox-ai.sky_model_path' => null]);
+        $this->correct(extra: ['signals' => ['sky' => true]]);
+        $signature = $this->getJson($this->url())->json('data.source.signature');
+        $endpoint = $this->url().'/selection-mask';
+        $input = ['source_signature' => $signature, 'tool' => 'sky-replacement'];
+        $this->postJson($endpoint, $input)->assertStatus(503);
+        $sky = $this->mock(SkyMask::class);
+        $sky->shouldReceive('ready')->once()->andReturn(true);
+        $sky->shouldReceive('detect')->once()->andReturn(null);
+        $this->postJson($endpoint, $input)->assertAccepted();
+        $image = imagecreatetruecolor(100, 80);
+        ob_start(); imagejpeg($image); $photo = ob_get_clean();
+        EditFiles::put('source.jpg', $photo);
+        $this->mock(EditSources::class)->shouldReceive('prepare')->andReturn('source.jpg');
+        $job = Queue::pushed(\App\Jobs\DetectLightboxArea::class)->first();
+        $slot = \Illuminate\Support\Facades\Cache::store('database')->lock('lightbox:sky-matte:inference', 60);
+        $this->assertTrue($slot->get());
+        try {
+            app()->call([$job, 'handle']);
+            $this->assertDatabaseHas('lightbox_area_selections', ['state' => 'queued']);
+        } finally {
+            $slot->release();
+        }
+        app()->call([$job, 'handle']);
+        $this->getJson($endpoint.'?'.http_build_query($input))->assertUnprocessable()->assertJsonPath('message', 'No sky could be selected confidently. Mark the sky manually.');
+        $this->postJson($endpoint, $input)->assertUnprocessable();
+        Queue::assertPushed(\App\Jobs\DetectLightboxArea::class, 1);
+        $this->assertDatabaseCount('lightbox_ai_edits', 0);
     }
 
     public function test_ambiguous_selection_is_never_resubmitted_and_a_different_source_can_be_selected_without_spending_edit_credits(): void

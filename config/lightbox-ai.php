@@ -27,5 +27,6 @@ foreach ([
 return [
     'enabled' => (bool) env('LIGHTBOX_AI_ENABLED', false),
     'composite_python' => env('LIGHTBOX_AI_COMPOSITE_PYTHON'),
+    'sky_model_path' => env('LIGHTBOX_AI_SKY_MODEL_PATH', storage_path('app/private/lightbox-models/skyseg.onnx')),
     'tools' => $tools,
 ];
