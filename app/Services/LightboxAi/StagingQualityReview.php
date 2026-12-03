@@ -91,7 +91,7 @@ For each rejection identify an unambiguous visible physical contradiction or cha
 PROMPT;
         $prompt .= "\nRequested room: ".($options['room_type'] ?? '').'. Requested style: '.($options['style'] ?? '').'.';
         if ($reviewStyle) {
-            $prompt .= "\nTrace the visible seat, frame and supports in the staged half of each crop. A seat attached to a coherent frame is usable."
+            $prompt .= "\nTrace the visible load-bearing seat, frame and supports in the staged half of each crop. With a thin metal chair, check whether the opening inside the seat perimeter is actually filled by material: a continuous view of the floor, wall or desk through the outline is evidence of a missing seat."
                 .' Before reporting a missing leg, locate the claimed unsupported corner in the complete staged view and check whether a leg, runner, or frame already reaches the floor there.'
                 .' Missing a leg in one partial crop alone is insufficient evidence of breakage.'
                 .' Compare the complete original and staged wall for duplicated fixtures. In an ordinary living room, two distinct televisions placed side by side on the same wall facing the same seating area are a material staging error if at least one was generated.'
@@ -109,6 +109,11 @@ PROMPT;
             'floor_and_room' => ['type' => 'string', 'enum' => ['preserved', 'material_or_geometry_changed', 'uncertain']],
             'finding' => ['type' => 'string'], 'verdict' => ['type' => 'string', 'enum' => ['pass', 'reject', 'uncertain']],
         ], 'required' => ['seating', 'floor_and_room', 'finding', 'verdict'], 'additionalProperties' => false];
+        if ($reviewStyle) {
+            $schema['properties']['detail_box'] = ['type' => 'array', 'items' => ['type' => 'integer']];
+            $schema['required'][] = 'detail_box';
+            $prompt .= ' For a defect, give its bounding box in the complete staged view as [top, left, bottom, right], with coordinates from 0 to 1000. Return an empty box when passing.';
+        }
         if ($reviewStyle && ($options['room_type'] ?? null) === 'living') {
             $wall = (clone $image)->crop($width, max(1, (int) ceil($height * .60)), 0, (int) floor($height * .08));
             $images[] = base64_encode((string) $wall->toJpeg(92));
@@ -119,11 +124,36 @@ PROMPT;
             $schema['properties']['wall_screens'] = ['type' => 'string', 'enum' => ['no_added_duplicate', 'added_duplicate', 'unclear']];
             $schema['required'][] = 'wall_screens';
         }
-        $assessment = $this->finding($this->vision->inspectImages($images, $prompt, $schema));
+        $first = $this->vision->inspectImages($images, $prompt, $schema);
+        $assessment = $this->finding($first);
+        // One replacement is justified when the review identifies both unusable seating and altered architecture.
+        if ($reviewStyle && $assessment === 'broken_seating' && $first['verdict'] === 'reject'
+            && ($first['floor_and_room'] ?? null) === 'material_or_geometry_changed') return 'reject';
         if (! $reviewStyle && $assessment === 'broken_seating') return 'reject';
         if (in_array($assessment, ['pass', 'uncertain'], true)) return $assessment;
         // A crop can hide a chair support or fixture. Independently confirm defects before ordering a replacement.
-        $confirmation = $this->finding($this->vision->inspectImages($images, $prompt, $schema, true));
+        $box = $first['detail_box'] ?? null;
+        if ($reviewStyle && is_array($box) && count($box) === 4 && count(array_filter($box, 'is_int')) === 4 && min($box) >= 0 && max($box) <= 1000) {
+            [$top, $left, $bottom, $right] = array_values($box);
+            if ($top < $bottom && $left < $right) {
+                $x = (int) floor(max(0, $left - 25) * $width / 1000);
+                $y = (int) floor(max(0, $top - 25) * $height / 1000);
+                $w = (int) ceil(min(1000, $right + 25) * $width / 1000) - $x;
+                $h = (int) ceil(min(1000, $bottom + 25) * $height / 1000) - $y;
+                foreach ([$before, $image] as $view) {
+                    $detail = (clone $view)->crop($w, $h, $x, $y)->scale(width: 800, height: 800);
+                    $images[] = base64_encode((string) $detail->toJpeg(92));
+                }
+                $prompt .= ' The last two views show the same area enlarged, first ORIGINAL and then STAGED. Evaluate that area first. Inspect the actual load-bearing seating surface and compare exposed floor materials at the identical location before deciding.';
+            }
+        }
+        $second = $this->vision->inspectImages($images, $prompt, $schema, true);
+        // A confirming reviewer can clear every structured check without adding a prose finding.
+        if ($reviewStyle && ($second['verdict'] ?? null) === 'pass' && ($second['finding'] ?? null) === ''
+            && ($second['detail_box'] ?? null) === [] && in_array($second['seating'] ?? null, ['usable', 'none'], true)
+            && ($second['floor_and_room'] ?? null) === 'preserved'
+            && (! isset($schema['properties']['wall_screens']) || ($second['wall_screens'] ?? null) === 'no_added_duplicate')) return 'pass';
+        $confirmation = $this->finding($second);
         if ($confirmation === 'pass') return 'pass';
         return ($confirmation === $assessment || (! $reviewStyle && $confirmation === 'broken_seating')) ? 'reject' : 'uncertain';
     }

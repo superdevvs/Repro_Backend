@@ -553,10 +553,11 @@ class LightboxAiRenderTest extends TestCase
     public function test_staging_confirms_a_reported_missing_chair_leg_before_replacing_the_new_draft(): void
     {
         $vision = $this->mock(\App\Services\Studio\WorkspaceSceneClassifier::class);
-        $suspected = ['seating' => 'missing_surface_or_broken', 'floor_and_room' => 'preserved',
+        $suspected = ['seating' => 'missing_surface_or_broken', 'floor_and_room' => 'preserved', 'detail_box' => [500, 600, 915, 950],
             'verdict' => 'reject', 'finding' => 'Front leg appears to be missing.'];
         $vision->shouldReceive('inspectImages')->once()->ordered()->andReturn($suspected);
-        $vision->shouldReceive('inspectImages')->once()->ordered()->withArgs(fn ($images, $prompt, $schema, $confirm) => $confirm)
+        $vision->shouldReceive('inspectImages')->once()->ordered()->withArgs(fn ($images, $prompt, $schema, $confirm) =>
+            $confirm && count($images) === 8 && str_contains($prompt, 'first ORIGINAL and then STAGED'))
             ->andReturn(['seating' => 'usable', 'floor_and_room' => 'preserved', 'verdict' => 'pass',
                 'finding' => 'The front leg is visible beneath the rattan frame.']);
         $review = app(\App\Services\LightboxAi\StagingQualityReview::class);
@@ -564,6 +565,27 @@ class LightboxAiRenderTest extends TestCase
         $this->assertSame('pass', $review->inspect($this->jpeg, $this->jpeg, $options));
         $vision->shouldReceive('inspectImages')->once()->ordered()->andReturn($suspected);
         $this->assertSame('reject', $review->inspect($this->jpeg, $this->jpeg, $options, false));
+    }
+
+    public function test_reported_missing_seat_and_changed_fixed_floor_together_trigger_replacement(): void
+    {
+        $vision = $this->mock(\App\Services\Studio\WorkspaceSceneClassifier::class);
+        $vision->shouldReceive('inspectImages')->once()->andReturn(['seating' => 'missing_surface_or_broken',
+            'floor_and_room' => 'material_or_geometry_changed', 'finding' => 'The open metal chair has no seat and wood replaces carpet under the desk.',
+            'detail_box' => [578, 768, 770, 948], 'verdict' => 'reject']);
+        $this->assertSame('reject', app(\App\Services\LightboxAi\StagingQualityReview::class)
+            ->inspect($this->jpeg, $this->jpeg, ['style' => 'luxury', 'room_type' => 'kids_room']));
+    }
+
+    public function test_a_confirmed_clean_living_room_needs_no_written_defect_explanation(): void
+    {
+        $vision = $this->mock(\App\Services\Studio\WorkspaceSceneClassifier::class);
+        $vision->shouldReceive('inspectImages')->once()->ordered()->andReturn(['seating' => 'usable', 'floor_and_room' => 'material_or_geometry_changed',
+            'finding' => 'The floor vent might be missing.', 'detail_box' => [745, 145, 775, 205], 'verdict' => 'reject']);
+        $vision->shouldReceive('inspectImages')->once()->ordered()->andReturn(['seating' => 'usable', 'floor_and_room' => 'preserved',
+            'finding' => '', 'detail_box' => [], 'wall_screens' => 'no_added_duplicate', 'verdict' => 'pass']);
+        $this->assertSame('pass', app(\App\Services\LightboxAi\StagingQualityReview::class)
+            ->inspect($this->jpeg, $this->jpeg, ['style' => 'scandinavian', 'room_type' => 'living']));
     }
 
     private function file(int $id): ShootFile
