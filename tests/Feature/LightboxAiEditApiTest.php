@@ -64,6 +64,40 @@ class LightboxAiEditApiTest extends TestCase
         return $extra + ['idempotency_key' => (string) Str::uuid(), 'source_version' => 1, 'tool' => 'golden-hour'];
     }
 
+    public function test_lighting_lawn_and_sky_styles_are_validated_and_reserved_by_look(): void
+    {
+        config(['services.autoenhance.api_key' => 'fixture-auto']);
+        $this->correct(extra: ['signals' => ['daylight' => true, 'lawn' => true, 'sky' => true]]);
+        $url = $this->url();
+        $catalog = collect($this->getJson($url)->assertOk()->json('data.tools'))->keyBy('id');
+        $tests = ['green-grass' => ['natural', 'spring', 'deep', 'sunlit'], 'twilight' => ['classic', 'blue-hour', 'rose', 'indigo'],
+            'golden-hour' => ['classic', 'honey', 'peach', 'soft'], 'sky-replacement' => ['CLEAR', 'LOW_CLOUD', 'HIGH_CLOUD', 'LOW_CLOUD_LOW_SAT']];
+        foreach ($tests as $tool => $styles) {
+            config(['lightbox-ai.tools.'.$tool.'.limits.free' => 8]);
+            $this->assertSame($styles, array_column($catalog[$tool]['styles'], 'value'));
+            $field = $tool === 'sky-replacement' ? 'sky' : 'style';
+            $base = $this->request(['tool' => $tool]);
+            $default = $this->postJson($url, $base)->assertAccepted()->json('data.id');
+            $ids = [];
+            foreach ($styles as $index => $style) {
+                $input = $this->request(['tool' => $tool, 'settings' => [$field => $style]]);
+                $response = $this->postJson($url, $input)->assertAccepted();
+                $ids[] = $response->json('data.id');
+                if ($index === 0) {
+                    $this->assertSame($default, $ids[0]);
+                    $this->postJson($url, ['settings' => [$field => $style]] + $base)->assertAccepted()->assertJsonPath('data.id', $default);
+                } else {
+                    $response->assertJsonPath('data.settings.'.$field, $style);
+                    $this->postJson($url, ['settings' => [$field => $style]] + $base)->assertConflict();
+                }
+            }
+            $this->assertCount(4, array_unique($ids));
+            $this->postJson($url, $this->request(['tool' => $tool, 'settings' => [$field => 'unsupported']]))->assertUnprocessable();
+        }
+        $this->assertDatabaseCount('lightbox_ai_edits', 16);
+        Queue::assertPushed(ProcessLightboxAiEdit::class, 16);
+    }
+
     public function test_local_sky_selection_runs_once_and_binds_the_mask_to_actor_source_and_tool(): void
     {
         config(['services.autoenhance.api_key' => 'qa-auto', 'services.fal.key' => '', 'lightbox-ai.tools.sky-replacement.limits.free' => 1]);
@@ -253,6 +287,35 @@ class LightboxAiEditApiTest extends TestCase
         $this->getJson($url)->assertNotFound();
     }
 
+    public function test_extend_can_be_reserved_before_any_scene_lookup(): void
+    {
+        $url = $this->url();
+        $this->postJson($url, $this->request(['tool' => 'extend-vertically', 'settings' => ['ratio' => '9:16']]))
+            ->assertAccepted()->assertJsonPath('data.settings.ratio', '9:16');
+        Queue::assertNotPushed(DetectLightboxScene::class);
+        $catalog = $this->getJson($url)->assertOk()->assertJsonPath('data.scene.status', 'pending');
+        $this->assertSame(['extend-vertically'], $catalog->json('data.scene.tools'));
+        $this->assertTrue(collect($catalog->json('data.tools'))->firstWhere('id', 'extend-vertically')['enabled']);
+    }
+
+    public function test_featured_staging_styles_and_existing_furniture_choices_are_accepted(): void
+    {
+        $url = $this->url();
+        config(['studio_providers.scene_classifier.gemini_api_key' => 'fixture', 'studio_providers.virtualstagingai.api_key' => 'fixture',
+            'lightbox-ai.tools.virtual-staging.limits.free' => 10]);
+        $catalog = $this->postJson($url.'/scene', ['scene' => 'interior', 'signals' => ['emptyRoom' => true]])->assertOk();
+        $staging = collect($catalog->json('data.tools'))->firstWhere('id', 'virtual-staging');
+        $this->assertSame(['modern', 'scandinavian', 'midcentury', 'coastal'], array_column($staging['styles'], 'value'));
+        foreach ($staging['styles'] as $look) $this->assertNotEmpty($look['description']);
+        $default = $this->postJson($url, $this->request(['tool' => 'virtual-staging']))->assertAccepted()
+            ->assertJsonPath('data.settings.style', 'modern')->json('data.id');
+        foreach (array_keys(\App\Services\Studio\VirtualStagingOptions::STYLES) as $style) {
+            $response = $this->postJson($url, $this->request(['tool' => 'virtual-staging', 'settings' => ['style' => $style]]))
+                ->assertAccepted()->assertJsonPath('data.settings.style', $style);
+            if ($style === 'modern') $response->assertJsonPath('data.id', $default);
+        }
+    }
+
     public function test_region_shapes_and_scene_routing_are_validated_before_reservation(): void
     {
         $url = $this->url();
@@ -350,9 +413,8 @@ class LightboxAiEditApiTest extends TestCase
         $other = $this->file(['filename' => 'Kitchen.jpg']);
         $entries = [];
         foreach ([$this->file, $other] as $file) {
-            $this->correct($file);
             $entries[] = ['file_id' => $file->id, 'source_version' => 1, 'source_signature' =>
-                $this->getJson($this->url($file))->assertOk()->json('data.source.signature'),
+                $this->getJson($this->url($file))->assertOk()->assertJsonPath('data.scene.status', 'pending')->json('data.source.signature'),
                 'idempotency_key' => (string) Str::uuid(), 'settings' => ['ratio' => '9:16']];
         }
         $url = '/api/shoots/'.$this->shoot->id.'/ai-edits/batch';

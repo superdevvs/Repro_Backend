@@ -113,7 +113,7 @@ class EditGeneration
             'removal' => 'off', 'addFurniture' => true, 'variationCount' => 1, 'watermark' => false]);
         $config = VirtualStagingOptions::config($normalized, null, null);
         if (empty($saved['id'])) {
-            if ($progress->edit->recipe_version === StagingQualityReview::RECIPE && ! StagingQualityReview::configured()) {
+            if (StagingQualityReview::appliesTo($progress->edit->recipe_version) && ! StagingQualityReview::configured()) {
                 throw new EnhancementInputException('Furniture quality review is unavailable. Your use was returned.');
             }
             $input = $this->data(EditFiles::jpeg(EditFiles::disk()->get($source), 3072));

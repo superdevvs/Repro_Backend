@@ -21,7 +21,7 @@ class EditComposite
     }
 
     /** Apply the guide's grass color only on photographed, selected turf. */
-    public function grass(string $sourceBytes, string $guideBytes, array $regions = [], ?string $maskBytes = null): string
+    public function grass(string $sourceBytes, string $guideBytes, array $regions = [], ?string $maskBytes = null, ?string $style = null): string
     {
         if ($regions !== []) {
             $this->validateRegions($regions);
@@ -31,7 +31,7 @@ class EditComposite
         if ($maskBytes !== null && (strlen($maskBytes) > 100 * 1024 * 1024 || ! str_starts_with($maskBytes, "\x89PNG\r\n\x1a\n"))) {
             throw new EnhancementInputException('The automatic lawn selection is invalid. Select the lawn area again.');
         }
-        return $this->compose('grass', $sourceBytes, $guideBytes, $regions, $maskBytes);
+        return $this->compose('grass', $sourceBytes, $guideBytes, $regions, $maskBytes, $style);
     }
 
     public function sky(string $source, string $render, array $regions, ?string $mask, bool $proof): string
@@ -64,18 +64,18 @@ class EditComposite
     }
 
     /** Transfer registered, spatially varying illumination onto the source RGB detail. */
-    public function lighting(string $sourceBytes, string $guideBytes): string
+    public function lighting(string $sourceBytes, string $guideBytes, ?string $style = null): string
     {
-        return $this->compose('lighting', $sourceBytes, $guideBytes, []);
+        return $this->compose('lighting', $sourceBytes, $guideBytes, [], style: $style);
     }
 
     /** Keep the guide's exterior lighting and restore registered architectural detail. */
-    public function exteriorLighting(string $sourceBytes, string $guideBytes, bool $twilight): string
+    public function exteriorLighting(string $sourceBytes, string $guideBytes, bool $twilight, ?string $style = null): string
     {
-        return $this->compose($twilight ? 'twilight-exterior' : 'golden-exterior', $sourceBytes, $guideBytes, []);
+        return $this->compose($twilight ? 'twilight-exterior' : 'golden-exterior', $sourceBytes, $guideBytes, [], style: $style);
     }
 
-    private function compose(string $mode, string $source, string $guide, array $regions, ?string $mask = null): string
+    private function compose(string $mode, string $source, string $guide, array $regions, ?string $mask = null, ?string $style = null): string
     {
         EditFiles::dimensions($source);
         EditFiles::dimensions($guide);
@@ -96,7 +96,9 @@ class EditComposite
                     throw new RuntimeException('The private composition input could not be saved.');
                 }
             }
-            $process = EditPython::run('composite.py', [$mode, ...$files], $scratch, 180);
+            $arguments = [$mode, ...$files];
+            if ($style !== null) array_push($arguments, '--style', $style);
+            $process = EditPython::run('composite.py', $arguments, $scratch, 180);
             if (! $process->isSuccessful()) {
                 $error = trim($process->getOutput());
                 $reason = match ($error) {

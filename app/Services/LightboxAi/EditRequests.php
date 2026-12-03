@@ -89,8 +89,10 @@ class EditRequests
                 'The automatic selection is unavailable for this source. Select the area again.');
         }
 
-        // Scene eligibility reads cached classification. An unclassified source may queue one classification.
-        $scene = $this->scenes->catalog($actor, $shoot, $canonical, $members, $signature, $parent);
+        // Outpainting depends on the source and target dimensions, so it can start before classification.
+        $scene = $tool === 'extend-vertically'
+            ? $this->scenes->present('pending', [], $parent, $canonical)
+            : $this->scenes->catalog($actor, $shoot, $canonical, $members, $signature, $parent);
         if ($tool === 'golden-hour') {
             $options['source_scene'] = $scene['scene'];
             $identity = hash('sha256', json_encode([$identity, $scene['scene']], JSON_THROW_ON_ERROR));

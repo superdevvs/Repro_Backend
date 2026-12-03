@@ -36,7 +36,7 @@ class RenderEdit
         }
         $sky = $edit->tool === 'sky-replacement';
         $declutter = $edit->tool === 'declutter' && $edit->recipe_version === EditRecipes::DECLUTTER;
-        $reviewStaging = $edit->tool === 'virtual-staging' && $edit->recipe_version === StagingQualityReview::RECIPE;
+        $reviewStaging = $edit->tool === 'virtual-staging' && StagingQualityReview::appliesTo($edit->recipe_version);
         $v2 = $edit->recipe_version === 'lightbox-v2' || $reviewStaging;
         $regions = $edit->options['regions'] ?? [];
         $selectedSky = $sky && ($regions || ! empty($edit->options['auto_mask']));
@@ -94,11 +94,12 @@ class RenderEdit
                 if ($lighting || $exterior || $mask || $grass) {
                     $original = $disk->get($source);
                     $composite = app(EditComposite::class);
+                    $style = $edit->options['style'] ?? null;
                     $bytes = match (true) {
                         $declutter => $composite->declutter($original, $bytes, $regions),
-                        $grass => $composite->grass($original, $bytes, $regions, $lawn),
-                        $lighting => $composite->lighting($original, $bytes),
-                        $exterior => $composite->exteriorLighting($original, $bytes, $edit->tool === 'twilight'),
+                        $grass => $composite->grass($original, $bytes, $regions, $lawn, $style),
+                        $lighting => $composite->lighting($original, $bytes, $style),
+                        $exterior => $composite->exteriorLighting($original, $bytes, $edit->tool === 'twilight', $style),
                         default => $composite->regions($original, $bytes, $regions),
                     };
                 }

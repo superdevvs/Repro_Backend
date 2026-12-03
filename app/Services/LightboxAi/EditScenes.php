@@ -54,7 +54,6 @@ class EditScenes
         $signals = $result['signals'] ?? [];
         $choices = $scene === 'interior' ? ['virtual-staging' => 'emptyRoom', 'declutter' => 'clutter', 'golden-hour' => 'daylight']
             : ($scene === 'exterior' ? ['green-grass' => 'lawn', 'twilight' => 'daylight', 'sky-replacement' => 'sky', 'golden-hour' => 'daylight'] : []);
-        if ($choices) $choices['extend-vertically'] = 'portraitSuitable';
         $applied = $parent?->lineage ?? data_get($source?->ai_editing_metadata, 'lineage', []);
         if ($source?->treatment) $applied[] = str_replace('_', '-', $source->treatment);
         $tools = [];
@@ -63,6 +62,7 @@ class EditScenes
             if (in_array($name, ['twilight', 'golden-hour'], true) && array_intersect($applied, ['twilight', 'golden-hour'])) continue;
             $tools[] = $name;
         }
+        if (! in_array('extend-vertically', $applied, true)) $tools[] = 'extend-vertically';
         $suggestions = array_values(array_filter($tools, fn ($tool) => config("lightbox-ai.tools.{$tool}.enabled", false)));
 
         return ['status' => $status, 'scene' => $scene, 'signals' => $signals, 'tools' => $tools, 'suggestions' => array_slice($suggestions, 0, 2)];

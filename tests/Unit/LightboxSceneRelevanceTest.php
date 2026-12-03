@@ -15,14 +15,18 @@ class LightboxSceneRelevanceTest extends TestCase
         $outside = ['scene' => 'exterior', 'signals' => ['lawn' => true, 'daylight' => true, 'sky' => true]];
         $this->assertSame(['green-grass', 'twilight'], $service->present('ready', $outside, null)['suggestions']);
         $child = new LightboxAiEdit(['lineage' => ['green-grass', 'golden-hour']]);
-        $this->assertSame(['sky-replacement'], $service->present('ready', $outside, $child)['tools']);
+        $this->assertSame(['sky-replacement', 'extend-vertically'], $service->present('ready', $outside, $child)['tools']);
         $published = new ShootFile(['ai_editing_metadata' => ['lineage' => ['green-grass', 'twilight']]]);
-        $this->assertSame(['sky-replacement'], $service->present('ready', $outside, null, $published)['tools']);
+        $this->assertSame(['sky-replacement', 'extend-vertically'], $service->present('ready', $outside, null, $published)['tools']);
         foreach (['interior', 'unknown', 'exterior'] as $scene) {
-            $this->assertSame([], $service->present('ready', ['scene' => $scene], null)['tools']);
+            $this->assertSame(['extend-vertically'], $service->present('ready', ['scene' => $scene, 'signals' => ['portraitSuitable' => false]], null)['tools']);
         }
         $inside = ['scene' => 'interior', 'signals' => ['emptyRoom' => true, 'sky' => true, 'daylight' => true]];
-        $this->assertSame(['virtual-staging', 'golden-hour'], $service->present('ready', $inside, null)['tools']);
-        $this->assertSame(['golden-hour'], $service->present('ready', $inside, new LightboxAiEdit(['lineage' => ['virtual-staging']]))['tools']);
+        $this->assertSame(['virtual-staging', 'golden-hour', 'extend-vertically'], $service->present('ready', $inside, null)['tools']);
+        $this->assertSame(['golden-hour', 'extend-vertically'], $service->present('ready', $inside, new LightboxAiEdit(['lineage' => ['virtual-staging']]))['tools']);
+        foreach (['pending', 'unavailable', 'manual'] as $status) {
+            $this->assertSame(['extend-vertically'], $service->present($status, [], null)['tools']);
+        }
+        $this->assertSame([], $service->present('unavailable', [], new LightboxAiEdit(['lineage' => ['extend-vertically']]))['tools']);
     }
 }

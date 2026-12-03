@@ -93,6 +93,10 @@ class LightboxAiRenderTest extends TestCase
         return [
             ['twilight', [], EditRecipes::FLARE, 'image/png'],
             ['green-grass', ['regions' => $regions], EditRecipes::FLARE, 'image/png'],
+            ['green-grass', ['regions' => $regions, 'style' => 'deep'], EditRecipes::FLARE, 'image/png'],
+            ['twilight', ['style' => 'indigo'], EditRecipes::FLARE, 'image/png'],
+            ['golden-hour', ['source_scene' => 'interior', 'style' => 'peach'], EditRecipes::FLARE, 'image/png'],
+            ['golden-hour', ['source_scene' => 'exterior', 'style' => 'honey'], EditRecipes::NANO_21, 'image/png'],
             ['golden-hour', ['source_scene' => 'interior'], EditRecipes::FLARE, 'image/png'],
             ['golden-hour', ['source_scene' => 'exterior'], EditRecipes::NANO_21, 'image/png'],
             ['declutter', ['regions' => $regions], EditGeneration::NANO, 'image/png'],
@@ -118,8 +122,10 @@ class LightboxAiRenderTest extends TestCase
                 isset($options['regions']) => 'regions',
                 default => 'lighting',
             };
-            $composite->shouldReceive($method)->once()->withArgs(function ($original, $native, $regions = null, $automaticMask = null) use ($options) {
-                if (isset($options['regions'])) $this->assertSame($options['regions'], $regions);
+            $composite->shouldReceive($method)->once()->withArgs(function ($original, $native, $regionsOrStyle = null, $automaticMask = null, $style = null) use ($options, $method) {
+                if (isset($options['regions'])) $this->assertSame($options['regions'], $regionsOrStyle);
+                if ($method === 'grass') $this->assertSame($options['style'] ?? null, $style);
+                if ($method === 'lighting') $this->assertSame($options['style'] ?? null, $regionsOrStyle);
                 $this->assertNull($automaticMask);
                 $this->assertNotEmpty($original); $this->assertNotEmpty($native);
                 return true;
@@ -127,7 +133,8 @@ class LightboxAiRenderTest extends TestCase
         }
         if ($tool === 'twilight' || ($options['source_scene'] ?? null) === 'exterior') {
             $this->mock(\App\Services\LightboxAi\EditComposite::class)->shouldReceive('exteriorLighting')->once()
-                ->withArgs(fn ($source, $guide, $twilight) => $source !== '' && $guide === $this->png && $twilight === ($tool === 'twilight'))
+                ->withArgs(fn ($source, $guide, $twilight, $style) => $source !== '' && $guide === $this->png
+                    && $twilight === ($tool === 'twilight') && $style === ($options['style'] ?? null))
                 ->andReturn($this->png);
         }
         $this->advance($edit); $this->advance($edit);
@@ -376,12 +383,17 @@ class LightboxAiRenderTest extends TestCase
         $this->assertCount(2, Http::recorded(fn ($r) => $r->method() === 'POST'));
     }
 
-    public function test_previous_autoenhance_version_emits_legacy_sky_fields(): void
+    public function test_all_native_sky_styles_reach_the_provider_in_its_versioned_field(): void
     {
-        $payload = EditAutoenhance::payload('sky-replacement', ['sky' => 'LOW_CLOUD'], '2026-06-01');
-        $this->assertTrue($payload['sky_replacement']);
-        $this->assertSame('LOW_CLOUD', $payload['cloud_type']);
-        $this->assertArrayNotHasKey('restage', $payload);
+        foreach (['CLEAR', 'LOW_CLOUD', 'HIGH_CLOUD', 'LOW_CLOUD_LOW_SAT'] as $sky) {
+            $old = EditAutoenhance::payload('sky-replacement', ['sky' => $sky], '2026-06-01');
+            $this->assertTrue($old['sky_replacement']);
+            $this->assertSame($sky, $old['cloud_type']);
+            $this->assertArrayNotHasKey('restage', $old);
+            $new = EditAutoenhance::payload('sky-replacement', ['sky' => $sky], '2026-09-02');
+            $this->assertSame($sky, $new['restage']['sky']);
+            $this->assertArrayNotHasKey('cloud_type', $new);
+        }
     }
 
     private function fakeProviders(): void
@@ -502,6 +514,24 @@ class LightboxAiRenderTest extends TestCase
         $reviewer->shouldReceive('inspectImages')->once()->ordered()->withArgs(fn ($images, $prompt, $schema, $confirm) => $confirm === true)
             ->andReturn(['verdict' => 'pass', 'finding' => 'A rug is on the original flooring.', 'seating' => 'usable', 'floor_and_room' => 'preserved']);
         $this->assertSame('pass', app(\App\Services\LightboxAi\StagingQualityReview::class)->inspect($this->jpeg, $this->jpeg, ['room_type' => 'living', 'style' => 'modern']));
+    }
+
+    public function test_staging_reviews_the_featured_furniture_style_only_on_the_new_recipe(): void
+    {
+        $class = \App\Services\LightboxAi\StagingQualityReview::class;
+        $vision = $this->mock(\App\Services\Studio\WorkspaceSceneClassifier::class);
+        $pass = ['verdict' => 'pass', 'finding' => 'Room and furniture are consistent.', 'seating' => 'usable', 'floor_and_room' => 'preserved'];
+        $review = app($class);
+        foreach ($class::STYLE_NOTES as $style => $cue) {
+            $vision->shouldReceive('inspectImages')->once()->withArgs(fn ($images, $prompt) => str_contains($prompt, $cue)
+                && str_contains($prompt, 'two distinct televisions') && str_contains($prompt, 'claimed unsupported corner'))->andReturn($pass);
+            $this->assertSame('pass', $review->inspect($this->jpeg, $this->jpeg, ['style' => $style, 'room_type' => 'living']));
+        }
+        $vision->shouldReceive('inspectImages')->once()->withArgs(fn ($images, $prompt) => ! str_contains($prompt, 'Typical furniture cues')
+            && ! str_contains($prompt, 'two distinct televisions'))->andReturn($pass);
+        $this->assertSame('pass', $review->inspect($this->jpeg, $this->jpeg, ['style' => 'coastal'], false));
+        $this->assertTrue($class::appliesTo('lightbox-staging-v3'));
+        $this->assertFalse($class::appliesTo('lightbox-v2'));
     }
 
     private function file(int $id): ShootFile

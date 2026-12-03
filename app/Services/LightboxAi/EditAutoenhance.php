@@ -18,13 +18,13 @@ class EditAutoenhance
     public static function payload(string $tool, array $options, string $apiVersion): array
     {
         $preset = $tool === 'twilight' ? 'listing-ready' : $tool;
-        $options = match ($tool) {
+        $enhanceOptions = match ($tool) {
             'twilight' => ['enhanceType' => 'neutral'],
-            'sky-replacement' => ['cloudType' => $options['sky'] ?? 'CLEAR'],
             default => [],
         };
-        $payload = PhotoPresetOptions::autoenhance($preset, $options);
+        $payload = PhotoPresetOptions::autoenhance($preset, $enhanceOptions);
         if ($tool === 'sky-replacement') {
+            $payload['cloud_type'] = $options['sky'] ?? 'CLEAR';
             $payload['lens_correction'] = false;
             $payload['perspective_correction'] = false;
         }

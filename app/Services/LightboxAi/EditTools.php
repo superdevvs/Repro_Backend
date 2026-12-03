@@ -9,6 +9,14 @@ use Illuminate\Validation\ValidationException;
 
 class EditTools
 {
+    /** The first choice is the established look for edits saved before styles were introduced. */
+    private const STYLES = [
+        'green-grass' => ['natural' => 'Natural green', 'spring' => 'Spring lawn', 'deep' => 'Deep emerald', 'sunlit' => 'Sunlit meadow'],
+        'twilight' => ['classic' => 'Classic dusk', 'blue-hour' => 'Blue hour', 'rose' => 'Rose dusk', 'indigo' => 'Deep indigo'],
+        'golden-hour' => ['classic' => 'Classic golden hour', 'honey' => 'Honey light', 'peach' => 'Peach glow', 'soft' => 'Soft late sun'],
+        'sky-replacement' => ['CLEAR' => 'Clear blue', 'LOW_CLOUD' => 'Soft clouds', 'HIGH_CLOUD' => 'Vivid clouds', 'LOW_CLOUD_LOW_SAT' => 'Muted clouds'],
+    ];
+
     public function __construct(private StudioProviderSettings $providers) {}
 
     public function available(string $id, array $definition, array $credentials, ?string $scene = null): bool
@@ -16,7 +24,7 @@ class EditTools
         if (! $definition['enabled']) {
             return false;
         }
-        if ($id === 'virtual-staging' && ($definition['recipe_version'] ?? null) === StagingQualityReview::RECIPE && ! StagingQualityReview::configured()) return false;
+        if ($id === 'virtual-staging' && StagingQualityReview::appliesTo($definition['recipe_version'] ?? null) && ! StagingQualityReview::configured()) return false;
         if (! EditRecipes::referencesReady($id, $scene)) {
             return false;
         }
@@ -34,9 +42,18 @@ class EditTools
                 default => null,
             };
             $quotaExhausted = $reason === null && $balances[$id]['remaining'] === 0;
+            $styles = [];
+            if ($id === 'virtual-staging') {
+                foreach (StagingQualityReview::STYLE_NOTES as $value => $description) {
+                    $styles[] = ['value' => $value, 'label' => VirtualStagingOptions::STYLES[$value], 'description' => $description];
+                }
+            }
+            foreach (self::STYLES[$id] ?? [] as $value => $label) {
+                $styles[] = ['value' => $value, 'label' => $label];
+            }
             $tools[] = ['id' => $id, 'label' => $definition['label'], 'recipe_version' => $definition['recipe_version'],
                 'enabled' => $reason === null && ! $quotaExhausted, 'reason' => $quotaExhausted ? 'No previews remaining.' : $reason,
-                'quota_exhausted' => $quotaExhausted] + $balances[$id];
+                'quota_exhausted' => $quotaExhausted, 'styles' => $styles] + $balances[$id];
         }
 
         return $tools;
@@ -59,17 +76,23 @@ class EditTools
         $defaults = match ($tool) {
             'virtual-staging' => ['room_type' => 'living', 'style' => 'modern'],
             'extend-vertically' => ['ratio' => '4:5'],
-            'sky-replacement' => ['sky' => 'CLEAR'],
+            'sky-replacement' => ['sky' => array_key_first(self::STYLES[$tool])],
+            'green-grass', 'twilight', 'golden-hour' => ['style' => array_key_first(self::STYLES[$tool])],
             default => [],
         };
         if (array_diff_key($input, $defaults)) {
             throw ValidationException::withMessages(['settings' => 'Choose a supported setting for this edit.']);
         }
         $options = array_replace($defaults, $input);
-        $choices = ['room_type' => array_keys(VirtualStagingOptions::ROOMS), 'style' => array_keys(VirtualStagingOptions::STYLES),
-            'ratio' => ['4:5', '9:16'], 'sky' => ['CLEAR', 'LOW_CLOUD', 'HIGH_CLOUD']];
+        $choices = ['room_type' => array_keys(VirtualStagingOptions::ROOMS),
+            'style' => array_keys(self::STYLES[$tool] ?? VirtualStagingOptions::STYLES),
+            'ratio' => ['4:5', '9:16'], 'sky' => array_keys(self::STYLES['sky-replacement'])];
         foreach ($options as $key => $value) {
             Validator::make([$key => $value], [$key => ['required', 'string', Rule::in($choices[$key])]])->validate();
+        }
+        // An explicit default and an older request without style must reuse the same reservation.
+        if (isset(self::STYLES[$tool], $options['style']) && $options['style'] === $defaults['style']) {
+            unset($options['style']);
         }
         if ($regions !== null) $options['regions'] = $regions;
         if ($mask !== null) $options['auto_mask'] = $mask;

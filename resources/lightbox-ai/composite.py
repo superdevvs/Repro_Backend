@@ -1,4 +1,5 @@
 """Local, queue-only Lightbox composition. Requires Pillow, NumPy and OpenCV with SIFT."""
+import argparse
 import json
 import math
 import sys
@@ -8,6 +9,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 from exterior import changed_fixtures, ellipse, illuminated_panes, open_sky, window_light
+from preset_styles import GOLDEN, GRASS, TWILIGHT, finish_lighting
 from sky_matte import SKY_MATTE_VERSION, native_matte
 
 
@@ -400,7 +402,7 @@ def validate_lawn(mask):
         raise Hold("lawn")
 
 
-def compose_grass(source, guide, matrix, lawn):
+def compose_grass(source, guide, matrix, lawn, style="natural"):
     size = scaled_size(source.size, 1800)
     base = np.array(source.resize(size, Image.Resampling.LANCZOS))
     guide_size = scaled_size(guide.size, 1800)
@@ -422,6 +424,12 @@ def compose_grass(source, guide, matrix, lawn):
     delta[:, :, 0] = np.clip(.69 * delta[:, :, 0], -24, 15)
     delta[:, :, 1] = np.clip(1.04 * delta[:, :, 1], -39, 0)
     delta[:, :, 2] = np.clip(delta[:, :, 2], -21, 17)
+    if style != "natural":
+        scale, offset = GRASS[style]
+        adjustment = delta * (np.float32(scale) - 1) + np.float32(offset)
+        # Taper additional colour on already bright blades, preserving sun reflections.
+        headroom = np.clip((95 - sl[:, :, 0]) / 35, .25, 1)
+        delta += adjustment * headroom[:, :, None]
     # An isolated surface which the guide cannot confirm as grass retains its source appearance.
     delta *= np.clip(weight / .16, 0, 1)[:, :, None]
     result = source.copy()
@@ -512,15 +520,27 @@ def compose_exterior(source, guide, matrix, twilight):
 
 
 def main():
-    mode, source_file, guide_file, region_file, output, *mask_path = sys.argv[1:]
+    parser = argparse.ArgumentParser()
+    for name in ("mode", "source", "guide", "regions", "output"):
+        parser.add_argument(name)
+    parser.add_argument("mask", nargs="?")
+    parser.add_argument("--style")
+    args = parser.parse_args()
+    mode = args.mode
+    looks = {"grass": ("natural", GRASS), "lighting": ("classic", GOLDEN),
+             "golden-exterior": ("classic", GOLDEN), "twilight-exterior": ("classic", TWILIGHT)}
+    default_style, grades = looks.get(mode, (None, {}))
+    style = args.style or default_style
+    if style != default_style and style not in grades:
+        raise Hold("style")
     cv2.setNumThreads(1)
     cv2.setRNGSeed(0)
-    source, guide = read_photo(source_file), read_photo(guide_file)
-    regions = json.loads(Path(region_file).read_text(encoding="utf-8"))
+    source, guide = read_photo(args.source), read_photo(args.guide)
+    regions = json.loads(Path(args.regions).read_text(encoding="utf-8"))
     sky = mode in ("sky", "sky-proof")
     if not sky and (mode not in ("regions", "declutter", "lighting", "grass", "golden-exterior", "twilight-exterior") or (mode in ("regions", "declutter") and not regions)):
         raise Hold("region")
-    mask_file = next(iter(mask_path), None)
+    mask_file = args.mask
     matte = read_sky_matte(mask_file, source.size) if sky else None
     if sky and max(guide.size) < max(source.size) and (mode == "sky-proof" or matte is None):
         source = source.resize(scaled_size(source.size, max(guide.size)), Image.Resampling.LANCZOS)
@@ -543,12 +563,14 @@ def main():
     elif mode == "declutter":
         result = compose_declutter(source, guide, matrix, regions)
     elif mode == "grass":
-        result = compose_grass(source, guide, matrix, selection)
+        result = compose_grass(source, guide, matrix, selection, style)
     elif mode in ("golden-exterior", "twilight-exterior"):
         result = compose_exterior(source, guide, matrix, mode == "twilight-exterior")
     else:
         result = compose_lighting(source, guide, matrix)
-    result.save(output, "PNG", compress_level=4)
+    if mode != "grass" and style != default_style:
+        finish_lighting(result, grades[style], protect_paint=mode == "lighting")
+    result.save(args.output, "PNG", compress_level=4)
 
 
 if __name__ == "__main__":

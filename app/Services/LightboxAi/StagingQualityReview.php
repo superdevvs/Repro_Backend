@@ -8,9 +8,21 @@ use Intervention\Image\ImageManager;
 
 class StagingQualityReview
 {
-    public const RECIPE = 'lightbox-staging-v3';
+    public const RECIPE = 'lightbox-staging-v4';
+
+    public const STYLE_NOTES = [
+        'modern' => 'Clean lines, simple silhouettes and restrained upholstery.',
+        'scandinavian' => 'Pale wood, soft neutrals and light, practical furniture.',
+        'midcentury' => 'Tapered legs, warm wood and low-profile pieces.',
+        'coastal' => 'Airy upholstery, woven textures and soft coastal colors.',
+    ];
 
     public function __construct(private WorkspaceSceneClassifier $vision) {}
+
+    public static function appliesTo(?string $version): bool
+    {
+        return in_array($version, ['lightbox-staging-v3', self::RECIPE], true);
+    }
 
     public static function configured(): bool
     {
@@ -36,7 +48,7 @@ class StagingQualityReview
             $progress->write(['phase' => 'checking-staging']);
             $progress->receipt($key, ['result_sha256' => $digest, 'started_at' => now()->timestamp]);
             try {
-                $verdict = $this->inspect($source, $result, $progress->edit->options);
+                $verdict = $this->inspect($source, $result, $progress->edit->options, $progress->edit->recipe_version === self::RECIPE);
             } catch (\Exception) {
                 throw new EnhancementInputException('The furniture quality check was unavailable. Your use was returned.');
             }
@@ -49,7 +61,7 @@ class StagingQualityReview
         throw new EnhancementInputException('The furniture and layout could not be verified. Your use was returned.');
     }
 
-    public function inspect(#[\SensitiveParameter] string $source, #[\SensitiveParameter] string $result, array $options): string
+    public function inspect(#[\SensitiveParameter] string $source, #[\SensitiveParameter] string $result, array $options, bool $reviewStyle = true): string
     {
         [$sw, $sh] = EditFiles::dimensions($source);
         [$rw, $rh] = EditFiles::dimensions($result);
@@ -78,6 +90,20 @@ Reject only a definite, material defect: visibly broken or unusable furniture, a
 For each rejection identify an unambiguous visible physical contradiction or changed permanent feature that makes the image unsuitable for ordinary listing use. Minor ambiguity in fittings or design should pass. Use uncertain only if the source/result cannot actually be evaluated. Give one concise concrete observation.
 PROMPT;
         $prompt .= "\nRequested room: ".($options['room_type'] ?? '').'. Requested style: '.($options['style'] ?? '').'.';
+        if ($reviewStyle) {
+            $prompt .= "\nTrace the visible seat, frame and supports in the staged half of each crop. A seat attached to a coherent frame is usable."
+                .' Before reporting a missing leg, locate the claimed unsupported corner in the complete staged view and check whether a leg, runner, or frame already reaches the floor there.'
+                .' Missing a leg in one partial crop alone is insufficient evidence of breakage.'
+                .' Compare the complete original and staged wall for duplicated fixtures. In an ordinary living room, two distinct televisions placed side by side on the same wall facing the same seating area are a material staging error if at least one was generated.'
+                .' Check for mirrors or reflections, framed art and equipment already present in the source before reporting a duplicate.';
+        }
+        $styleNote = self::STYLE_NOTES[$options['style'] ?? ''] ?? null;
+        if ($reviewStyle && $styleNote !== null) {
+            $prompt .= "\nTypical furniture cues for this style: ".$styleNote
+                .' Assess the added furniture only. Accept natural variations and rooms that use just some of these cues.'
+                .' A completely different furnishing style is a material defect only when the dominant added pieces clearly contradict the requested look.'
+                .' Name the specific pieces in that case. Existing flooring, paint and architecture do not count against furniture style.';
+        }
         $schema = ['type' => 'object', 'properties' => [
             'seating' => ['type' => 'string', 'enum' => ['usable', 'missing_surface_or_broken', 'none', 'uncertain']],
             'floor_and_room' => ['type' => 'string', 'enum' => ['preserved', 'material_or_geometry_changed', 'uncertain']],
