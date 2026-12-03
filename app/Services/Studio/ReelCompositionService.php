@@ -10,6 +10,8 @@ class ReelCompositionService
 {
     public const TRANSITIONS = ['none', 'fade', 'fadeblack', 'dissolve', 'slideleft', 'slideright', 'smoothleft', 'smoothright', 'wipeleft', 'wiperight'];
 
+    public const TEXT_STYLES = ['none', 'minimal', 'editorial', 'lower-third', 'graphic', 'classic', 'bold'];
+
     public function compose(array $clips, string $output, string $directory, array $config, ?string $musicPath = null): array
     {
         $count = count($clips);
@@ -23,13 +25,14 @@ class ReelCompositionService
         if (! in_array($config['resolution'], WorkspaceVideoOptions::RESOLUTIONS, true)) {
             throw new RuntimeException('Unsupported video resolution.');
         }
-        if ($config['audio']['musicId'] && (! $musicPath || ! is_file($musicPath))) {
+        $hasSoundtrack = $config['audio']['musicId'] || $config['audio']['bundledTrack'];
+        if ($hasSoundtrack && (! $musicPath || ! is_file($musicPath))) {
             throw new RuntimeException('The selected workspace audio is unavailable.');
         }
         [$width, $height] = WorkspaceVideoOptions::dimensions($config);
         $probes = array_map(fn ($clip) => $this->probe($clip), $clips);
         $original = $config['audio']['original'] && collect($probes)->contains(fn ($info) => $info['hasAudio']);
-        $music = $config['audio']['musicId'] && $musicPath && $config['audio']['musicVolume'] > 0;
+        $music = $hasSoundtrack && $musicPath && $config['audio']['musicVolume'] > 0;
         $duration = max(5, min(120, (float) ($config['duration'] ?? 30)));
         $transition = $config['transition'] ?? 'none';
         if (! in_array($transition, self::TRANSITIONS, true)) {
@@ -158,12 +161,12 @@ class ReelCompositionService
         if ($style === 'none' || (trim((string) ($text['title'] ?? '')) === '' && trim((string) ($text['subtitle'] ?? '')) === '')) {
             return [];
         }
-        if (! in_array($style, ['minimal', 'editorial', 'lower-third', 'graphic'], true)) {
+        if (! in_array($style, self::TEXT_STYLES, true)) {
             throw new RuntimeException('Unsupported text style.');
         }
-        $font = $this->font($style === 'editorial');
+        $font = $this->font(in_array($style, ['editorial', 'classic'], true));
         $safe = (int) round(min($width, $height) * 0.07);
-        $fontSize = max(24, (int) round(min($width, $height) * 0.047));
+        $fontSize = max(24, (int) round(min($width, $height) * ($style === 'bold' ? 0.067 : 0.047)));
         $subSize = (int) round($fontSize * 0.58);
         $lineWidth = max(14, (int) floor(($width - $safe * 2) / ($fontSize * 0.57)));
         $title = $this->wrap((string) ($text['title'] ?? ''), $lineWidth);
@@ -197,6 +200,12 @@ class ReelCompositionService
             if ($style === 'graphic') {
                 $filters[] = "drawbox=x={$boxX}:y={$boxY}:w=7:h={$boxH}:color=0x4BA7FF:t=fill:{$enable}";
             }
+        }
+        if ($style === 'classic') {
+            $ruleWidth = (int) round($width * 0.16);
+            $ruleX = (int) (($width - $ruleWidth) / 2);
+            $ruleY = max(6, $y - 14);
+            $filters[] = "drawbox=x={$ruleX}:y={$ruleY}:w={$ruleWidth}:h=3:color=0xFAD9A6:t=fill:{$enable}";
         }
         $base = "fontfile='".$this->filterPath($font)."':fontcolor=white:shadowcolor=black@0.6:shadowx=2:shadowy=2:expansion=none:{$enable}";
         if ($title !== '') {

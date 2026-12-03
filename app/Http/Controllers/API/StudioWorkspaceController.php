@@ -10,6 +10,7 @@ use App\Services\Studio\VirtualStagingOptions;
 use App\Services\Studio\VirtualStagingProcessor;
 use App\Services\Studio\WorkspaceMediaService;
 use App\Services\Studio\WorkspaceProcessor;
+use App\Services\Studio\WorkspaceSceneTreatments;
 use App\Services\Studio\WorkspaceVideoAudio;
 use App\Services\Studio\WorkspaceVideoOptions;
 use Illuminate\Http\JsonResponse;
@@ -219,6 +220,76 @@ class StudioWorkspaceController extends StudioController
         });
     }
 
+    public function scenePreview(Request $request, string $workspace): JsonResponse
+    {
+        return $this->start($request, $workspace, 'scene-preview');
+    }
+
+    public function keepScenePreview(Request $request, string $workspace): JsonResponse
+    {
+        $record = $this->find($request, $workspace);
+        $data = $request->validate(['mediaId' => ['required', 'string'], 'previewId' => ['required', 'uuid'],
+            'version' => ['required', 'integer', 'min:1']]);
+
+        $saved = \App\Support\LockedWrite::run(fn () => DB::transaction(function () use ($record, $data) {
+            $current = StudioWorkspace::lockForUpdate()->findOrFail($record->id);
+            abort_if($current->isBusy(), 409, 'Wait for the preview to finish.');
+            $item = collect($current->media)->firstWhere('id', $data['mediaId']);
+            abort_unless($item, 404);
+            if ((WorkspaceSceneTreatments::find($current, $item, 'kept')['id'] ?? null) === $data['previewId']) {
+                return $current;
+            }
+            $preview = WorkspaceSceneTreatments::find($current, $item, 'preview');
+            abort_unless($current->version === (int) $data['version'] && ($preview['id'] ?? null) === $data['previewId'],
+                409, 'The preview changed. Refresh and choose the version to keep.');
+            abort_unless(Storage::disk('local')->exists(WorkspaceSceneTreatments::assetPath($current, $preview)), 409);
+            $treatments = $current->scene_treatments ?? [];
+            $previous = $treatments[$item['id']];
+            $treatments[$item['id']]['kept'] = $preview;
+            WorkspaceSceneTreatments::retireFiles($current, $previous, $treatments[$item['id']]);
+            $current->scene_treatments = $treatments;
+            if ($current->isVideo()) {
+                $current->status = 'draft';
+                $current->prepared_frames = array_values(array_filter($current->prepared_frames ?? [], fn ($frame) => $frame['mediaId'] !== $item['id']));
+            } else {
+                $outputs = $current->outputs ?? [];
+                $outputVersion = 1 + (int) collect($outputs)->where('mediaId', $item['id'])->max('version');
+                $outputs[] = $this->mediaService->store($current, WorkspaceSceneTreatments::bytes($current, $preview), 'kept-'.$preview['id']) + [
+                    'id' => $preview['id'].'-'.$item['id'], 'mediaId' => $item['id'],
+                    'kind' => 'image', 'status' => 'completed', 'version' => $outputVersion,
+                    'ratio' => $preview['ratio'] ?? $current->config['ratio'], 'method' => $preview['preset'],
+                ];
+                $current->outputs = $outputs;
+                $current->access_media = app(\App\Services\Studio\WorkspaceReadAccess::class)->retainedSources($current);
+                $current->status = 'completed';
+            }
+            $current->version++;
+            $current->save();
+
+            return $current;
+        }), 'studio.scene-preview.keep');
+
+        return $this->respond($saved);
+    }
+
+    public function scenePreviewAsset(Request $request, string $workspace, string $preview)
+    {
+        $record = $this->find($request, $workspace);
+        foreach ($record->media ?? [] as $item) {
+            foreach (['preview', 'kept'] as $state) {
+                $result = WorkspaceSceneTreatments::find($record, $item, $state);
+                if (($result['id'] ?? null) === $preview) {
+                    $path = WorkspaceSceneTreatments::assetPath($record, $result);
+                    $disk = Storage::disk('local');
+                    abort_unless($disk->exists($path), 404);
+
+                    return $disk->response($path, 'robbie-preview.jpg', ['Cache-Control' => 'private, no-store']);
+                }
+            }
+        }
+        abort(404);
+    }
+
     public function prepare(Request $request, string $workspace): JsonResponse
     {
         return $this->start($request, $workspace, 'prepare');
@@ -419,9 +490,11 @@ class StudioWorkspaceController extends StudioController
             'targets.*.original' => ['sometimes', 'boolean'],
             'original' => [in_array($type, ['revision', 'extend'], true) ? 'sometimes' : 'prohibited', 'boolean'],
             'sourceVersion' => [in_array($type, ['revision', 'extend'], true) ? 'sometimes' : 'prohibited', 'string', 'regex:/^[a-f0-9]{64}$/'],
-            'version' => [$type === 'extend' ? 'required' : 'sometimes', 'integer', 'min:1'],
-            'ratio' => [$type === 'extend' ? 'required' : 'exclude', Rule::in(['9:16', '16:9', '1:1', '4:5'])],
-            'requestId' => ['sometimes', 'string', 'max:64'], 'mediaId' => [in_array($type, ['revision', 'upscale', 'extend'], true) ? 'required' : 'sometimes', 'string'],
+            'version' => [in_array($type, ['extend', 'scene-preview'], true) ? 'required' : 'sometimes', 'integer', 'min:1'],
+            'ratio' => [in_array($type, ['extend', 'scene-preview'], true) ? 'nullable' : 'exclude', Rule::in(['9:16', '16:9', '1:1', '4:5'])],
+            'treatment' => [$type === 'scene-preview' ? 'required' : 'exclude', Rule::in(['extend', ...array_keys(WorkspaceSceneTreatments::PRESETS)])],
+            'strength' => [$type === 'scene-preview' ? 'sometimes' : 'exclude', Rule::in(WorkspaceSceneTreatments::STRENGTHS)],
+            'requestId' => ['sometimes', 'string', 'max:64'], 'mediaId' => [in_array($type, ['revision', 'upscale', 'extend', 'scene-preview'], true) ? 'required' : 'sometimes', 'string'],
             'outputId' => [$type === 'upscale' || (($type === 'extend' || ($type === 'revision' && $request->boolean('customEdit'))) && ! $request->boolean('original')) ? 'required' : 'sometimes', 'prohibited_if:original,true', 'string', 'max:200'],
             'referenceMediaIds' => [$type === 'extend' ? 'prohibited' : 'sometimes', 'array', 'max:4'], 'referenceMediaIds.*' => ['string', 'distinct', 'max:100'],
             'customEdit' => [$type === 'revision' ? 'sometimes' : 'prohibited', 'boolean'],
@@ -432,7 +505,19 @@ class StudioWorkspaceController extends StudioController
             'drawing' => [$type === 'extend' ? 'prohibited' : 'nullable', 'array', 'max:20'], 'drawing.*' => ['array', 'max:200'], 'drawing.*.*' => ['array:x,y'],
             'drawing.*.*.x' => ['required', 'numeric', 'between:0,1'], 'drawing.*.*.y' => ['required', 'numeric', 'between:0,1'],
         ]);
+        if ($type === 'scene-preview') {
+            abort_if($request->hasAny(['prompt', 'region', 'drawing', 'outputId', 'referenceMediaIds']), 422, 'Choose a preset and strength for the preview.');
+            abort_if($record->listing_studio_trial_id || $record->listing_studio_order_item_id || $record->editing_dispatch_id, 403);
+            $settings = app(\App\Services\Studio\StudioProviderSettings::class);
+            $extending = $payload['treatment'] === 'extend';
+            abort_if($extending && empty($payload['ratio']), 422, 'Choose a preview ratio.');
+            $route = $extending ? 'outpaint' : 'revision';
+            $readiness = $settings->readiness($extending ? 'outpaint' : 'custom-revision', $settings->route($route));
+            abort_unless($readiness['ready'], 422, $readiness['reason'] ?? 'This treatment is currently unavailable.');
+            $payload['version'] = (int) $payload['version'];
+        }
         if ($type === 'extend') {
+            abort_if(empty($payload['ratio']), 422, 'Choose an extension ratio.');
             abort_if($record->isVideo(), 422, 'Extend image requires a photo workspace.');
             abort_if(empty($payload['original']) && isset($payload['sourceVersion']), 422, 'Choose an original or a completed version, not both.');
             $payload['version'] = (int) $payload['version'];
@@ -447,7 +532,7 @@ class StudioWorkspaceController extends StudioController
         } else {
             // Version was historically ignored by these operation endpoints. Do
             // not change their fallback idempotency hash for output-only clients.
-            if ($type !== 'extend') {
+            if (! in_array($type, ['extend', 'scene-preview'], true)) {
                 unset($payload['version']);
             }
             unset($payload['original'], $payload['sourceVersion']);
@@ -509,10 +594,14 @@ class StudioWorkspaceController extends StudioController
             if (($old['key'] ?? null) === $key && ($type === 'extend' || ($old['type'] ?? '') === 'extend' || $originalTargets || ! empty($old['originalSources']))) {
                 abort_unless($same && StudioWorkspace::canonicalConfig(\Illuminate\Support\Arr::except($old['payload'] ?? [], ['requestId'])) === StudioWorkspace::canonicalConfig(\Illuminate\Support\Arr::except($payload, ['requestId'])), 409, 'This request key already belongs to a different edit.');
             }
-            if ($same && ($type === 'extend' || $originalTargets) && $record->status === 'cancelled') {
+            if ($same && (in_array($type, ['extend', 'scene-preview'], true) || $originalTargets) && $record->status === 'cancelled') {
                 return $record;
             }
             if ($same && in_array($record->status, ['preparing', 'generating', 'ready', 'completed'], true)) {
+                if ($type === 'scene-preview') {
+                    abort_unless(StudioWorkspace::canonicalConfig($old['payload']) === StudioWorkspace::canonicalConfig($payload),
+                        409, 'This request belongs to a different preview.');
+                }
                 return $record;
             }
             if ($type === 'extend') {
@@ -540,6 +629,15 @@ class StudioWorkspaceController extends StudioController
                 }
             }
             abort_if($record->isBusy(), 409, 'This workspace already has an operation in progress.');
+            if ($type === 'scene-preview') {
+                abort_unless(($same && $record->status === 'failed') || $record->version === $payload['version'],
+                    409, 'The workspace changed. Reload before generating a preview.');
+                abort_unless(collect($record->media)->contains('id', $payload['mediaId']), 404);
+                if ($same) {
+                    abort_unless(StudioWorkspace::canonicalConfig($old['payload']) === StudioWorkspace::canonicalConfig($payload),
+                        409, 'This request belongs to a different preview.');
+                }
+            }
             abort_if(count($record->media) === 0, 422, 'Add source photos before continuing.');
             // Source replacement may have happened after the initial read.
             app(\App\Services\Studio\WorkspaceReadAccess::class)->retainedSources($record);
@@ -551,6 +649,7 @@ class StudioWorkspaceController extends StudioController
             }
             if ($record->isVideo() && $type === 'generate') {
                 app(WorkspaceVideoAudio::class)->path($record, data_get($record->config, 'audio.musicId'));
+                WorkspaceVideoAudio::bundledPath(data_get($record->config, 'audio.bundledTrack'));
                 abort_if($record->preset_id === 'walkthrough' && ! filled(config('services.fal.walkthrough_model')), 503, 'The start/end-frame walkthrough model is not configured.');
                 $frameIds = array_column($record->config['frames'] ?? [], 'mediaId');
                 if (! $frameIds) {
@@ -637,7 +736,7 @@ class StudioWorkspaceController extends StudioController
             'config.ratio' => ['sometimes', Rule::in(['9:16', '16:9', '1:1', '4:5'])], 'config.duration' => ['sometimes', 'integer', 'between:5,120'],
             'config.transition' => ['sometimes', Rule::in(\App\Services\Studio\ReelCompositionService::TRANSITIONS)], 'config.transitionDuration' => ['sometimes', 'numeric', 'between:0.1,2'],
             'config.text' => ['sometimes', 'array'], 'config.text.title' => ['sometimes', 'nullable', 'string', 'max:200'], 'config.text.subtitle' => ['sometimes', 'nullable', 'string', 'max:400'],
-            'config.text.style' => ['sometimes', Rule::in(['none', 'minimal', 'editorial', 'lower-third', 'graphic'])], 'config.text.position' => ['sometimes', Rule::in(['top', 'center', 'bottom'])],
+            'config.text.style' => ['sometimes', Rule::in(\App\Services\Studio\ReelCompositionService::TEXT_STYLES)], 'config.text.position' => ['sometimes', Rule::in(['top', 'center', 'bottom'])],
             'config.text.timing' => ['sometimes', Rule::in(['last-scene', 'all'])],
             'config.adjustments' => ['sometimes', 'array'], 'config.frames' => ['sometimes', 'array', 'max:300'],
             'config.reviewedOutputIds' => ['sometimes', 'array', 'max:1000'], 'config.reviewedOutputIds.*' => ['string', 'max:200'],
@@ -651,6 +750,11 @@ class StudioWorkspaceController extends StudioController
     private function config(array $config, array $media, string $preset, ?StudioWorkspace $workspace = null): array
     {
         $config = $this->normalizedConfig($config);
+        abort_if($config['audio']['musicId'] && $config['audio']['bundledTrack'], 422, 'Choose one soundtrack.');
+        if ($config['audio']['bundledTrack']) {
+            abort_unless(in_array($preset, ['property-reel', 'walkthrough', 'social-teaser'], true), 422);
+            WorkspaceVideoAudio::bundledPath($config['audio']['bundledTrack']);
+        }
         if ($id = $config['audio']['musicId']) {
             abort_unless($workspace && in_array($preset, ['property-reel', 'walkthrough', 'social-teaser'], true), 422, 'Upload audio to this video workspace before selecting it.');
             app(WorkspaceVideoAudio::class)->path($workspace, $id);

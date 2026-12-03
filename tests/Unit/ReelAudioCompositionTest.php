@@ -107,6 +107,21 @@ class ReelAudioCompositionTest extends TestCase
         $this->assertGreaterThan($this->rms($output, 4) * 2, $this->rms($output, 1));
     }
 
+    public function test_bundled_audio_and_classic_titles_are_rendered_together(): void
+    {
+        $clip = $this->clip('silent', false);
+        $output = $this->directory.'/bundled.mp4';
+        $metadata = (new ReelCompositionService)->compose([$clip], $output, $this->directory, [
+            'resolution' => '720p', 'ratio' => '16:9', 'duration' => 5,
+            'audio' => ['bundledTrack' => 'quiet-keys'], 'text' => ['style' => 'classic', 'title' => 'Open house'],
+        ], \App\Services\Studio\WorkspaceVideoAudio::bundledPath('quiet-keys'));
+
+        $this->assertTrue($metadata['musicAudio']);
+        $this->assertFalse($metadata['originalAudio']);
+        $this->assertGreaterThan(0.01, $this->rms($output, 2));
+        $this->assertSame('Open house', file_get_contents($this->directory.'/title.txt'));
+    }
+
     public function test_all_supported_framings_have_even_encoder_dimensions(): void
     {
         foreach (['720p' => [[720, 1280], [1280, 720], [720, 720], [720, 900]], '1080p' => [[1080, 1920], [1920, 1080], [1080, 1080], [1080, 1350]]] as $resolution => $expected) {

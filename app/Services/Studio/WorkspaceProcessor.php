@@ -40,6 +40,11 @@ class WorkspaceProcessor
         $this->media->authorizeWorkspace($workspace);
         app(\App\Services\Shoots\ShootPhotoSet::class)->assertFullWorkspace($workspace);
         $type = $workspace->operation['type'];
+        if ($type === 'scene-preview') {
+            $this->scenePreview($workspace, $operationId);
+
+            return;
+        }
         // Old paid single-image checkpoints must remain resumable without submitting a second batch.
         $legacyFotello = collect(array_keys($workspace->operation['providerState'] ?? []))->contains(fn ($key) => str_starts_with($key, 'photo-listing-'));
         if ($type === 'generate' && $workspace->preset_id === 'full-shoot' && $workspace->shoot_id && ! $legacyFotello) {
@@ -85,10 +90,16 @@ class WorkspaceProcessor
             if (in_array($item['id'], $workspace->operation['completed'] ?? [], true)) {
                 continue;
             }
-            $bytes = (in_array($type, ['upscale', 'adjust', 'extend'], true) || ($type === 'revision' && ! empty($workspace->operation['payload']['customEdit'])))
+            $kept = $type === 'prepare' ? WorkspaceSceneTreatments::find($workspace, $item, 'kept') : null;
+            $bytes = $kept
+                ? WorkspaceSceneTreatments::bytes($workspace, $kept)
+                : ((in_array($type, ['upscale', 'adjust', 'extend'], true) || ($type === 'revision' && ! empty($workspace->operation['payload']['customEdit'])))
                 ? $this->upscaleSource($workspace, $item)
-                : $this->sourceBytes($workspace, $item, $type === 'revision');
+                : $this->sourceBytes($workspace, $item, $type === 'revision'));
             $frame = collect($workspace->config['frames'] ?? [])->firstWhere('mediaId', $item['id']) ?? ['mediaId' => $item['id'], 'method' => 'fit'];
+            if (($kept['preset'] ?? null) === 'extend' && $kept['ratio'] === $workspace->config['ratio']) {
+                $frame['method'] = 'fit';
+            }
             if ($type === 'adjust') {
                 $recipe = $workspace->operation['payload']['edits'];
                 $result = app(CustomPhotoEdits::class)->apply($bytes, $recipe, app(WorkspacePhotoLogo::class)->bytes($workspace, $recipe));
@@ -151,6 +162,52 @@ class WorkspaceProcessor
             }
         }
         $this->finish($workspace, $operationId, $type === 'prepare' ? 'ready' : ($workspace->isVideo() && $type === 'revision' ? 'ready' : 'completed'));
+    }
+
+    private function scenePreview(StudioWorkspace $workspace, string $operationId): void
+    {
+        $payload = $workspace->operation['payload'];
+        $item = collect($workspace->media)->firstWhere('id', $payload['mediaId']);
+        if (! $item || ! $this->active($workspace, $operationId)) {
+            return;
+        }
+        $record = WorkspaceSceneTreatments::find($workspace, $item, 'preview');
+        if (($record['id'] ?? null) !== $operationId) {
+            // Enhancement variations use the source photo. Extensions retain any
+            // accepted enhancement and never compound previously generated edges.
+            $preset = $payload['treatment'];
+            $strength = $payload['strength'] ?? 'balanced';
+            $kept = $preset === 'extend' ? WorkspaceSceneTreatments::find($workspace, $item, 'kept') : null;
+            $base = ($kept['preset'] ?? null) === 'extend' ? ($kept['base'] ?? null) : $kept;
+            $original = $base ? WorkspaceSceneTreatments::bytes($workspace, $base) : $this->sourceBytes($workspace, $item, false);
+            if ($preset === 'extend') {
+                $result = $this->prepareImage($workspace, $operationId, $item, $original,
+                    ['method' => 'extend'], $payload['ratio']);
+            } else {
+                $input = (string) $this->images->read($original)->orient()->scaleDown(width: 1280, height: 1280)->toJpeg(92);
+                $edited = app(WorkspaceImageOperations::class)->edit($workspace, $operationId, $item, $input,
+                    WorkspaceSceneTreatments::prompt($preset, $strength), routeOverride: (new WorkspaceProviderState($workspace, $operationId))->route('revision'));
+                $result = (string) $this->images->read($edited)->orient()->toJpeg(95);
+            }
+            if (! $this->active($workspace, $operationId)) {
+                return;
+            }
+            $record = ['id' => $operationId, 'preset' => $preset, 'strength' => $strength,
+                'ratio' => $payload['ratio'] ?? null, 'source' => WorkspaceSceneTreatments::fingerprint($item), 'base' => $base];
+            if (! Storage::disk('local')->put(WorkspaceSceneTreatments::assetPath($workspace, $record), $result)) {
+                throw new RuntimeException('The preview could not be saved.');
+            }
+
+            $this->mutate($workspace, $operationId, function (StudioWorkspace $current) use ($item, $record): void {
+                $treatments = $current->scene_treatments ?? [];
+                $previous = $treatments[$item['id']] ?? [];
+                $treatments[$item['id']]['preview'] = $record;
+                $current->scene_treatments = $treatments;
+                WorkspaceSceneTreatments::retireFiles($current, $previous, $treatments[$item['id']]);
+            });
+        }
+
+        $this->finish($workspace, $operationId, 'ready');
     }
 
     private function prepareImage(StudioWorkspace $w, string $operationId, array $item, string $bytes, array $frame, ?string $photoRatio = null): string
@@ -279,6 +336,7 @@ class WorkspaceProcessor
         }
         $jobId = $w->operation['reelJobId'] ?? null;
         app(WorkspaceVideoAudio::class)->path($w, data_get($w->config, 'audio.musicId'));
+        WorkspaceVideoAudio::bundledPath(data_get($w->config, 'audio.bundledTrack'));
         if (! $jobId) {
             $frames = collect($w->prepared_frames)->keyBy('mediaId');
             $ordered = collect($w->config['frames'] ?? []);

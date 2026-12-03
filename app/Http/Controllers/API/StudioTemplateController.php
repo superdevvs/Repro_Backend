@@ -226,7 +226,7 @@ class StudioTemplateController extends StudioController
                 'config.text' => ['sometimes', 'array'],
                 'config.text.title' => ['sometimes', 'nullable', 'string', 'max:200'],
                 'config.text.subtitle' => ['sometimes', 'nullable', 'string', 'max:400'],
-                'config.text.style' => ['sometimes', Rule::in(['none', 'minimal', 'editorial', 'lower-third', 'graphic'])],
+                'config.text.style' => ['sometimes', Rule::in(\App\Services\Studio\ReelCompositionService::TEXT_STYLES)],
                 'config.text.position' => ['sometimes', Rule::in(['top', 'center', 'bottom'])],
                 'config.text.timing' => ['sometimes', Rule::in(['last-scene', 'all'])],
                 'config.adjustments' => ['sometimes', 'array'],

@@ -1148,6 +1148,9 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/', [$controller, 'index']);
         Route::post('/', [$controller, 'store']);
         Route::get('/{workspace}', [$controller, 'show']);
+        Route::post('/{workspace}/scene-previews', [$controller, 'scenePreview'])->middleware('throttle:20,1');
+        Route::post('/{workspace}/scene-previews/keep', [$controller, 'keepScenePreview']);
+        Route::get('/{workspace}/scene-previews/{preview}', [$controller, 'scenePreviewAsset'])->whereUuid('preview');
         Route::get('/{workspace}/outputs/{output}/download', [$controller, 'download']);
         Route::patch('/{workspace}', [$controller, 'update']);
         Route::post('/{workspace}/prepare', [$controller, 'prepare']);

@@ -106,11 +106,31 @@ class WorkspaceVideoAudio
         return $resolved;
     }
 
+    public const BUNDLED_TRACKS = [
+        'open-house' => 'Open House',
+        'sunroom' => 'Sunroom',
+        'city-lines' => 'City Lines',
+        'golden-hour' => 'Golden Hour',
+        'quiet-keys' => 'Quiet Keys',
+    ];
+
+    public static function bundledPath(?string $id): ?string
+    {
+        if ($id === null) {
+            return null;
+        }
+        abort_unless(isset(self::BUNDLED_TRACKS[$id]), 422, 'Choose a soundtrack from the library.');
+        $path = resource_path('studio-music/'.$id.'.mp3');
+        abort_unless(is_file($path), 503, 'This soundtrack is temporarily unavailable.');
+
+        return $path;
+    }
+
     public function forJob(AiReelJob $job): ?string
     {
         $id = data_get($job->workflow_config, 'audio.musicId');
         if (! $id) {
-            return null;
+            return self::bundledPath(data_get($job->workflow_config, 'audio.bundledTrack'));
         }
         $workspace = StudioWorkspace::whereKey($job->workflow_config['studioWorkspaceId'] ?? '')->where('created_by', $job->user_id)->first();
         $linked = $workspace && ((int) data_get($workspace->operation, 'reelJobId') === $job->id
