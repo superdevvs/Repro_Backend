@@ -160,15 +160,20 @@ class StudioCheckoutService
             if ($attempt->order_id) {
                 $metadata['studio_order_id'] = $attempt->order_id;
             }
+            // Video orders return to the video project in AI Editing instead of the photo order list.
+            $videoWorkspace = $attempt->order_id ? \App\Models\ListingStudioOrderItem::where('order_id', $attempt->order_id)
+                ->where('kind', 'video')->value('source_id') : null;
+            $return = fn (string $status) => $claimReturn ? $this->claimReturnUrl($status)
+                : ($videoWorkspace ? $this->videoReturnUrl($videoWorkspace, $status) : $this->returnUrl($attempt->kind === 'order' ? 'photos' : 'billing', $attempt->order_id, $status));
             $parameters = ['mode' => $attempt->kind === 'order' ? 'payment' : 'subscription', 'customer' => $customer,
                 'client_reference_id' => $attempt->id, 'metadata' => $metadata,
-                'success_url' => $claimReturn ? $this->claimReturnUrl('returned') : $this->returnUrl($attempt->kind === 'order' ? 'photos' : 'billing', $attempt->order_id, 'returned'),
-                'cancel_url' => $claimReturn ? $this->claimReturnUrl('cancelled') : $this->returnUrl($attempt->kind === 'order' ? 'photos' : 'billing', $attempt->order_id, 'cancelled'),
+                'success_url' => $return('returned'),
+                'cancel_url' => $return('cancelled'),
                 'expires_at' => now()->addHour()->timestamp, 'payment_method_types' => ['card']];
             if ($attempt->kind === 'order') {
                 $parameters['payment_intent_data'] = ['metadata' => $metadata];
                 $parameters['line_items'] = [['quantity' => 1, 'price_data' => ['currency' => $attempt->currency,
-                    'unit_amount' => $attempt->amount_cents, 'product_data' => ['name' => 'Listing Studio photo edit']]]];
+                    'unit_amount' => $attempt->amount_cents, 'product_data' => ['name' => $videoWorkspace ? 'Listing Studio video' : 'Listing Studio photo edit']]]];
             } else {
                 $price = config('listing-studio.plans.'.$attempt->plan_code.'.'.($attempt->livemode ? 'live_price' : 'test_price'));
                 if (! is_string($price) || ! str_starts_with($price, 'price_')) {
@@ -339,6 +344,11 @@ class StudioCheckoutService
         }
 
         return $url;
+    }
+
+    private function videoReturnUrl(string $workspaceId, string $status): string
+    {
+        return rtrim((string) config('app.url'), '/').'/ai-editing?'.http_build_query(['workspace' => $workspaceId, 'checkout' => $status], '', '&', PHP_QUERY_RFC3986);
     }
 
     private function returnUrl(string $tab, ?string $orderId = null, ?string $status = null): string

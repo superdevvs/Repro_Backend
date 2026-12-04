@@ -121,6 +121,10 @@ class StudioWorkspace extends Model
             return $this->operation['providerState']['full-shoot-progress'] ?? null;
         }
         if ($this->status === 'generating' && $this->preset_id === 'video-editor') {
+            if (! empty($this->operation['awaitingPayment'])) {
+                return ['phase' => 'payment', 'total' => 0, 'submitted' => 0, 'completed' => 0, 'rendered' => 0, 'renders' => 0, 'progress' => 0];
+            }
+
             return $this->operation['providerState']['video-progress'] ?? ['phase' => 'submitting', 'total' => 0, 'submitted' => 0, 'completed' => 0, 'rendered' => 0, 'renders' => 0, 'progress' => 0];
         }
         if ($this->status !== 'generating' || ! $this->isVideo() || ($this->operation['type'] ?? null) !== 'generate') {

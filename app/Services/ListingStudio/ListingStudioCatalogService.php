@@ -37,7 +37,7 @@ class ListingStudioCatalogService
 
     public function version(): string
     {
-        return 'studio-v1-'.substr(hash('sha256', json_encode([config('listing-studio.services'), $this->plans(),
+        return 'studio-v1-'.substr(hash('sha256', json_encode([config('listing-studio.services'), $this->plans(), config('listing-studio.video_pricing'),
             VirtualStagingOptions::ROOMS, VirtualStagingOptions::STYLES], JSON_THROW_ON_ERROR)), 0, 24);
     }
 
@@ -68,6 +68,12 @@ class ListingStudioCatalogService
 
     public function available(string $kind, string $service): bool
     {
+        if ($kind === 'video' || $service === 'video') {
+            return $kind === 'video' && $service === 'video' && (bool) config('listing-studio.paid_enabled', false)
+                && (bool) config('listing-studio.paid_services.video', false) && (bool) config('studio_videos.generation_enabled', false)
+                && \App\Services\StudioVideo\VideoRenderer::configured();
+        }
+
         return (bool) config('listing-studio.paid_enabled', false)
             && array_key_exists($service, config('listing-studio.services', []))
             && ($kind === 'human_revision' ? (bool) config('listing-studio.human_revisions_enabled', false)

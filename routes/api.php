@@ -1164,6 +1164,9 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/{workspace}/segments', [$controller, 'segments']);
         Route::post('/{workspace}/furniture-analysis', [$controller, 'furnitureAnalysis'])->middleware('throttle:30,1');
         Route::post('/{workspace}/cancel', [$controller, 'cancel']);
+        Route::get('/{workspace}/video-price', [$controller, 'videoPrice']);
+        Route::post('/{workspace}/video-checkout', [$controller, 'videoCheckout'])->middleware('throttle:20,1');
+        Route::post('/{workspace}/video-scenes', [$controller, 'videoScenes'])->middleware('throttle:20,1');
     });
 
     // Listing Studio videos follow the same audience rules as Studio workspaces.

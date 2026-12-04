@@ -141,7 +141,7 @@ class ClipPlanner
     }
 
     /** The parts of a media item that decide its pixels (not its display name or preview URL). */
-    private static function identity(array $item): array
+    public static function identity(array $item): array
     {
         return array_filter([
             'fileId' => $item['fileId'] ?? null, 'mediaRef' => $item['mediaRef'] ?? null,

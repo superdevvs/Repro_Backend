@@ -8,6 +8,7 @@ use App\Models\StudioVideoRender;
 use App\Models\StudioWorkspace;
 use App\Services\Studio\WorkspaceProviderState;
 use App\Services\StudioVideo\ClipGenerator;
+use App\Services\StudioVideo\VideoBilling;
 use App\Services\StudioVideo\VideoRenderer;
 use App\Support\LockedWrite;
 use Illuminate\Bus\Queueable;
@@ -50,8 +51,9 @@ class ProcessStudioVideo implements ShouldQueue
     public function handle(ClipGenerator $clips, VideoRenderer $renderer): void
     {
         $workspace = StudioWorkspace::find($this->workspaceId);
-        if (! $workspace || ! $workspace->isBusy() || ($workspace->operation['id'] ?? null) !== $this->operationId) {
-            return;
+        if (! $workspace || ! $workspace->isBusy() || ($workspace->operation['id'] ?? null) !== $this->operationId
+            || ! empty($workspace->operation['awaitingPayment'])) {
+            return; // Gone, replaced, or a card payment that has not been confirmed yet.
         }
         $state = new WorkspaceProviderState($workspace, $this->operationId);
         try {
@@ -158,6 +160,8 @@ class ProcessStudioVideo implements ShouldQueue
             $record->status = 'completed';
             $record->progress = 100;
             $record->error = null;
+            // Same transaction: the client is charged exactly when the videos are delivered.
+            app(VideoBilling::class)->complete($record->id, $this->operationId, $renders->pluck('id')->all());
         });
     }
 
@@ -173,6 +177,9 @@ class ProcessStudioVideo implements ShouldQueue
             unset($operation['providerState']['video-started'], $operation['providerState']['video-errors'], $operation['providerState']['video-progress']);
             $record->operation = $operation;
         });
+        // Nothing was delivered: release the credit or refund the card. Retry opens a new charge,
+        // which leaves out the AI clips that already finished.
+        app(VideoBilling::class)->stop($this->workspaceId, $this->operationId, 'failed');
     }
 
     private function mutate(callable $change): void

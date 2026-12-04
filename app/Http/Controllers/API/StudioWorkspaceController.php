@@ -357,10 +357,50 @@ class StudioWorkspaceController extends StudioController
                     AiReelJob::find($id)?->markAsCancelled();
                 }
                 $record->update(['status' => 'cancelled', 'error' => null, 'version' => $record->version + 1]);
+                if ($record->preset_id === 'video-editor' && isset($record->operation['id'])) {
+                    app(\App\Services\StudioVideo\VideoBilling::class)->stop($record->id, $record->operation['id'], 'cancelled');
+                }
             }
 
             return $this->respond($record);
         });
+    }
+
+    /** What Create video costs this user (clients pay through Listing Studio; staff renders are free). */
+    public function videoPrice(Request $request, string $workspace, \App\Services\StudioVideo\VideoBilling $billing): JsonResponse
+    {
+        $record = $this->find($request, $workspace);
+        abort_unless($record->preset_id === 'video-editor', 422, 'Pricing is for video projects.');
+
+        return response()->json(['success' => true, 'data' => $billing->summary($record, $request->user())]);
+    }
+
+    /** Stripe checkout for a video waiting for card payment. */
+    public function videoCheckout(Request $request, string $workspace, \App\Services\StudioVideo\VideoBilling $billing): JsonResponse
+    {
+        $record = $this->find($request, $workspace);
+        $key = (string) $request->header('Idempotency-Key', '');
+        abort_unless(Str::isUuid($key), 422, 'A request identifier is required.');
+        $client = $billing->payer($request->user());
+        abort_unless($client && $record->preset_id === 'video-editor', 403, 'Only the client paying for this video can check out.');
+        try {
+            return response()->json(['success' => true, 'data' => $billing->checkout($record, $client, $key)]);
+        } catch (\App\Services\ListingStudio\StudioPaymentException $exception) {
+            return response()->json(['success' => false, 'message' => $exception->getMessage()], $exception->httpStatus);
+        }
+    }
+
+    /** What each photo shows, for Pick for me and effect suggestions. Classified once per photo. */
+    public function videoScenes(Request $request, string $workspace, \App\Services\StudioVideo\VideoScenes $scenes): JsonResponse
+    {
+        $record = $this->find($request, $workspace);
+        abort_unless($record->preset_id === 'video-editor', 422, 'Photo scenes are for video projects.');
+        abort_unless($scenes->configured(), 503, 'Photo detection is not set up on this server.');
+        try {
+            return response()->json(['success' => true, 'data' => ['scenes' => $scenes->forWorkspace($record)]]);
+        } catch (\App\Exceptions\StudioProviderException $exception) {
+            return response()->json(['success' => false, 'message' => $exception->getMessage()], 503);
+        }
     }
 
     public function segments(Request $request, string $workspace, WorkspaceProcessor $processor): JsonResponse
@@ -500,6 +540,12 @@ class StudioWorkspaceController extends StudioController
                 abort_unless(hash_equals($target['sourceVersion'], app(\App\Services\Studio\WorkspaceOriginalPhoto::class)->sourceVersion($originalSources[$target['mediaId']])), 409, 'The original photo changed. Reopen photo tools.');
             }
         }
+        if ($record->preset_id === 'video-editor' && $type === 'generate' && ($record->operation['key'] ?? null) !== $key) {
+            // Network checks run before the write transaction: effects must suit their photos and
+            // custom AI Motion text must pass moderation before anything is charged.
+            app(\App\Services\StudioVideo\VideoScenes::class)->assertEffectsFit($record);
+            app(\App\Services\StudioVideo\MotionPromptModeration::class)->assertAllowed($record);
+        }
         $dispatch = false;
         $reserve = function () use ($request, $record, $type, $payload, $key, $originalTargets, $originalSources, &$dispatch): StudioWorkspace {
             $dispatch = false;
@@ -594,12 +640,26 @@ class StudioWorkspaceController extends StudioController
                         ? $settings->legacyRoute($service, $stored) : $settings->route($service, $stored);
                 }
             }
+            if ($record->preset_id === 'video-editor') {
+                unset($operation['awaitingPayment']);
+                $billing = app(\App\Services\StudioVideo\VideoBilling::class);
+                if ($payer = $billing->payer($request->user())) {
+                    // Clients pay through Listing Studio; a card order waits here until Stripe confirms it.
+                    $order = $billing->open($record, $payer, $request->input('billing'), $operation['id']);
+                    if ($order->funding_method === 'card' && $order->funding_status === 'pending') {
+                        $operation['awaitingPayment'] = true;
+                    }
+                }
+            }
             $record->update(['operation' => $operation, 'status' => $type === 'prepare' ? 'preparing' : 'generating', 'progress' => 0, 'error' => null, 'version' => $record->version + 1]);
             $dispatch = true;
 
             return $record;
         };
         $record = \App\Support\LockedWrite::run(fn () => DB::transaction($reserve), 'studio.workspace.start');
+        if ($dispatch && ! empty($record->operation['awaitingPayment'])) {
+            $dispatch = false;
+        }
         if ($dispatch) {
             try {
                 if ($record->preset_id === 'video-editor') {

@@ -19,12 +19,22 @@ return [
         'decluttering' => (bool) env('LISTING_STUDIO_PAID_DECLUTTERING_ENABLED', false),
         'grass' => (bool) env('LISTING_STUDIO_PAID_GRASS_ENABLED', false),
         'twilight' => (bool) env('LISTING_STUDIO_PAID_TWILIGHT_ENABLED', false),
+        'video' => (bool) env('LISTING_STUDIO_PAID_VIDEO_ENABLED', false),
     ],
     'services' => [
         'staging' => ['name' => 'Virtual staging', 'ai_price_cents' => 1500, 'revision_price_cents' => 3000],
         'decluttering' => ['name' => 'Decluttering', 'ai_price_cents' => 1200, 'revision_price_cents' => 1500],
         'grass' => ['name' => 'Grass enhancement', 'ai_price_cents' => 700, 'revision_price_cents' => 1500],
         'twilight' => ['name' => 'Virtual twilight', 'ai_price_cents' => 1000, 'revision_price_cents' => 1500],
+    ],
+    // Studio Videos (AI Editing > Videos). Placeholder prices until the owner sets them: one charge per
+    // Create video, captured only after the videos render. Branded + unbranded copies of one version
+    // count once; AI clips already generated for this project are reused and not charged again.
+    'video_pricing' => [
+        'name' => 'Listing video',
+        'base_cents' => (int) env('LISTING_STUDIO_VIDEO_BASE_CENTS', 1900),
+        'extra_version_cents' => (int) env('LISTING_STUDIO_VIDEO_EXTRA_VERSION_CENTS', 900),
+        'ai_clip_cents' => (int) env('LISTING_STUDIO_VIDEO_AI_CLIP_CENTS', 300),
     ],
     // Enable after the matching account, webhook subscriptions and queue are configured.
     'stripe_enabled' => (bool) env('LISTING_STUDIO_STRIPE_ENABLED', false),
