@@ -201,6 +201,9 @@ class StudioProviderSettings
         foreach (array_merge(self::PHOTO_SERVICES, ['walkthrough', 'property-reel', 'social-teaser']) as $id) {
             $presets[$id] = $ready($id);
         }
+        $presets['video-editor'] = config('studio_videos.enabled')
+            ? ['ready' => true]
+            : ['ready' => false, 'reason' => 'The video editor is not switched on yet.'];
 
         $revision = $this->route('revision', $stored);
         $references = $revision['provider'] === 'openai' || $revision['model'] === 'fal-ai/nano-banana-pro/edit';

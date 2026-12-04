@@ -37,7 +37,7 @@ class StudioWorkspace extends Model
 
     public function isVideo(): bool
     {
-        return in_array($this->preset_id, ['walkthrough', 'property-reel', 'social-teaser'], true);
+        return in_array($this->preset_id, ['walkthrough', 'property-reel', 'social-teaser', 'video-editor'], true);
     }
 
     /** Laravel converts blank request strings to null; the workspace API exposes strings. */

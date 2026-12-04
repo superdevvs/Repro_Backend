@@ -43,7 +43,8 @@ class StudioWorkspaceCatalogTest extends TestCase
             ->assertJsonPath('data.controls.audio', class_exists(\App\Services\Studio\WorkspaceVideoOptions::class))
             ->assertJsonPath('data.controls.selectableResolution', class_exists(\App\Services\Studio\WorkspaceVideoOptions::class))
             ->assertJsonPath('data.controls.templateScopes', ['curated', 'mine', 'team']);
-        $this->assertSame(WorkspaceCatalog::PRESETS, array_column($response->json('data.presets'), 'id'));
+        // The video editor is listed only while STUDIO_VIDEOS_ENABLED is on (off by default).
+        $this->assertSame(array_values(array_diff(WorkspaceCatalog::PRESETS, ['video-editor'])), array_column($response->json('data.presets'), 'id'));
         $this->assertStringContainsString('no-store', $response->headers->get('Cache-Control'));
         foreach (['fixture-autoenhance', 'fixture-fal', 'fixture-staging', 'fixture-fotello', 'fixture-team', 'provider', 'api_key'] as $secret) {
             $this->assertStringNotContainsString($secret, $response->getContent());

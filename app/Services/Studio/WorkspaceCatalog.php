@@ -7,9 +7,9 @@ use Illuminate\Support\Facades\Schema;
 /** Public, provider-independent recipes for the native and web Studio clients. */
 class WorkspaceCatalog
 {
-    public const PRESETS = ['listing-ready', 'color-correction', 'twilight', 'green-grass', 'decluttering', 'virtual-staging', 'full-shoot', 'sky-replacement', 'perspective-correction', 'upscale', 'walkthrough', 'property-reel', 'social-teaser'];
+    public const PRESETS = ['listing-ready', 'color-correction', 'twilight', 'green-grass', 'decluttering', 'virtual-staging', 'full-shoot', 'sky-replacement', 'perspective-correction', 'upscale', 'walkthrough', 'property-reel', 'social-teaser', 'video-editor'];
 
-    public const VIDEO_PRESETS = ['walkthrough', 'property-reel', 'social-teaser'];
+    public const VIDEO_PRESETS = ['walkthrough', 'property-reel', 'social-teaser', 'video-editor'];
 
     private const DETAILS = [
         'listing-ready' => ['Listing ready', 'Enhance a property photo or describe a custom photo edit.'],
@@ -25,6 +25,7 @@ class WorkspaceCatalog
         'walkthrough' => ['Walkthrough', 'Animate selected property photos into a walkthrough.'],
         'property-reel' => ['Property reel', 'Combine selected photos into a property reel.'],
         'social-teaser' => ['Social teaser', 'Create a short vertical property preview.'],
+        'video-editor' => ['Video editor', 'Build a listing video with effects, animated text, music and transitions.'],
     ];
 
     public function __construct(private StudioProviderSettings $settings) {}
@@ -35,12 +36,15 @@ class WorkspaceCatalog
         $video = class_exists(WorkspaceVideoOptions::class) ? WorkspaceVideoOptions::capabilities() : null;
         $presets = [];
         foreach (self::PRESETS as $id) {
+            if ($id === 'video-editor' && ! config('studio_videos.enabled')) {
+                continue; // Listed only once the editor is switched on.
+            }
             $isVideo = in_array($id, self::VIDEO_PRESETS, true);
             $presets[] = [
                 'id' => $id, 'label' => self::DETAILS[$id][0], 'description' => self::DETAILS[$id][1],
                 'mode' => $isVideo ? 'video' : 'photo', 'sourceWorkflow' => 'photo-enhancement',
                 'requiresPreparation' => $isVideo, 'requiresConfirmation' => $id === 'full-shoot',
-                'minPhotos' => 1, 'maxPhotos' => $isVideo ? 12 : 300,
+                'minPhotos' => 1, 'maxPhotos' => $id === 'video-editor' ? (int) config('studio_videos.limits.clips', 40) : ($isVideo ? 12 : 300),
                 'readiness' => $capabilities['presets'][$id], 'defaultConfig' => $this->defaults($id),
             ];
         }

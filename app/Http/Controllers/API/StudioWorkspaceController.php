@@ -196,7 +196,7 @@ class StudioWorkspaceController extends StudioController
                 $record->access_media = app(\App\Services\Studio\WorkspaceReadAccess::class)->retainedSources($record);
             }
             $next = array_replace_recursive($record->config, $data['config'] ?? []);
-            foreach (['frames', 'adjustments', 'reviewedOutputIds', 'reviewedFrameIds'] as $field) {
+            foreach (['frames', 'adjustments', 'reviewedOutputIds', 'reviewedFrameIds', 'timeline'] as $field) {
                 if (array_key_exists($field, $data['config'] ?? [])) {
                     $next[$field] = $data['config'][$field];
                 }
@@ -549,6 +549,10 @@ class StudioWorkspaceController extends StudioController
                 abort_unless($availability['ready'], 422, $availability['reason'] ?? 'An administrator needs to finish configuring this service.');
                 VirtualStagingOptions::assert($record->config['adjustments'] ?? []);
             }
+            // Clip generation and final render for the editor land with the render job; drafts save today.
+            if ($record->preset_id === 'video-editor' && in_array($type, ['generate', 'prepare'], true)) {
+                throw ValidationException::withMessages(['workspace' => 'Creating the video from the editor is not switched on yet. Your draft is saved.']);
+            }
             if ($record->isVideo() && $type === 'generate') {
                 app(WorkspaceVideoAudio::class)->path($record, data_get($record->config, 'audio.musicId'));
                 abort_if($record->preset_id === 'walkthrough' && ! filled(config('services.fal.walkthrough_model')), 503, 'The start/end-frame walkthrough model is not configured.');
@@ -642,6 +646,7 @@ class StudioWorkspaceController extends StudioController
             'config.reviewedFrameIds' => ['sometimes', 'array', 'max:300'], 'config.reviewedFrameIds.*' => ['string', 'max:200'],
             'config.frames.*.mediaId' => ['required', 'string', 'distinct'], 'config.frames.*.method' => ['required', Rule::in(['extend', 'crop', 'fit'])],
             'config.frames.*.duration' => ['sometimes', 'numeric', 'between:0.5,30'], 'config.frames.*.prompt' => ['sometimes', 'nullable', 'string', 'max:2000'],
+            'config.timeline' => ['sometimes', 'nullable', 'array'],
             ...WorkspaceVideoOptions::rules(),
         ]);
     }
@@ -655,6 +660,15 @@ class StudioWorkspaceController extends StudioController
         }
         $config['adjustments'] = \App\Services\Studio\PhotoPresetOptions::normalize($preset, $config['adjustments']);
         $ids = array_column($media, 'id');
+        if ($preset === 'video-editor') {
+            abort_unless(config('studio_videos.enabled'), 404);
+            // The editor's whole draft lives in one validated timeline; other presets never carry one.
+            $config['timeline'] = isset($config['timeline']) && is_array($config['timeline'])
+                ? app(\App\Services\StudioVideo\TimelineValidator::class)->validate($config['timeline'], $ids)
+                : null;
+        } else {
+            unset($config['timeline']);
+        }
         foreach ($config['frames'] as $frame) {
             if (! in_array($frame['mediaId'], $ids, true)) {
                 throw ValidationException::withMessages(['config.frames' => 'Every frame must reference a selected image.']);
@@ -668,7 +682,7 @@ class StudioWorkspaceController extends StudioController
     private function normalizedConfig(array $config): array
     {
         // Runtime state and file references are exclusively server-owned.
-        $config = \Illuminate\Support\Arr::only($config, ['prompt', 'ratio', 'duration', 'transition', 'transitionDuration', 'text', 'adjustments', 'frames', 'reviewedOutputIds', 'reviewedFrameIds', 'resolution', 'audio']);
+        $config = \Illuminate\Support\Arr::only($config, ['prompt', 'ratio', 'duration', 'transition', 'transitionDuration', 'text', 'adjustments', 'frames', 'reviewedOutputIds', 'reviewedFrameIds', 'resolution', 'audio', 'timeline']);
         $config = array_replace_recursive(['prompt' => '', 'ratio' => '9:16', 'duration' => 30, 'transition' => 'none', 'transitionDuration' => 0.4, 'text' => ['title' => '', 'subtitle' => '', 'style' => 'none', 'position' => 'bottom'], 'adjustments' => [], 'frames' => []], $config);
 
         return StudioWorkspace::normalizeConfigStrings(WorkspaceVideoOptions::normalize($config));
