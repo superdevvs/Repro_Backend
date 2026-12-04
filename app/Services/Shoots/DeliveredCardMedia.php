@@ -19,10 +19,13 @@ final class DeliveredCardMedia
     public function forShoot(Shoot $shoot, Collection $candidates, ?User $viewer): array
     {
         $status = strtolower(trim((string) $shoot->payment_status));
+        $isClient = $this->authorization->isClientUser($viewer);
+        $fullPaymentLocked = $isClient && app(ShootClientReleaseAccessService::class)->fullPaymentDownloadsLocked($shoot);
         // An unsettled/missing payment status is not permission to show originals.
         // Do not lazy-load payments once per card to infer a broader entitlement.
-        $watermarked = $this->authorization->isClientUser($viewer)
-            && ! $shoot->bypass_paywall && ! in_array($status, ['paid', 'full'], true);
+        $watermarked = $isClient
+            && ($shoot->require_full_payment_before_downloads
+                ? $fullPaymentLocked : ! $shoot->bypass_paywall && ! in_array($status, ['paid', 'full'], true));
         $previews = [];
         $hero = null;
 
@@ -30,14 +33,13 @@ final class DeliveredCardMedia
         // relations off the source model that the list presenter will serialize.
         $policyShoot = clone $shoot;
         app(ShootPhotographerAssignmentService::class)->copyPreparedRead($shoot, $policyShoot);
-        $activeClient = $this->authorization->isClientUser($viewer)
-            && app(ShootActiveWorkLifecycle::class)->hasActiveWork($policyShoot);
+        $activeClient = $isClient && app(ShootActiveWorkLifecycle::class)->hasActiveWork($policyShoot);
         $viewable = $viewer ? $candidates->filter(fn (ShootFile $file) => $this->eligible($file)
             && $this->authorization->canViewShootMediaFile($policyShoot, $file, $viewer)
             && (! $activeClient || $this->retainedClientPreview($policyShoot, $file)))->take(6) : [];
         // Every retained Active-client file has passed the existing per-file
         // released + unlocked gate. A new unpaid service cannot relock it.
-        $previewWatermarked = $watermarked && ! $activeClient;
+        $previewWatermarked = $watermarked && (! $activeClient || $fullPaymentLocked);
         foreach ($viewable as $file) {
             $paths = $previewWatermarked
                 ? [$file->watermarked_web_path, $file->watermarked_thumbnail_path, $file->watermarked_placeholder_path]

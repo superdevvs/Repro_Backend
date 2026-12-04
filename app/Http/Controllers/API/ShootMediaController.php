@@ -631,6 +631,7 @@ class ShootMediaController extends Controller
         if ($this->shootClientReleaseAccessService->isFileReleaseLocked($shoot, $file, $user)) {
             return $this->shootClientReleaseAccessService->downloadLockedResponse();
         }
+        app(\App\Services\Media\MediaDownloadUrl::class)->authorizeStaffHandoff($request, $shoot, $user);
 
         $downloadOptions = $request->validate([
             'format' => 'nullable|in:original,jpg',
@@ -678,6 +679,7 @@ class ShootMediaController extends Controller
             return $this->blockedFileResponse($file);
         }
 
+        app(\App\Services\Media\MediaDownloadUrl::class)->authorizeStaffHandoff(request(), $shoot, $user);
         $needsWatermark = $this->shootClientReleaseAccessService->isFileReleaseLocked($shoot, $file, $user);
 
         if ($this->shootAuthorizationSupport->canVideoEditorReadFinalImage($shoot, $file, $user)) {
@@ -749,6 +751,7 @@ class ShootMediaController extends Controller
             return response()->json(['message' => 'Forbidden'], 403);
         }
 
+        app(\App\Services\Media\MediaDownloadUrl::class)->authorizeStaffHandoff($request, $shoot, $request->user());
         return response()->json($this->shootMediaReadService->getFilesPayload($shoot, $request));
     }
 
@@ -759,6 +762,7 @@ class ShootMediaController extends Controller
             return response()->json(['message' => 'Forbidden'], 403);
         }
 
+        app(\App\Services\Media\MediaDownloadUrl::class)->authorizeStaffHandoff($request, $shoot, $request->user());
         return response()->json(
             $this->shootMediaReadService->listMediaPayload(
                 $shoot,

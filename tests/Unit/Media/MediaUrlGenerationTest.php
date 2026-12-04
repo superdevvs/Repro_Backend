@@ -3,10 +3,13 @@
 namespace Tests\Unit\Media;
 
 use App\Services\Media\MediaStorage;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
 class MediaUrlGenerationTest extends TestCase
 {
+    use RefreshDatabase;
+
     private function configureR2Disk(): void
     {
         config()->set('filesystems.disks.media', [

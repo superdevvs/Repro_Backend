@@ -818,6 +818,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/shoots/{shoot}/invoice', [ShootPaymentsController::class, 'getOrCreateInvoice']);
     // Minimal update endpoint for status/workflow updates
     Route::patch('/shoots/{shoot}', [ShootController::class, 'update']);
+    Route::patch('/shoots/{shoot}/download-payment-policy', \App\Http\Controllers\API\ShootDownloadPaymentPolicyController::class);
     // Mark shoot as paid (Admin and Super Admin)
     Route::post('/shoots/{shoot}/mark-paid', [ShootPaymentsController::class, 'markAsPaid'])->middleware(['role:admin,superadmin,salesRep', 'permission:payments,mark-paid']);
     // State transition endpoints
@@ -941,6 +942,15 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/shoots/{shoot}/media', [ShootMediaController::class, 'listMedia']);
     Route::get('/shoots/{shoot}/additional-files', [\App\Http\Controllers\API\ShootAdditionalFileController::class, 'index']);
     Route::get('/shoots/{shoot}/additional-files/{additionalFile}/download', [\App\Http\Controllers\API\ShootAdditionalFileController::class, 'download']);
+    Route::prefix('/shoots/{shoot}/delivery-attachments')
+        ->controller(\App\Http\Controllers\API\ShootDeliveryAttachmentController::class)->group(function () {
+            Route::get('/', 'index');
+            Route::post('/', 'store');
+            Route::post('/{attachment}/release', 'release')->whereNumber('attachment');
+            Route::delete('/{attachment}/release', 'revoke')->whereNumber('attachment');
+            Route::get('/{attachment}/download', 'download')->whereNumber('attachment');
+            Route::delete('/{attachment}', 'destroy')->whereNumber('attachment');
+        });
     Route::get('/shoots/{shoot}/media/download-zip', [ShootMediaController::class, 'downloadMediaZip']);
     Route::match(['GET', 'POST'], '/shoots/{shoot}/editor-download-raw', [ShootMediaController::class, 'editorDownloadRaw'])->middleware('role:editor,admin,superadmin,editing_manager');
     Route::post('/shoots/{shoot}/generate-share-link', [ShootMediaController::class, 'generateShareLink'])->middleware('role:editor');

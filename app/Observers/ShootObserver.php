@@ -10,6 +10,7 @@ use App\Models\GoogleCalendarConnection;
 use App\Models\GoogleCalendarEventMapping;
 use App\Services\CompensationEligibilityService;
 use App\Services\GoogleCalendar\GoogleCalendarSyncDispatcher;
+use App\Services\Shoots\ShootDeliveryAttachments;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
@@ -24,6 +25,7 @@ class ShootObserver
     public function deleted(Shoot $shoot): void
     {
         app(\App\Services\Shoots\DeliveryPlanService::class)->forgetReleasedFiles($shoot);
+        DB::afterCommit(fn () => app(ShootDeliveryAttachments::class)->removeShootFiles((int) $shoot->id));
     }
 
     public function deleting(Shoot $shoot): void

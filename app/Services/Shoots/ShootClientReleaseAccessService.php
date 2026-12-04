@@ -14,6 +14,24 @@ class ShootClientReleaseAccessService
     {
     }
 
+    public function fullPaymentDownloadsLocked(Shoot $shoot): bool
+    {
+        if (! $shoot->require_full_payment_before_downloads) {
+            return false;
+        }
+
+        // Read the settled ledger, including refunds, even when a stored status or
+        // per-service allocation predates a change to the order total.
+        if ($shoot->total_quote === null) {
+            return true;
+        }
+        if (round((float) $shoot->total_quote, 2) <= 0) {
+            return false;
+        }
+
+        return round((float) $shoot->total_quote - $shoot->calculateCanonicalTotalPaid(), 2) > 0;
+    }
+
     public function resolvePaymentStatus(Shoot $shoot): string
     {
         // An explicit zero-dollar quote has no balance to collect, even when
@@ -63,11 +81,7 @@ class ShootClientReleaseAccessService
             return false;
         }
 
-        if ($shoot->bypass_paywall) {
-            return false;
-        }
-
-        return $this->resolvePaymentStatus($shoot) !== 'paid';
+        return $this->isPublicReleaseLocked($shoot);
     }
 
     public function isFileReleaseLocked(Shoot $shoot, ShootFile $file, ?User $user): bool
@@ -76,7 +90,7 @@ class ShootClientReleaseAccessService
             return false;
         }
 
-        if (!$file->shoot_service_id) {
+        if ($shoot->require_full_payment_before_downloads || ! $file->shoot_service_id) {
             return true;
         }
 
@@ -95,6 +109,10 @@ class ShootClientReleaseAccessService
     {
         if (($user?->role ?? null) !== 'client') {
             return false;
+        }
+
+        if ($shoot->require_full_payment_before_downloads) {
+            return $this->fullPaymentDownloadsLocked($shoot);
         }
 
         if ($shoot->bypass_paywall) {
@@ -116,6 +134,10 @@ class ShootClientReleaseAccessService
 
     public function isPublicReleaseLocked(Shoot $shoot): bool
     {
+        if ($shoot->require_full_payment_before_downloads) {
+            return $this->fullPaymentDownloadsLocked($shoot);
+        }
+
         if ($shoot->bypass_paywall) {
             return false;
         }
@@ -128,7 +150,7 @@ class ShootClientReleaseAccessService
         return response()->json([
             'message' => 'Payment required to download files for this shoot.',
             'code' => 'payment_required',
-        ], 403);
+        ], 403)->header('Cache-Control', 'private, no-store');
     }
 
     private function isServiceItemUnlockedForClientDelivery(ShootService $serviceItem): bool

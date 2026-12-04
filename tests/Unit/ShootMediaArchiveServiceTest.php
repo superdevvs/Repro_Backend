@@ -376,6 +376,49 @@ class ShootMediaArchiveServiceTest extends TestCase
         $this->assertCount(2, Storage::disk('local')->allFiles(dirname($service->getArchivePath($shoot, 'raw', 'original'))));
     }
 
+    public function test_mls_photo_archive_uses_flat_ordered_names_for_single_scopes_and_versions_cached_layout(): void
+    {
+        Storage::fake('public');
+        Storage::fake('local');
+        $this->mockDropboxDisabled();
+        $shoot = $this->createShoot();
+        $unit = $shoot->units()->create(['client_key' => 'one', 'label' => 'Unit One', 'kind' => 'unit']);
+        $line = $unit->serviceItems()->create(['shoot_id' => $shoot->id, 'service_id' => $this->service->id, 'price' => 100, 'quantity' => 1]);
+        $photos = [];
+        foreach (['front.png', 'interior_001_edited.jpg'] as $index => $name) {
+            $webPath = 'shoots/'.$shoot->id.'/web/photo-'.$index.'#retouched.jpg';
+            Storage::disk('public')->put($webPath, 'mls-'.$index);
+            $photos[] = $this->createShootFile($shoot, ['filename' => $name, 'path' => 'shoots/'.$shoot->id.'/completed/'.$name,
+                'shoot_service_id' => $line->id, 'web_path' => $webPath, 'is_ai_edited' => $index === 1]);
+        }
+        $shoot->forceFill(['delivery_media_order' => [$photos[1]->id, $photos[0]->id]])->save();
+
+        $archives = app(ShootMediaArchiveService::class);
+        $type = $archives->buildArchiveTypeToken('edited', assetType: 'photos');
+        $path = $archives->getArchivePath($shoot, $type, 'small');
+        $legacyPath = str_replace('-v2-small.zip', '-small.zip', $path);
+        Storage::disk('local')->put($legacyPath, 'old archive bytes');
+
+        $expected = ['001_interior_001_edited.jpg', '002_front.jpg'];
+        $this->assertNotSame($path, $legacyPath);
+        $this->assertFalse($archives->hasFreshArchive($shoot, $type, 'small'));
+        $this->assertSame($expected, $archives->generateArchive($shoot, $type, 'small')['entry_names']);
+        $this->assertTrue($archives->hasFreshArchive($shoot, $type, 'small'));
+        $this->assertSame('old archive bytes', Storage::disk('local')->get($legacyPath));
+
+        $zip = new ZipArchive;
+        $this->assertTrue($zip->open(Storage::disk('local')->path($path)));
+        $this->assertSame('mls-1', $zip->getFromName($expected[0]));
+        $this->assertSame('mls-0', $zip->getFromName($expected[1]));
+        $zip->close();
+
+        $shoot->units()->create(['client_key' => 'two', 'label' => 'Unit Two', 'kind' => 'unit']);
+        $this->assertFalse($archives->hasFreshArchive($shoot, $type, 'small'));
+        $wholeShoot = $archives->generateArchive($shoot, $type, 'small');
+        $this->assertStringStartsWith('unit-'.$unit->id.'-', $wholeShoot['entry_names'][0]);
+        $this->assertSame($expected, $archives->generateArchive($shoot, $type, 'small', false, $line->id)['entry_names']);
+    }
+
     public function test_scoped_archive_identity_tracks_source_versions_order_selection_and_actor(): void
     {
         $shoot = $this->createShoot();

@@ -41,7 +41,9 @@ class ShootIssueParsingService
         }
 
         $isClient = strtolower((string) ($viewer?->role ?? '')) === 'client';
-        $needsWatermark = $isClient && !$shoot->bypass_paywall && $paymentStatus !== 'paid';
+        $needsWatermark = $isClient && ($shoot->require_full_payment_before_downloads
+            ? app(ShootClientReleaseAccessService::class)->fullPaymentDownloadsLocked($shoot)
+            : ! $shoot->bypass_paywall && $paymentStatus !== 'paid');
         $requests = [];
 
         if (!$shoot->admin_issue_notes) {

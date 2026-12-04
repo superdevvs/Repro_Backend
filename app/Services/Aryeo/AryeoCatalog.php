@@ -78,9 +78,10 @@ class AryeoCatalog
         $release = app(ShootClientReleaseAccessService::class);
         $paymentKnown = $shoot->payment_status === 'paid' || $shoot->total_quote !== null;
         $paid = $paymentKnown && $release->resolvePaymentStatus($shoot) === 'paid';
-        $wholeReleased = $shoot->bypass_paywall || $paid;
+        $strictlyLocked = $release->fullPaymentDownloadsLocked($shoot);
+        $wholeReleased = $shoot->require_full_payment_before_downloads ? ! $strictlyLocked : ($shoot->bypass_paywall || $paid);
         $approvedLine = fn ($line) => $line && $line->is_deliverable && ! $line->cancelled_at && (int) $line->shoot_id === (int) $shoot->id && in_array($line->delivery_status, ['ready', 'delivered']);
-        $unlocked = fn ($line) => $approvedLine($line)
+        $unlocked = fn ($line) => ! $strictlyLocked && $approvedLine($line)
             && ($wholeReleased || $line->force_unlock_delivery || ($line->is_unlocked_for_delivery && in_array($line->delivery_status, ['ready', 'delivered'])));
         $classifier = app(ShootDownloadAssetClassifier::class);
         $assets = [];

@@ -7,6 +7,7 @@ use App\Models\Shoot;
 use App\Models\ShootFile;
 use App\Models\ShootGuestShare;
 use App\Services\Media\MediaStorage;
+use App\Services\Shoots\ShootClientReleaseAccessService;
 use App\Services\Shoots\ShootGuestOverview;
 use App\Services\Shoots\ShootGuestShareService;
 use App\Support\LockedWrite;
@@ -117,8 +118,12 @@ class ShootGuestShareController extends Controller
     {
         $share = $this->shares->resolve($token);
         abort_unless($this->shares->verified($request, $share), 401, 'Verify your email to continue.');
-        abort_unless((int) $file->shoot_id === (int) $share->shoot_id
-            && $this->overview->allowsFile($share->shoot, $file), 404);
+        abort_unless((int) $file->shoot_id === (int) $share->shoot_id, 404);
+        $release = app(ShootClientReleaseAccessService::class);
+        if ($release->fullPaymentDownloadsLocked($share->shoot)) {
+            return $release->downloadLockedResponse();
+        }
+        abort_unless($this->overview->allowsFile($share->shoot, $file), 404);
         $media = app(MediaStorage::class);
         $original = app(\App\Services\Shoots\DeliveryPlanService::class)->contentKind($file) === 'video' || $request->boolean('download');
         $path = $original ? ($file->path ?: $file->storage_path)

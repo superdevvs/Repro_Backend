@@ -463,7 +463,7 @@ class ShootListingService
             'id', 'address', 'city', 'state', 'zip', 'latitude', 'longitude',
             'listing_type', 'property_details',
             // Used only to enforce the existing public-image release gate.
-            'status', 'workflow_status', 'payment_status', 'total_quote', 'total_paid', 'bypass_paywall',
+            'status', 'workflow_status', 'payment_status', 'total_quote', 'total_paid', 'bypass_paywall', 'require_full_payment_before_downloads',
             'active_work_started_at', 'active_work_completed_at', 'active_work_is_reopened', 'admin_verified_at', 'completed_at',
         ])->withExists('units')->where('is_private_listing', true)
             ->where(fn (Builder $scope) => $scope->where('is_listing_hidden', false)->orWhereNull('is_listing_hidden'))

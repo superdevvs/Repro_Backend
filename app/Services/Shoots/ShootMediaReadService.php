@@ -114,6 +114,8 @@ class ShootMediaReadService
                 $filesUpdatedAt,
                 $serviceItemsUpdatedAt,
                 (string) $shoot->payment_status,
+                (int) $shoot->require_full_payment_before_downloads,
+                (int) $this->shootClientReleaseAccessService->fullPaymentDownloadsLocked($shoot),
                 (string) $shoot->delivery_status,
                 (string) $mediaRevision,
                 $includeHidden ? 'curation_hidden' : 'visible_only',
@@ -542,6 +544,10 @@ class ShootMediaReadService
 
     protected function needsWatermark(Shoot $shoot, ?User $user): bool
     {
+        if ($shoot->require_full_payment_before_downloads) {
+            return $this->shootClientReleaseAccessService->isClientReleaseLocked($shoot, $user);
+        }
+
         $isClient = $this->authorizationSupport->isClientUser($user);
         $paymentStatus = $shoot->payment_status;
         if (! $paymentStatus || $paymentStatus === 'pending') {
@@ -711,10 +717,10 @@ class ShootMediaReadService
             // the `original_url` above, which is this system's resolved file URL.
             'provider_asset_key' => $this->providerAssetKey($file),
             'providerAssetKey' => $this->providerAssetKey($file),
-            'provider_source_url' => is_array($file->metadata) && isset($file->metadata['original_url'])
+            'provider_source_url' => ! $needsWatermark && is_array($file->metadata) && isset($file->metadata['original_url'])
                 ? (string) $file->metadata['original_url']
                 : null,
-            'providerSourceUrl' => is_array($file->metadata) && isset($file->metadata['original_url'])
+            'providerSourceUrl' => ! $needsWatermark && is_array($file->metadata) && isset($file->metadata['original_url'])
                 ? (string) $file->metadata['original_url']
                 : null,
             // AI editing provenance so the Media tabs can tag results produced by
@@ -723,8 +729,8 @@ class ShootMediaReadService
             'isAiEdited' => (bool) $file->is_ai_edited,
             'ai_editing_job_id' => $file->ai_editing_job_id,
             'aiEditingJobId' => $file->ai_editing_job_id,
-            'ai_editing_metadata' => $file->ai_editing_metadata,
-            'aiEditingMetadata' => $file->ai_editing_metadata,
+            'ai_editing_metadata' => $needsWatermark ? null : $file->ai_editing_metadata,
+            'aiEditingMetadata' => $needsWatermark ? null : $file->ai_editing_metadata,
             'thumbnail_path' => $needsWatermark ? null : $file->thumbnail_path,
             'web_path' => $needsWatermark ? null : $file->web_path,
             'placeholder_path' => $needsWatermark ? null : $file->placeholder_path,

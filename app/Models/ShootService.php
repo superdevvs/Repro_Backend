@@ -212,11 +212,14 @@ class ShootService extends Model
 
     public function getIsUnlockedForDeliveryAttribute(): bool
     {
+        $shoot = $this->relationLoaded('shoot') ? $this->shoot : $this->shoot()->first();
+        if ($shoot?->require_full_payment_before_downloads) {
+            return ! app(\App\Services\Shoots\ShootClientReleaseAccessService::class)->fullPaymentDownloadsLocked($shoot);
+        }
+
         if ($this->force_unlock_delivery) {
             return true;
         }
-
-        $shoot = $this->relationLoaded('shoot') ? $this->shoot : $this->shoot()->first();
 
         if ($shoot?->bypass_paywall || $shoot?->payment_status === 'paid') {
             return true;

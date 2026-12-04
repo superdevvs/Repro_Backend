@@ -37,6 +37,12 @@ class AdditionalMediaArchive
     /** @return array<array{file:UploadedFile,name:string}> */
     public function extract(UploadedFile $file, string $directory, ?string $role): array
     {
+        return $this->extractUsing($file, $directory, fn (UploadedFile $entry) => $this->validateMedia($entry, $role));
+    }
+
+    /** @return array<array{file:UploadedFile,name:string}> */
+    public function extractUsing(UploadedFile $file, string $directory, callable $validate, bool $skipDesktopMetadata = true): array
+    {
         $zip = new ZipArchive;
         if ($zip->open($file->getRealPath(), ZipArchive::RDONLY) !== true) $this->reject('This ZIP could not be opened. Export a new ZIP and retry.');
         try {
@@ -50,14 +56,15 @@ class AdditionalMediaArchive
                 $zip->getExternalAttributesIndex($index, $system, $attributes);
                 if (($attributes >> 16 & 0170000) === 0120000) $this->reject('ZIP files cannot contain symbolic links.');
                 if (($stat['encryption_method'] ?? 0) !== 0) $this->reject('Password-protected ZIP files are not supported.');
-                if (str_ends_with($name, '/') || str_starts_with($name, '__MACOSX/') || basename($name) === '.DS_Store') continue;
+                if (str_ends_with($name, '/')) continue;
+                if ($skipDesktopMetadata && (str_starts_with($name, '__MACOSX/') || basename($name) === '.DS_Store')) continue;
                 $folded = mb_strtolower($name);
                 if (isset($names[$folded])) $this->reject('The ZIP contains duplicate file paths.');
                 $names[$folded] = true;
                 $size = (int) $stat['size']; $expanded += $size;
                 if ($size < 1 || $size > UploadLimit::maxBytes() || $expanded > self::MAX_EXPANDED_BYTES) $this->reject('The ZIP exceeds the 1 GB expanded-file limit. Split it into smaller ZIPs.');
                 if ($size > 1024 * 1024 && $size / max(1, (int) $stat['comp_size']) > 200) $this->reject('The ZIP compression ratio exceeds the supported limit.');
-                $entries[] = ['index' => $index, 'name' => $name, 'raw_name' => $stat['name'], 'size' => $size];
+                $entries[] = ['index' => $index, 'name' => $name, 'raw_name' => $stat['name'], 'size' => $size, 'crc' => $stat['crc']];
             }
             if ($entries === []) $this->reject('The ZIP does not contain any media files.');
             $result = [];
@@ -70,8 +77,9 @@ class AdditionalMediaArchive
                 try { $written = stream_copy_to_stream($input, $output, $entry['size'] + 1); }
                 finally { fclose($input); fclose($output); }
                 if ($written !== $entry['size']) $this->reject('A ZIP entry did not match its declared size.');
+                if (hash_file('crc32b', $path) !== sprintf('%08x', $entry['crc'])) $this->reject('A ZIP entry failed its integrity check.');
                 $upload = new UploadedFile($path, basename($entry['name']), mime_content_type($path) ?: 'application/octet-stream', null, true);
-                $this->validateMedia($upload, $role);
+                $validate($upload);
                 $result[] = ['file' => $upload, 'name' => $entry['name']];
             }
             return $result;

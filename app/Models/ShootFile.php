@@ -411,6 +411,11 @@ class ShootFile extends Model
     {
         $shoot = $this->shoot;
 
+        if ($shoot?->require_full_payment_before_downloads
+            && app(\App\Services\Shoots\ShootClientReleaseAccessService::class)->fullPaymentDownloadsLocked($shoot)) {
+            return $this->watermarked_storage_path;
+        }
+
         if ($this->shoot_service_id) {
             $serviceItem = $this->relationLoaded('serviceItem')
                 ? $this->serviceItem
@@ -442,6 +447,10 @@ class ShootFile extends Model
     public function shouldBeWatermarked(): bool
     {
         $shoot = $this->shoot;
+
+        if ($shoot->require_full_payment_before_downloads) {
+            return app(\App\Services\Shoots\ShootClientReleaseAccessService::class)->fullPaymentDownloadsLocked($shoot);
+        }
 
         if ($this->shoot_service_id) {
             $serviceItem = $this->relationLoaded('serviceItem')

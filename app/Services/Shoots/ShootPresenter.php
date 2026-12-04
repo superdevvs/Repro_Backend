@@ -62,20 +62,22 @@ class ShootPresenter
         $shootArray['cancellation_reason'] = $transformedShoot->cancellation_reason;
         $shootArray['cancellationReason'] = $transformedShoot->cancellation_reason;
 
-        $needsWatermark = $isClientUser
+        $fullPaymentLocked = (bool) ($shootArray['full_payment_downloads_locked'] ?? false);
+        $needsWatermark = $isClientUser && ($fullPaymentLocked
+            || ! ($shootArray['require_full_payment_before_downloads'] ?? false)
             && ! ($shootArray['bypass_paywall'] ?? false)
-            && ! in_array($shootArray['payment_status'] ?? '', ['paid', 'full'], true);
+            && ! in_array($shootArray['payment_status'] ?? '', ['paid', 'full'], true));
 
         if (isset($shootArray['files']) && is_array($shootArray['files'])) {
             $serviceUnlockByItemId = collect($shootArray['serviceItems'] ?? $shootArray['service_items'] ?? [])
                 ->keyBy(fn ($item) => (string) ($item['shoot_service_id'] ?? $item['shootServiceId'] ?? ''));
             $generatedWatermarkForShoot = false;
-            $shootArray['files'] = collect($shootArray['files'])->map(function ($file) use ($transformedShoot, $needsWatermark, $serviceUnlockByItemId, &$generatedWatermarkForShoot) {
+            $shootArray['files'] = collect($shootArray['files'])->map(function ($file) use ($transformedShoot, $needsWatermark, $fullPaymentLocked, $serviceUnlockByItemId, &$generatedWatermarkForShoot) {
                 $resolveUrl = fn ($path) => $this->resolveMediaAssetUrl($path);
                 $shootServiceId = (string) ($file['shoot_service_id'] ?? $file['shootServiceId'] ?? '');
                 $serviceItem = $shootServiceId !== '' ? $serviceUnlockByItemId->get($shootServiceId) : null;
                 $fileNeedsWatermark = $needsWatermark
-                    && ($shootServiceId === '' || ! ($serviceItem['is_unlocked_for_delivery'] ?? $serviceItem['isUnlockedForDelivery'] ?? false));
+                    && ($fullPaymentLocked || $shootServiceId === '' || ! ($serviceItem['is_unlocked_for_delivery'] ?? $serviceItem['isUnlockedForDelivery'] ?? false));
                 if ($fileNeedsWatermark) {
                     if (! $generatedWatermarkForShoot && ! $this->hasWatermarkedPayload($file)) {
                         $modelFile = $transformedShoot->files->firstWhere('id', $file['id'] ?? null);
@@ -257,6 +259,8 @@ class ShootPresenter
 
     public function transformShoot(Shoot $shoot, bool $includeFiles = true): Shoot
     {
+        $requestingUser = auth()->user();
+        app(\App\Services\Media\MediaDownloadUrl::class)->authorizeStaffHandoff(request(), $shoot, $requestingUser);
         foreach (app(ShootActiveWorkLifecycle::class)->presentation($shoot) as $key => $value) {
             $shoot->setAttribute($key, $value);
         }
@@ -323,7 +327,9 @@ class ShootPresenter
             $shoot->load('payments.refunds');
         }
         $shoot->append('total_paid', 'remaining_balance', 'total_photographer_pay');
-        $requestingUser = auth()->user();
+        $fullPaymentLocked = app(ShootClientReleaseAccessService::class)->fullPaymentDownloadsLocked($shoot);
+        $shoot->setAttribute('full_payment_downloads_locked', $fullPaymentLocked);
+        $strictClientDownloadLock = $fullPaymentLocked && app(ShootAuthorizationSupport::class)->isClientUser($requestingUser);
         // Filter before deriving hero images, counters, or serializing loaded files.
         if ($includeFiles && $requestingUser) {
             $authorization = app(ShootAuthorizationSupport::class);
@@ -336,6 +342,10 @@ class ShootPresenter
         $releaseAccess = app(ShootClientReleaseAccessService::class);
         $classifier = app(ShootDownloadAssetClassifier::class);
         foreach ($shoot->files as $file) {
+            if ($strictClientDownloadLock) {
+                $file->makeHidden(['url', 'path', 'storage_path', 'dropbox_path', 'dropbox_file_id',
+                    'grid_path', 'web_path', 'thumbnail_path', 'placeholder_path', 'metadata', 'ai_editing_metadata']);
+            }
             // Metadata is needed for classification and approval checks but may
             // contain provider source URLs and internal processing information.
             if (app(ShootAuthorizationSupport::class)->isCustomerMediaCurator($requestingUser)) {
@@ -376,6 +386,8 @@ class ShootPresenter
 
         if ($shoot->isComplimentaryReshoot()) {
             $shoot->payment_status = Shoot::PAYMENT_STATUS_NO_PAYMENT_REQUIRED;
+        } elseif ($shoot->require_full_payment_before_downloads) {
+            $shoot->payment_status = $fullPaymentLocked ? ($shoot->total_paid > 0 ? 'partial' : 'unpaid') : 'paid';
         } elseif ((float) ($shoot->total_quote ?? 0) <= 0.01 || ! $shoot->payment_status || ! in_array($shoot->payment_status, ['paid', 'unpaid', 'partial'], true)) {
             $totalPaid = $shoot->total_paid ?? 0;
             $totalQuote = $shoot->total_quote ?? 0;
@@ -608,7 +620,11 @@ class ShootPresenter
         ];
 
         $shoot->media_summary = $this->buildMediaSummary($shoot);
-        if ($includeFiles && (! $shoot->hero_image || in_array($requestingRole, ['photographer', 'editor', 'client'], true))) {
+        if ($includeFiles && $strictClientDownloadLock) {
+            $shoot->hero_image = $shoot->files->map(fn (ShootFile $file) => $this->resolveMediaAssetUrl(
+                $file->watermarked_web_path ?: $file->watermarked_thumbnail_path
+            ))->first(fn ($url) => $url !== null);
+        } elseif ($includeFiles && (! $shoot->hero_image || in_array($requestingRole, ['photographer', 'editor', 'client'], true))) {
             $shoot->hero_image = $this->resolveHeroImage($shoot, false);
         } elseif ($shoot->hero_image && ! $this->looksLikeAbsoluteMediaUrl((string) $shoot->hero_image)) {
             // include_files=false already resolved via hydrateListCardMedia when needed.

@@ -5,7 +5,7 @@ namespace App\Http\Controllers\API;
 use App\Http\Controllers\Controller;
 use App\Models\{ShootFile, ShootGuestShare};
 use App\Services\Media\{LocalMediaDelivery, MediaStorage};
-use App\Services\Shoots\{ShootGuestArchiveFiles, ShootGuestArchiveService, ShootGuestOverview, ShootGuestShareService};
+use App\Services\Shoots\{ShootClientReleaseAccessService, ShootGuestArchiveFiles, ShootGuestArchiveService, ShootGuestOverview, ShootGuestShareService};
 use Illuminate\Http\Request;
 
 class ShootGuestDownloadController extends Controller
@@ -16,6 +16,10 @@ class ShootGuestDownloadController extends Controller
     {
         $share = $this->shares->resolve($token);
         abort_unless($this->shares->verified($request, $share), 401, 'Verify your email to continue.');
+        $release = app(ShootClientReleaseAccessService::class);
+        if ($release->fullPaymentDownloadsLocked($share->shoot)) {
+            throw new \Illuminate\Http\Exceptions\HttpResponseException($release->downloadLockedResponse());
+        }
         return $share;
     }
 

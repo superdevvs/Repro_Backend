@@ -561,6 +561,8 @@ class ShootResource extends JsonResource
             'totalPhotographerPay' => $this->calculatePhotographerPay(),
             'photographer_pay' => $this->calculatePhotographerPay(), // Alternative key for compatibility
             'bypassPaywall' => (bool) $this->bypass_paywall,
+            'requireFullPaymentBeforeDownloads' => (bool) $this->require_full_payment_before_downloads,
+            'fullPaymentDownloadsLocked' => app(\App\Services\Shoots\ShootClientReleaseAccessService::class)->fullPaymentDownloadsLocked($this->resource),
             'createdBy' => $this->created_by_name ?? $this->created_by ?? 'Unknown',
             'createdAt' => $this->created_at->toIso8601String(),
             'cancellationRequestedAt' => $this->cancellation_requested_at?->toIso8601String(),
