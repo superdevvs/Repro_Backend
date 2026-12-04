@@ -40,6 +40,11 @@ class StudioWorkspace extends Model
         return in_array($this->preset_id, ['walkthrough', 'property-reel', 'social-teaser'], true);
     }
 
+    public function isRobbieWorkspace(): bool
+    {
+        return ! ($this->listing_studio_trial_id || $this->listing_studio_order_item_id || $this->editing_dispatch_id);
+    }
+
     /** Laravel converts blank request strings to null; the workspace API exposes strings. */
     public static function normalizeConfigStrings(array $config): array
     {
@@ -90,7 +95,7 @@ class StudioWorkspace extends Model
             'history' => array_map(fn ($event) => \Illuminate\Support\Arr::except($event, ['reelJobId']), $this->history ?? []),
             'createdAt' => $this->created_at?->toIso8601String(),
             'updatedAt' => $this->updated_at?->toIso8601String(),
-            'capabilities' => ['framePreparation' => true, 'regionRevisions' => true, 'originalPhotoTools' => true, 'photoExtend' => true, 'scenePreviews' => ! ($this->listing_studio_trial_id || $this->listing_studio_order_item_id || $this->editing_dispatch_id),
+            'capabilities' => ['framePreparation' => true, 'regionRevisions' => true, 'originalPhotoTools' => true, 'photoExtend' => true, 'scenePreviews' => $this->isRobbieWorkspace(),
                 'video' => \App\Services\Studio\WorkspaceVideoOptions::capabilities(),
                 'objectDetection' => filled(config('services.openai.api_key')), 'pixelSegmentation' => false,
                 'crossFrameContinuity' => false, 'transitions' => \App\Services\Studio\ReelCompositionService::TRANSITIONS,

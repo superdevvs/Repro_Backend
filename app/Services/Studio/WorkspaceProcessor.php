@@ -515,8 +515,7 @@ class WorkspaceProcessor
             // This receipt is committed with the successful state change. The
             // activity observer and outbox handle delivery outside the worker.
             $requester = (int) ($w->operation['requestedBy'] ?? 0);
-            if ($status === 'completed' && $requester > 0 && ! $w->listing_studio_trial_id
-                && ! $w->listing_studio_order_item_id && ! $w->editing_dispatch_id) {
+            if ($status === 'completed' && $requester > 0 && $w->isRobbieWorkspace()) {
                 $outputKind = $w->isVideo() ? 'video' : 'image';
                 $hasResult = collect($w->outputs)->contains(fn ($output) =>
                     ($output['status'] ?? null) === 'completed'

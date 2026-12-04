@@ -507,7 +507,7 @@ class StudioWorkspaceController extends StudioController
         ]);
         if ($type === 'scene-preview') {
             abort_if($request->hasAny(['prompt', 'region', 'drawing', 'outputId', 'referenceMediaIds']), 422, 'Choose a preset and strength for the preview.');
-            abort_if($record->listing_studio_trial_id || $record->listing_studio_order_item_id || $record->editing_dispatch_id, 403);
+            abort_unless($record->isRobbieWorkspace(), 403);
             $settings = app(\App\Services\Studio\StudioProviderSettings::class);
             $extending = $payload['treatment'] === 'extend';
             abort_if($extending && empty($payload['ratio']), 422, 'Choose a preview ratio.');
@@ -667,8 +667,10 @@ class StudioWorkspaceController extends StudioController
             }
             $resuming = $same && $record->status === 'failed';
             $operation = $resuming ? $old : ['id' => (string) Str::uuid(), 'key' => $key, 'type' => $type, 'payload' => $payload, 'completed' => [], 'requests' => []];
-            $operation['startedAt'] = now()->toIso8601String();
-            $operation['requestedBy'] ??= (int) $request->user()->id;
+            if ($record->isRobbieWorkspace()) {
+                $operation['startedAt'] = now()->toIso8601String();
+                $operation['requestedBy'] ??= (int) $request->user()->id;
+            }
             if (! $resuming && $type === 'generate' && ($recipe = \App\Services\Studio\StaffPhotoPresetRecipe::definition($record->preset_id))) {
                 $operation['recipeVersion'] = $recipe['version'];
                 $operation['presetPrompt'] = $recipe['prompt'];

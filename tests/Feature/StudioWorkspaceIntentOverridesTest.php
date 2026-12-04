@@ -52,8 +52,8 @@ class StudioWorkspaceIntentOverridesTest extends TestCase
             'ratio only' => [['prompt' => 'Use 4:5', 'presetId' => 'property-reel'], ['prompt' => 'Use 4:5', 'ratio' => '4:5']],
             'music does not clear a selected track' => [['prompt' => 'With music', 'presetId' => 'property-reel'], ['prompt' => 'With music'], 'needs_input'],
             'sound retains chosen music preferences' => [['prompt' => 'With sound', 'presetId' => 'property-reel'], ['prompt' => 'With sound', 'audio' => ['original' => true]]],
-            'explicit mute clears track only' => [['prompt' => 'Without audio', 'presetId' => 'property-reel'], ['prompt' => 'Without audio', 'audio' => ['original' => false, 'musicId' => null]]],
-            'remove music preserves original sound preference' => [['prompt' => 'No music', 'presetId' => 'property-reel'], ['prompt' => 'No music', 'audio' => ['musicId' => null]]],
+            'explicit mute clears both track choices and original sound' => [['prompt' => 'Without audio', 'presetId' => 'property-reel'], ['prompt' => 'Without audio', 'audio' => ['original' => false, 'musicId' => null, 'bundledTrack' => null]]],
+            'remove music preserves original sound preference' => [['prompt' => 'No music', 'presetId' => 'property-reel'], ['prompt' => 'No music', 'audio' => ['musicId' => null, 'bundledTrack' => null]]],
             'staging without specific room or style' => [['prompt' => 'Virtual staging'], ['prompt' => 'Virtual staging']],
             'staging room and style only' => [['prompt' => 'Stage this bedroom in coastal style'], ['prompt' => 'Stage this bedroom in coastal style', 'adjustments' => ['roomType' => 'bed', 'furnitureStyle' => 'coastal']]],
             'furniture removal is explicit' => [['prompt' => 'Replace furniture in bedroom'], ['prompt' => 'Replace furniture in bedroom', 'adjustments' => ['roomType' => 'bed', 'removal' => 'on']]],
@@ -80,7 +80,11 @@ class StudioWorkspaceIntentOverridesTest extends TestCase
         $this->assertSame($saved['resolution'], $merged['resolution']);
 
         $muted = $this->postJson('/api/studio/workspaces/intent', ['presetId' => 'property-reel', 'mediaCount' => 3, 'prompt' => 'No sound'])->assertOk();
-        $this->assertSame(array_replace($saved['audio'], ['original' => false, 'musicId' => null]), array_replace_recursive($saved, $muted->json('data.configOverrides'))['audio']);
+        $this->assertSame(array_replace($saved['audio'], ['original' => false, 'musicId' => null, 'bundledTrack' => null]), array_replace_recursive($saved, $muted->json('data.configOverrides'))['audio']);
+
+        $bundled = array_replace($saved['audio'], ['original' => true, 'musicId' => null, 'bundledTrack' => 'golden-hour']);
+        $withoutMusic = $this->postJson('/api/studio/workspaces/intent', ['presetId' => 'property-reel', 'mediaCount' => 3, 'prompt' => 'No music'])->assertOk();
+        $this->assertSame(array_replace($bundled, ['bundledTrack' => null]), array_replace($bundled, $withoutMusic->json('data.configOverrides.audio')));
         Http::assertNothingSent();
         Queue::assertNothingPushed();
         $this->assertSame(0, StudioWorkspace::count());
