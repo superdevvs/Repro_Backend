@@ -87,6 +87,14 @@ class LightboxAiEditController extends Controller
         $selection = \Illuminate\Support\Facades\DB::table('lightbox_area_selections')->where('token', $token)->first(['state', 'items']);
         abort_unless($selection, 404);
         $state = $selection->state;
+        if ($tool === 'declutter' && in_array($state, ['failed', 'expired', 'invalid', 'unconfirmed', 'unavailable'], true)) {
+            [$code, $message, $status] = match ($state) {
+                'unavailable' => ['declutter_detection_unavailable', 'Item detection is temporarily unavailable. Try again or mark items manually.', 503],
+                'invalid' => ['declutter_detection_invalid', 'The items could not be outlined reliably. Try again or mark them manually.', 422],
+                default => ['declutter_detection_unconfirmed', 'Item detection did not finish. Try again or mark items manually.', 422],
+            };
+            return response()->json(['code' => $code, 'message' => $message], $status, ['Cache-Control' => 'private, no-store']);
+        }
         if ($state === 'no_sky') {
             return response()->json(['message' => 'No sky could be selected confidently. Mark the sky manually.'], 422, ['Cache-Control' => 'private, no-store']);
         }

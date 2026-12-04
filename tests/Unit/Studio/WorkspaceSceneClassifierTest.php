@@ -4,6 +4,7 @@ namespace Tests\Unit\Studio;
 
 use App\Exceptions\StudioProviderException;
 use App\Models\StudioWorkspace;
+use App\Services\LightboxAi\DeclutterItems;
 use App\Services\ReproAi\LlmClient;
 use App\Services\Studio\WorkspacePhotoEnhancement;
 use App\Services\Studio\WorkspaceSceneClassifier;
@@ -92,6 +93,57 @@ class WorkspaceSceneClassifierTest extends TestCase
         $this->expectException(StudioProviderException::class);
         $this->expectExceptionMessage('Gemini photo type detection could not be reached');
         app(WorkspaceSceneClassifier::class)->classify($this->jpeg);
+    }
+
+    public function test_declutter_retries_only_a_rejected_schema_using_json_and_validates_the_outline(): void
+    {
+        $object = ['label' => 'bottle', 'box_2d' => [100,200,300,400], 'outline' => [100,200,100,400,300,400,300,200]];
+        Http::fakeSequence()
+            ->push(['error' => ['status' => 'INVALID_ARGUMENT', 'message' => 'The provided schema produces a constraint that has too many states.']], 400)
+            ->push(['candidates' => [['finishReason' => 'STOP', 'content' => ['parts' => [['text' => json_encode(['items' => [$object]])]]]]]]);
+        $items = app(DeclutterItems::class)->detect($this->jpeg);
+        $this->assertSame('bottle', $items[0]['label']);
+        $this->assertSame([[.194,.094],[.406,.094],[.406,.306],[.194,.306]], $items[0]['region']);
+        Http::assertSequencesAreEmpty();
+        [$first, $second] = Http::recorded()->pluck(0)->all();
+        $properties = $first['generationConfig']['responseJsonSchema']['properties']['items']['items']['properties'];
+        $this->assertSame(['type' => 'array', 'items' => ['type' => 'integer']], $properties['outline']);
+        $this->assertArrayNotHasKey('responseJsonSchema', $second['generationConfig']);
+        $this->assertSame('application/json', $second['generationConfig']['responseMimeType']);
+        $this->assertSame($first['contents'], $second['contents']);
+    }
+
+    #[DataProvider('declutterNonSchemaErrors')]
+    public function test_declutter_does_not_retry_other_provider_failures(int $status, string $reason): void
+    {
+        Http::fake(['*' => Http::response(['error' => ['status' => 'INVALID_ARGUMENT','message' => $reason]], $status)]);
+        try {
+            app(DeclutterItems::class)->detect($this->jpeg);
+            $this->fail('An unsuccessful provider response must be handled by the worker.');
+        } catch (\App\Exceptions\GeminiRequestFailure $e) {
+            $this->assertSame($status, $e->httpStatus);
+            $this->assertFalse($e->schemaRejected);
+            $this->assertStringNotContainsString($reason, $e->getMessage());
+        }
+        Http::assertSentCount(1);
+    }
+
+    public static function declutterNonSchemaErrors(): array
+    {
+        return [[400, 'Invalid media bytes'], [429, 'Quota exceeded'], [503, 'Provider unavailable']];
+    }
+
+    public function test_declutter_retains_a_reviewable_box_when_a_well_grounded_outline_folds_and_local_refinement_is_unavailable(): void
+    {
+        config(['lightbox-ai.composite_python' => '/missing-declutter-runtime']);
+        $object = ['label' => 'shower curtain', 'box_2d' => [100,350,800,450],
+            'outline' => [100,350,150,370,200,400,250,450,380,440,500,430,700,410,800,350,720,360,650,380,500,410,320,425]];
+        Http::fake(['*' => Http::response(['candidates' => [['finishReason' => 'STOP', 'content' => ['parts' => [['text' => json_encode(['items' => [$object]])]]]]]])]);
+        $items = app(DeclutterItems::class)->detect($this->jpeg);
+        $this->assertSame('shower curtain', $items[0]['label']);
+        $this->assertTrue($items[0]['approximate']);
+        $this->assertCount(4, $items[0]['region']);
+        Http::assertSentCount(1);
     }
 
     public function test_manual_scene_does_not_need_either_api(): void

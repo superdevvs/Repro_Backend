@@ -19,7 +19,7 @@ class EditAreaMasks
     public static function sourceKeys(int $actor, int $shoot, int $file, string $signature, ?int $parent, string $tool): array
     {
         $versions = match ($tool) {
-            'declutter' => ['declutter-items-v1'],
+            'declutter' => ['declutter-items-v2', 'declutter-items-v1'],
             'sky-replacement' => ['sky-u2net-matte-v1', 'sam-3.1-v1'],
             default => ['sam-3.1-v1'],
         };
@@ -107,8 +107,7 @@ class EditAreaMasks
     {
         if (! $row || $row->state === 'expired') return false;
         if ($row->tool === 'declutter') {
-            if (in_array($row->state, ['failed','unconfirmed'], true)) return $row->updated_at > now()->subMinutes(2)->toDateTimeString();
-            return $row->state !== 'ready' || $row->items !== null;
+            return in_array($row->state, ['queued', 'submitting'], true) || ($row->state === 'ready' && $row->items !== null);
         }
         if ($row->tool === 'sky-replacement' && $row->state === 'failed') return false;
         return $row->state !== 'ready' || EditFiles::disk()->exists(self::path($row->token));
