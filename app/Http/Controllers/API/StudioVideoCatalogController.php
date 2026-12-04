@@ -42,6 +42,7 @@ class StudioVideoCatalogController extends Controller
             'transitions' => config('studio_videos.transitions'),
             'textStyles' => config('studio_videos.text_styles'),
             'textPositions' => config('studio_videos.text_positions'),
+            'creation' => ['enabled' => (bool) config('studio_videos.generation_enabled') && \App\Services\StudioVideo\VideoRenderer::configured()],
         ]]);
     }
 

@@ -303,6 +303,15 @@ Route::get('/public/share-links/{token}/download', [PublicShootShareLinkControll
 Route::get('/public/shoot-media/{shoot}/download-zip', [PublicShootMediaArchiveController::class, 'show'])
     ->middleware('signed')
     ->name('api.public.shoot-media.download');
+// Listing Studio video files: short-lived signed links from the workspace response (video tags send no auth header).
+Route::get('/public/studio-videos/{workspace}/renders/{render}/{kind}', [App\Http\Controllers\API\StudioVideoFileController::class, 'render'])
+    ->whereUuid(['workspace', 'render'])->where('kind', 'video|poster')
+    ->middleware(['signed', 'throttle:600,1'])
+    ->name('studio.videos.render-file');
+Route::get('/public/studio-videos/{workspace}/clips/{fingerprint}', [App\Http\Controllers\API\StudioVideoFileController::class, 'clip'])
+    ->whereUuid('workspace')->where('fingerprint', '[a-f0-9]{64}')
+    ->middleware(['signed', 'throttle:600,1'])
+    ->name('studio.videos.clip-file');
 Route::get('/public/shoot-media/file/{path}', [PublicShootMediaFileController::class, 'show'])
     ->where('path', '.*')
     ->middleware('signed')

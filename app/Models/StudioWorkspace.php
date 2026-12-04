@@ -86,6 +86,9 @@ class StudioWorkspace extends Model
             ] : null,
             'outputs' => array_map(fn ($output) => \Illuminate\Support\Arr::except($output, ['reelJobId', 'vsai']), $this->outputs ?? []), 'preparedFrames' => $this->prepared_frames ?? [],
             'history' => array_map(fn ($event) => \Illuminate\Support\Arr::except($event, ['reelJobId']), $this->history ?? []),
+            // Video editor: signed links to finished videos and generated clips (for the live preview).
+            'videoFiles' => $this->preset_id === 'video-editor'
+                ? \App\Http\Controllers\API\StudioVideoFileController::links($this, app(\App\Services\StudioVideo\ClipPlanner::class)) : null,
             'createdAt' => $this->created_at?->toIso8601String(),
             'updatedAt' => $this->updated_at?->toIso8601String(),
             'capabilities' => ['framePreparation' => true, 'regionRevisions' => true, 'originalPhotoTools' => true, 'photoExtend' => true,
@@ -116,6 +119,9 @@ class StudioWorkspace extends Model
     {
         if ($this->status === 'generating' && $this->preset_id === 'full-shoot') {
             return $this->operation['providerState']['full-shoot-progress'] ?? null;
+        }
+        if ($this->status === 'generating' && $this->preset_id === 'video-editor') {
+            return $this->operation['providerState']['video-progress'] ?? ['phase' => 'submitting', 'total' => 0, 'submitted' => 0, 'completed' => 0, 'rendered' => 0, 'renders' => 0, 'progress' => 0];
         }
         if ($this->status !== 'generating' || ! $this->isVideo() || ($this->operation['type'] ?? null) !== 'generate') {
             return null;

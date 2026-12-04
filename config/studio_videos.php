@@ -4,6 +4,25 @@ return [
     // Listing Studio videos (photo-to-video editor and avatar templates). Off until rollout.
     'enabled' => (bool) env('STUDIO_VIDEOS_ENABLED', false),
 
+    // Paid clip generation and server rendering. Separate switch: stays off until video pricing exists.
+    'generation_enabled' => (bool) env('STUDIO_VIDEOS_GENERATION_ENABLED', false),
+
+    // fal models: image-to-video (with optional tail frame) and the image edit that makes reveal frames.
+    'clip_model' => env('STUDIO_VIDEOS_CLIP_MODEL', 'fal-ai/kling-video/v2.5-turbo/pro/image-to-video'),
+    'frame_model' => env('STUDIO_VIDEOS_FRAME_MODEL', 'fal-ai/nano-banana/edit'),
+    'clip_seconds' => 5,
+
+    // Output files (private) and the Remotion renderer: frontend scripts/studio-video/render.mjs with
+    // the bundle from `npm run studio-video:bundle`, deployed together so preview and render match.
+    'disk' => 'studio_videos',
+    'render' => [
+        'node' => env('STUDIO_VIDEOS_NODE', 'node'),
+        'script' => env('STUDIO_VIDEOS_RENDER_SCRIPT'),
+        'bundle' => env('STUDIO_VIDEOS_BUNDLE'),
+        'concurrency' => env('STUDIO_VIDEOS_RENDER_CONCURRENCY'),
+        'timeout' => (int) env('STUDIO_VIDEOS_RENDER_TIMEOUT', 1500),
+    ],
+
     'limits' => [
         'variants' => 3,
         'clips' => 40,

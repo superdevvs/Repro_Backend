@@ -60,6 +60,10 @@ class WorkspaceProcessor
             $selected = array_column($workspace->config['frames'], 'mediaId');
             $items = array_values(array_filter($items, fn ($m) => in_array($m['id'], $selected, true)));
         }
+        if ($workspace->preset_id === 'video-editor') {
+            // The editor has its own pipeline (ProcessStudioVideo); never fall into the reel path.
+            throw new \App\Exceptions\StudioProviderException('This video project is created by the video editor pipeline.');
+        }
         if ($type === 'generate' && $workspace->isVideo()) {
             $this->reel($workspace, $operationId);
 

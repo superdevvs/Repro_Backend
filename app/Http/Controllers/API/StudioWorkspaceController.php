@@ -549,11 +549,18 @@ class StudioWorkspaceController extends StudioController
                 abort_unless($availability['ready'], 422, $availability['reason'] ?? 'An administrator needs to finish configuring this service.');
                 VirtualStagingOptions::assert($record->config['adjustments'] ?? []);
             }
-            // Clip generation and final render for the editor land with the render job; drafts save today.
-            if ($record->preset_id === 'video-editor' && in_array($type, ['generate', 'prepare'], true)) {
-                throw ValidationException::withMessages(['workspace' => 'Creating the video from the editor is not switched on yet. Your draft is saved.']);
+            if ($record->preset_id === 'video-editor') {
+                // Paid clips and rendering stay off until video pricing exists; drafts always save.
+                if (! config('studio_videos.generation_enabled') || $type !== 'generate') {
+                    throw ValidationException::withMessages(['workspace' => 'Creating the video from the editor is not switched on yet. Your draft is saved.']);
+                }
+                abort_unless(\App\Services\StudioVideo\VideoRenderer::configured(), 503, 'Video rendering is not set up on this server yet. Your draft is saved.');
+                $variants = $record->config['timeline']['variants'] ?? [];
+                if (! collect($variants)->contains(fn ($variant) => ! empty($variant['clips']))) {
+                    throw ValidationException::withMessages(['workspace' => 'Add photos to the timeline before creating the video.']);
+                }
             }
-            if ($record->isVideo() && $type === 'generate') {
+            if ($record->isVideo() && $type === 'generate' && $record->preset_id !== 'video-editor') {
                 app(WorkspaceVideoAudio::class)->path($record, data_get($record->config, 'audio.musicId'));
                 abort_if($record->preset_id === 'walkthrough' && ! filled(config('services.fal.walkthrough_model')), 503, 'The start/end-frame walkthrough model is not configured.');
                 $frameIds = array_column($record->config['frames'] ?? [], 'mediaId');
@@ -595,7 +602,11 @@ class StudioWorkspaceController extends StudioController
         $record = \App\Support\LockedWrite::run(fn () => DB::transaction($reserve), 'studio.workspace.start');
         if ($dispatch) {
             try {
-                ProcessStudioWorkspace::dispatch($record->id, $record->operation['id']);
+                if ($record->preset_id === 'video-editor') {
+                    \App\Jobs\ProcessStudioVideo::dispatch($record->id, $record->operation['id']);
+                } else {
+                    ProcessStudioWorkspace::dispatch($record->id, $record->operation['id']);
+                }
             } catch (\Throwable $e) {
                 $record->update(['status' => 'failed', 'error' => 'The operation could not be queued. Please retry.']);
                 report($e);
