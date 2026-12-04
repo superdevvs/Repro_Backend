@@ -3,11 +3,14 @@
 namespace Tests\Feature;
 
 use App\Services\Media\MediaStorage;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class DirectMediaDownloadTest extends TestCase
 {
+    use RefreshDatabase;
+
     public function test_signed_download_preserves_attachment_name_and_bytes(): void
     {
         Storage::fake('local');
