@@ -1157,6 +1157,14 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/{workspace}/cancel', [$controller, 'cancel']);
     });
 
+    // Listing Studio videos follow the same audience rules as Studio workspaces.
+    Route::prefix('studio/videos')
+        ->middleware(['role:admin,superadmin,editing_manager,editor,client', \App\Http\Middleware\EnsureStudioClientAccess::class])
+        ->group(function () {
+            Route::get('/catalog', [\App\Http\Controllers\API\StudioVideoCatalogController::class, 'index']);
+            Route::post('/timeline/validate', [\App\Http\Controllers\API\StudioVideoCatalogController::class, 'validateTimeline'])->middleware('throttle:60,1');
+        });
+
     // Saved recipes have personal client access behind the same rollout gate as
     // workspaces. Other Studio administration endpoints stay staff-only.
     Route::prefix('studio/templates')
