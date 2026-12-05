@@ -550,7 +550,7 @@ test -s "$stage/deploy.sh"
 
 rsync -rltD --omit-dir-times --delete --no-owner --no-group --no-perms \
   --exclude='.env*' --exclude='*.pem' --exclude='*.key' --exclude='*.p12' --exclude='*.pfx' --exclude='*.jks' --exclude='output/' --exclude='quarantine*/' \
-  --exclude='.git/' --exclude='node_modules/' --exclude='/dist' --exclude='/releases' \
+  --exclude='.git/' --exclude='node_modules/' --exclude='/dist' --exclude='/releases' --exclude='/studio-video' --exclude='/studio-video.*' \
   "$stage/" "$app/"
 chmod +x "$app/deploy.sh"
 cd "$app"
