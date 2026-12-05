@@ -2156,7 +2156,7 @@ class MailService
             // so no shoot email can render a stale support phone/email. See QA #10.
             'support_email' => config('mail.contact_address', 'contact@reprophotos.com'),
             'support_phone' => SupportContact::PHONE_DISPLAY,
-            'bypass_paywall' => (bool) ($shoot->bypass_paywall ?? false),
+            'bypass_paywall' => $shoot->bypass_paywall && ! $shoot->require_full_payment_before_downloads,
             'is_private_listing' => (bool) ($shoot->is_private_listing ?? false),
         ];
     }
@@ -2596,6 +2596,10 @@ class MailService
 
     private function resolveShootPaymentStatus(Shoot $shoot): string
     {
+        if ($shoot->require_full_payment_before_downloads) {
+            return app(\App\Services\Payments\ShootPaymentEligibilityService::class)->summarize($shoot)['status'];
+        }
+
         $paymentStatus = Str::lower(trim((string) ($shoot->payment_status ?? '')));
 
         if (in_array($paymentStatus, ['paid', 'unpaid', 'partial'], true)) {

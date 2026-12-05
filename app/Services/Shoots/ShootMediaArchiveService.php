@@ -282,8 +282,8 @@ class ShootMediaArchiveService
 
     public function getArchivePath(Shoot $shoot, string $type, string $size, ?int $shootServiceId = null, ?int $shootUnitId = null): string
     {
-        $typeToken = $this->typeToken($type);
         $size = $this->normalizeSize($size);
+        $typeToken = $this->typeToken($type, $size);
         $scope = ($shootUnitId ? "unit-{$shootUnitId}/" : '').($shootServiceId ? "service-{$shootServiceId}/" : '');
         $slug = $this->buildArchiveFilenameSlug($shoot);
 
@@ -292,8 +292,8 @@ class ShootMediaArchiveService
 
     public function getManifestPath(Shoot $shoot, string $type, string $size, ?int $shootServiceId = null, ?int $shootUnitId = null): string
     {
-        $typeToken = $this->typeToken($type);
         $size = $this->normalizeSize($size);
+        $typeToken = $this->typeToken($type, $size);
         $scope = ($shootUnitId ? "unit-{$shootUnitId}/" : '').($shootServiceId ? "service-{$shootServiceId}/" : '');
         $slug = $this->buildArchiveFilenameSlug($shoot);
 
@@ -505,6 +505,8 @@ class ShootMediaArchiveService
         }
 
         $total = count($deliverable);
+        $useFlatNames = $total > 0 && $this->isMlsPhotoArchive($type, $size)
+            && ($shootUnitId !== null || $shootServiceId !== null || $shoot->units()->limit(2)->pluck('id')->count() <= 1);
         $entries = [];
         $usedNames = [];
         $position = 1;
@@ -516,15 +518,10 @@ class ShootMediaArchiveService
             // The entry name carries the position because nothing downstream
             // honors ZIP entry order — see DeliveryFilenameFormatter. The stored
             // master filename is untouched; only this delivered copy is renamed.
-            $archiveName = $this->deliveryFilenameFormatter->deduplicate(
-                $this->deliveryFilenameFormatter->archivePathForFile(
-                    $file,
-                    $position,
-                    $total,
-                    basename($item['source_path'])
-                ),
-                $usedNames
-            );
+            $name = $useFlatNames
+                ? $this->deliveryFilenameFormatter->flatPhotoArchiveName($file, $position, $total, $item['source_path'])
+                : $this->deliveryFilenameFormatter->archivePathForFile($file, $position, $total, basename($item['source_path']));
+            $archiveName = $this->deliveryFilenameFormatter->deduplicate($name, $usedNames);
 
             $entries[] = [
                 'file_id' => $file->id,
@@ -705,8 +702,9 @@ class ShootMediaArchiveService
     protected function getGenerationLockKey(Shoot $shoot, string $type, string $size, ?int $shootServiceId = null, ?int $shootUnitId = null): string
     {
         $scope = ($shootUnitId ? ':unit:' . $shootUnitId : '').($shootServiceId ? ':service:' . $shootServiceId : '');
+        $size = $this->normalizeSize($size);
 
-        return 'shoot-media-archive:' . $shoot->id . $scope . ':' . $this->typeToken($type) . ':' . $this->normalizeSize($size);
+        return 'shoot-media-archive:' . $shoot->id . $scope . ':' . $this->typeToken($type, $size) . ':' . $size;
     }
 
     protected function normalizeType(?string $type): string
@@ -805,7 +803,7 @@ class ShootMediaArchiveService
      * Filesystem/cache-safe fragment identifying the archive variant, so a
      * filtered archive never collides with the unfiltered one.
      */
-    protected function typeToken(?string $type): string
+    protected function typeToken(?string $type, string $size): string
     {
         $base = $this->normalizeType($type);
         $filters = $this->parseTypeFilters($type);
@@ -828,8 +826,18 @@ class ShootMediaArchiveService
         if ($filters['verified_only']) {
             $suffix .= '-verified';
         }
+        if ($this->isMlsPhotoArchive($type, $size)) {
+            // Previously issued URLs can still resolve to the older folder layout.
+            $suffix .= '-v2';
+        }
 
         return $base . $suffix;
+    }
+
+    private function isMlsPhotoArchive(?string $type, string $size): bool
+    {
+        return $size === 'small' && $this->normalizeType($type) === 'edited'
+            && $this->parseTypeFilters($type)['asset_type'] === 'photos';
     }
 
     protected function resolveFrontendUrl(): string

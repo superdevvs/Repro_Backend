@@ -58,6 +58,7 @@ class ImageDownloadController extends Controller
             if (app(ShootAuthorizationSupport::class)->canVideoEditorReadFinalImage($shoot, $shootFile, $user)) {
                 return redirect(VideoEditorReferenceMediaController::fileUrl($shootFile, $user, true));
             }
+            app(\App\Services\Media\MediaDownloadUrl::class)->authorizeStaffHandoff($request, $shoot, $user);
 
             // R2-first: serve the original via a short-lived presigned URL once
             // reads are flipped (raw originals are never exposed via the CDN).
@@ -160,6 +161,7 @@ class ImageDownloadController extends Controller
             if (app(ShootAuthorizationSupport::class)->canVideoEditorReadFinalImage($shoot, $shootFile, $user)) {
                 return app(VideoEditorReferenceMediaController::class)->file($request, $shoot, $shootFile, $user);
             }
+            app(\App\Services\Media\MediaDownloadUrl::class)->authorizeStaffHandoff($request, $shoot, $user);
 
             // Check if web version exists
             $webPath = $shootFile->web_path;

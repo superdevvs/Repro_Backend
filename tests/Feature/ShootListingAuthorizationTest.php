@@ -187,6 +187,65 @@ class ShootListingAuthorizationTest extends TestCase
         }
     }
 
+    public function test_account_history_editor_filter_finds_shoot_and_service_assignments_across_statuses(): void
+    {
+        $staff = User::factory()->create(['role' => 'admin']);
+        $editor = User::factory()->create(['role' => 'editor']);
+        $otherEditor = User::factory()->create(['role' => 'editor', 'name' => $editor->name]);
+        $direct = $this->shoot(['editor_id' => $editor->id]);
+        $video = $this->shoot([
+            'editor_id' => $otherEditor->id,
+            'status' => Shoot::STATUS_DELIVERED,
+            'workflow_status' => Shoot::STATUS_DELIVERED,
+        ]);
+        $video->services()->attach($video->service_id, ['video_editor_id' => $editor->id, 'price' => 0]);
+        $other = $this->shoot(['editor_id' => $otherEditor->id]);
+        $params = ['tab' => 'all', 'view' => 'card', 'include_filters' => 'false'];
+
+        $result = $this->listing($staff, $params + ['editor_id' => $editor->id]);
+        $this->assertEqualsCanonicalizing([$direct->id, $video->id], array_column($result['data'], 'id'));
+        $this->assertSame($editor->id, $result['meta']['editor_id']);
+        $otherResult = $this->listing($staff, $params + ['editor_id' => $otherEditor->id]);
+        $this->assertEqualsCanonicalizing([$video->id, $other->id], array_column($otherResult['data'], 'id'));
+        $this->assertSame($otherEditor->id, $otherResult['meta']['editor_id']);
+        $unfiltered = $this->listing($staff, $params);
+        $this->assertSame(3, $unfiltered['meta']['count']);
+        $this->assertArrayNotHasKey('editor_id', $unfiltered['meta']);
+    }
+
+    public function test_account_history_creator_filter_uses_booking_actor_ids_and_legacy_numeric_ids(): void
+    {
+        $staff = User::factory()->create(['role' => 'admin', 'name' => 'Account Staff']);
+        $otherStaff = User::factory()->create(['role' => 'admin', 'name' => $staff->name]);
+        $legacy = $this->shoot(['created_by' => (string) $staff->id]);
+        $booked = $this->shoot(['created_by' => $staff->name]);
+        $booked->activityLogs()->create(['action' => 'shoot_created', 'user_id' => $staff->id]);
+        $other = $this->shoot(['created_by' => $otherStaff->name]);
+        $other->activityLogs()->create(['action' => 'shoot_requested', 'user_id' => $otherStaff->id]);
+        $other->activityLogs()->create(['action' => 'shoot_scheduled', 'user_id' => $staff->id]);
+        $this->shoot(['created_by' => $staff->name]);
+        $params = ['tab' => 'all', 'view' => 'card', 'include_filters' => 'false'];
+
+        $result = $this->listing($staff, $params + ['created_by_id' => $staff->id]);
+        $this->assertEqualsCanonicalizing([$legacy->id, $booked->id], array_column($result['data'], 'id'));
+        $this->assertSame($staff->id, $result['meta']['created_by_id']);
+        $otherResult = $this->listing($staff, $params + ['created_by_id' => $otherStaff->id]);
+        $this->assertSame([$other->id], array_column($otherResult['data'], 'id'));
+        $this->assertSame($otherStaff->id, $otherResult['meta']['created_by_id']);
+        $this->assertArrayNotHasKey('created_by_id', $this->listing($staff, $params)['meta']);
+    }
+
+    public function test_account_history_filters_validate_ids_and_require_a_staff_role(): void
+    {
+        $staff = User::factory()->create(['role' => 'admin']);
+        $this->actingAs($staff)->getJson('/api/shoots?tab=all&editor_id[]=1&created_by_id=0')
+            ->assertUnprocessable()->assertJsonValidationErrors(['editor_id', 'created_by_id']);
+
+        $client = User::factory()->create(['role' => 'client']);
+        $this->actingAs($client)->getJson('/api/shoots?tab=all&editor_id=1')->assertForbidden();
+        $this->actingAs($client)->getJson('/api/shoots?tab=all&created_by_id=1')->assertForbidden();
+    }
+
     public function test_hold_filter_includes_undated_shoots_before_pagination_and_separates_cache(): void
     {
         $hold = $this->shoot(['status' => Shoot::STATUS_ON_HOLD, 'workflow_status' => Shoot::STATUS_ON_HOLD, 'scheduled_date' => null]);

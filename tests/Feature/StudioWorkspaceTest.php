@@ -3,10 +3,12 @@
 namespace Tests\Feature;
 
 use App\Jobs\ProcessStudioWorkspace;
+use App\Models\AiReelJob;
 use App\Models\Shoot;
 use App\Models\ShootFile;
 use App\Models\StudioWorkspace;
 use App\Models\User;
+use App\Models\UserActivityLog;
 use App\Services\FalService;
 use App\Services\Studio\WorkspaceProcessor;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -190,7 +192,7 @@ class StudioWorkspaceTest extends TestCase
         $requestId = 'native-prepare-exact-request';
         $accepted = $this->postJson($endpoint.'/prepare', [], ['Idempotency-Key' => $requestId])->assertAccepted();
         $operation = $record->fresh()->operation;
-        $receipt = ['id' => $operation['id'], 'type' => 'prepare', 'requestId' => $requestId];
+        $receipt = ['id' => $operation['id'], 'type' => 'prepare', 'requestId' => $requestId, 'startedAt' => $operation['startedAt']];
         $this->assertSame($receipt, $accepted->json('data.operationReceipt'));
         $operation['providerState'] = ['private-checkpoint' => 'not-for-clients'];
         $operation['requests'] = ['m1' => 'private-provider-request'];
@@ -237,6 +239,7 @@ class StudioWorkspaceTest extends TestCase
         $this->assertSame($size[0], $size[1]);
         $this->assertSame('completed', $frame['status']);
         $this->assertSame('m1', $frame['mediaId']);
+        $this->assertFalse(UserActivityLog::where('event_type', UserActivityLog::STUDIO_RENDER_COMPLETED)->exists());
     }
 
     public function test_subset_generation_and_region_revision_keep_per_asset_versions(): void
@@ -254,6 +257,10 @@ class StudioWorkspaceTest extends TestCase
         $record->refresh();
         $this->assertCount(1, $record->outputs);
         $this->assertSame('m2', $record->outputs[0]['mediaId']);
+        (new ProcessStudioWorkspace($record->id, $record->operation['id']))->handle(app(WorkspaceProcessor::class));
+        $event = UserActivityLog::where('event_type', UserActivityLog::STUDIO_RENDER_COMPLETED)->sole();
+        $this->assertSame($user->id, $event->user_id);
+        $this->assertSame(['workspace_id' => $record->id, 'output_kind' => 'image'], $event->metadata);
         $this->postJson('/api/studio/workspaces/'.$record->id.'/revisions', ['mediaId' => 'm2', 'prompt' => 'Fix the wall', 'region' => ['x' => 0.25, 'y' => 0.25, 'width' => 0.5, 'height' => 0.5]])->assertAccepted();
         $record->refresh();
         (new ProcessStudioWorkspace($record->id, $record->operation['id']))->handle(app(WorkspaceProcessor::class));
@@ -285,6 +292,26 @@ class StudioWorkspaceTest extends TestCase
         $this->assertCount(6, $record->prepared_frames);
         $this->assertCount(52, $record->media);
         $this->postJson('/api/studio/workspaces/'.$record->id.'/generate')->assertAccepted()->assertJsonPath('data.status', 'generating');
+        $operation = $record->fresh()->operation;
+        $render = AiReelJob::create([
+            'user_id' => $user->id, 'provider' => 'fal', 'selected_file_ids' => [],
+            'workflow_config' => ['studioWorkspaceId' => $record->id],
+            'status' => AiReelJob::STATUS_COMPLETED,
+            'outputs' => ['16:9' => ['url' => 'https://fixture.invalid/render.mp4']],
+        ]);
+        $outputId = $operation['id'].'-16:9';
+        // A worker may restart after saving the output but before committing completion.
+        $record->update(['operation' => $operation + ['reelJobId' => $render->id],
+            'outputs' => [['id' => $outputId, 'kind' => 'video', 'status' => 'completed', 'version' => 1]]]);
+        $worker = new ProcessStudioWorkspace($record->id, $operation['id']);
+        $worker->handle(app(WorkspaceProcessor::class));
+        $worker->handle(app(WorkspaceProcessor::class));
+        $record->refresh();
+        $this->assertSame('completed', $record->status);
+        $this->assertSame([$outputId], array_column($record->outputs, 'id'));
+        $event = UserActivityLog::where('event_type', UserActivityLog::STUDIO_RENDER_COMPLETED)->sole();
+        $this->assertSame($user->id, $event->user_id);
+        $this->assertSame(['workspace_id' => $record->id, 'output_kind' => 'video'], $event->metadata);
     }
 
     public function test_failed_job_is_visible_and_retry_reuses_provider_checkpoints(): void
@@ -689,6 +716,111 @@ class StudioWorkspaceTest extends TestCase
         $state = new \App\Services\Studio\WorkspaceProviderState($record, 'legacy-operation');
         $this->assertSame('autoenhance', $state->route('green-grass')['provider']);
         $this->assertSame(config('services.fal.image_model', 'fal-ai/flux-kontext/dev'), $state->route('twilight')['model']);
+    }
+
+    public function test_scene_preview_is_private_regenerable_and_only_kept_pixels_reach_video(): void
+    {
+        $user = $this->actor();
+        config(['services.fal.key' => 'fixture-key', 'services.fal.api_key' => 'fixture-key']);
+        $record = $this->create($user, 2, 'property-reel');
+        $endpoint = '/api/studio/workspaces/'.$record->id;
+        $this->mock(\App\Services\Studio\WorkspaceImageOperations::class)->shouldReceive('edit')->twice()
+            ->andReturn($this->image(0, 255, 0), $this->image(0, 0, 255));
+        $request = ['mediaId' => 'm1', 'version' => $record->version, 'requestId' => 'first-scene-preview',
+            'treatment' => 'green-grass', 'strength' => 'balanced'];
+
+        $this->postJson($endpoint.'/scene-previews', $request)->assertAccepted()->assertJsonPath('data.status', 'generating');
+        $this->postJson($endpoint.'/scene-previews', $request)->assertAccepted();
+        Queue::assertPushed(ProcessStudioWorkspace::class, 1);
+        $record->refresh();
+        (new ProcessStudioWorkspace($record->id, $record->operation['id']))->handle(app(WorkspaceProcessor::class));
+        $first = $this->getJson($endpoint)->assertOk()->assertJsonPath('data.status', 'ready')
+            ->assertJsonCount(0, 'data.outputs')->json('data.sceneTreatments.m1.preview');
+        $this->get($first['url'])->assertOk()->assertHeader('Cache-Control', 'no-store, private');
+        $this->actor('admin', 200);
+        $this->get($first['url'])->assertForbidden();
+        Sanctum::actingAs($user);
+        $record->refresh();
+        $keep = ['mediaId' => 'm1', 'version' => $record->version, 'previewId' => $first['id']];
+        $this->postJson($endpoint.'/scene-previews/keep', $keep)->assertOk()
+            ->assertJsonPath('data.sceneTreatments.m1.kept.id', $first['id']);
+        $this->postJson($endpoint.'/scene-previews/keep', $keep)->assertOk();
+        $record->refresh();
+
+        $request['version'] = $record->version;
+        $request['requestId'] = 'regenerated-scene-preview';
+        $this->postJson($endpoint.'/scene-previews', $request)->assertAccepted();
+        $record->refresh();
+        (new ProcessStudioWorkspace($record->id, $record->operation['id']))->handle(app(WorkspaceProcessor::class));
+        $this->getJson($endpoint)->assertOk()->assertJsonPath('data.sceneTreatments.m1.kept.id', $first['id'])
+            ->assertJsonMissingPath('data.sceneTreatments.m2');
+        $this->postJson($endpoint.'/prepare')->assertAccepted();
+        $record->refresh();
+        (new ProcessStudioWorkspace($record->id, $record->operation['id']))->handle(app(WorkspaceProcessor::class));
+        $frames = collect($record->fresh()->prepared_frames)->keyBy('mediaId');
+        foreach (['m1' => 'green', 'm2' => 'red'] as $mediaId => $channel) {
+            $image = imagecreatefromstring(Storage::disk('public')->get($frames[$mediaId]['path']));
+            $pixel = imagecolorsforindex($image, imagecolorat($image, (int) (imagesx($image) / 2), (int) (imagesy($image) / 2)));
+            $this->assertGreaterThan(230, $pixel[$channel]);
+            $this->assertLessThan(20, $pixel['blue']);
+        }
+        $this->assertDatabaseCount('ai_reel_jobs', 0);
+        $this->assertFalse(UserActivityLog::where('event_type', UserActivityLog::STUDIO_RENDER_COMPLETED)->exists());
+
+        // A subsequent extension uses the green kept frame over both the red
+        // original and the blue preview generated afterward.
+        $record->refresh();
+        $this->postJson($endpoint.'/scene-previews', ['mediaId' => 'm1', 'version' => $record->version,
+            'treatment' => 'extend', 'ratio' => '1:1', 'requestId' => 'extend-kept-scene'])->assertAccepted();
+        $this->mock(\App\Services\Studio\WorkspaceImageOperations::class)->shouldReceive('outpaint')->once()
+            ->andReturnUsing(function ($workspace, $operation, $id, $bytes, $ratio) {
+                $source = imagecreatefromstring($bytes);
+                $pixel = imagecolorsforindex($source, imagecolorat($source, 10, 10));
+                $this->assertGreaterThan(230, $pixel['green']);
+                $this->assertSame('1:1', $ratio);
+
+                return $this->image(100, 110, 120);
+            });
+        $record->refresh();
+        (new ProcessStudioWorkspace($record->id, $record->operation['id']))->handle(app(WorkspaceProcessor::class));
+        $this->getJson($endpoint)->assertOk()->assertJsonPath('data.sceneTreatments.m1.preview.ratio', '1:1')
+            ->assertJsonPath('data.sceneTreatments.m1.kept.id', $first['id']);
+    }
+
+    public function test_keeping_a_photo_preview_adds_one_downloadable_version(): void
+    {
+        $user = $this->actor();
+        config(['services.fal.key' => 'fixture-key', 'services.fal.api_key' => 'fixture-key']);
+        $record = $this->create($user);
+        $endpoint = '/api/studio/workspaces/'.$record->id;
+        $this->mock(\App\Services\Studio\WorkspaceImageOperations::class)->shouldReceive('edit')->once()
+            ->andReturn($this->image(0, 0, 255));
+        $this->postJson($endpoint.'/scene-previews', ['mediaId' => 'm1', 'treatment' => 'virtual-staging',
+            'version' => $record->version, 'requestId' => 'one-preview'])->assertAccepted();
+        $record->refresh();
+        (new ProcessStudioWorkspace($record->id, $record->operation['id']))->handle(app(WorkspaceProcessor::class));
+        $record->refresh();
+        $keep = ['mediaId' => 'm1', 'version' => $record->version, 'previewId' => $record->operation['id']];
+        $saved = $this->postJson($endpoint.'/scene-previews/keep', $keep)->assertOk()
+            ->assertJsonPath('data.status', 'completed')->assertJsonCount(1, 'data.outputs');
+        $this->postJson($endpoint.'/scene-previews/keep', $keep)->assertOk()->assertJsonCount(1, 'data.outputs');
+        $this->get($endpoint.'/outputs/'.$saved->json('data.outputs.0.id').'/download')->assertOk();
+    }
+
+    public function test_video_accepts_bundled_music_and_new_title_styles(): void
+    {
+        $user = $this->actor();
+        $record = $this->create($user, 2, 'property-reel');
+        $endpoint = '/api/studio/workspaces/'.$record->id;
+        $this->patchJson($endpoint, ['config' => ['audio' => ['bundledTrack' => 'sunroom'], 'text' => ['style' => 'classic']]])
+            ->assertOk()->assertJsonPath('data.config.audio.bundledTrack', 'sunroom')
+            ->assertJsonPath('data.config.text.style', 'classic');
+        $this->patchJson($endpoint, ['config' => ['audio' => ['bundledTrack' => '../../other']]])->assertUnprocessable();
+        $this->assertCount(5, \App\Services\Studio\WorkspaceVideoAudio::BUNDLED_TRACKS);
+        foreach (\App\Services\Studio\WorkspaceVideoAudio::BUNDLED_TRACKS as $slug => $name) {
+            $this->assertFileExists(\App\Services\Studio\WorkspaceVideoAudio::bundledPath($slug));
+        }
+        Queue::assertNothingPushed();
     }
 
     private function actor(string $role = 'admin', int $team = 100): User

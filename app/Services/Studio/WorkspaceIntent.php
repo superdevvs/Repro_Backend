@@ -146,8 +146,11 @@ class WorkspaceIntent
                 if (preg_match('/\b(?:no|without|mute|remove)\s+(?:the\s+)?(?:sound|audio|music)\b|\b(?:sound|audio)\s+off\b/i', $prompt)) {
                     $plan['config']['audio']['original'] = false;
                     $plan['config']['audio']['musicId'] = null;
+                    $plan['config']['audio']['bundledTrack'] = null;
                     $muteAll = preg_match('/\b(?:no|without|mute|remove)\s+(?:the\s+)?(?:sound|audio)\b|\b(?:sound|audio)\s+off\b/i', $prompt);
-                    $plan['configOverrides']->audio = (object) ($muteAll ? ['original' => false, 'musicId' => null] : ['musicId' => null]);
+                    $plan['configOverrides']->audio = (object) ($muteAll
+                        ? ['original' => false, 'musicId' => null, 'bundledTrack' => null]
+                        : ['musicId' => null, 'bundledTrack' => null]);
                 } elseif (preg_match('/\bmusic\b/i', $prompt)) {
                     return array_replace($plan, ['status' => 'needs_input', 'reason' => 'music_selection', 'question' => 'Choose or upload a music track for this workspace.']);
                 } elseif (preg_match('/\b(sound|audio)\b/i', $prompt)) {

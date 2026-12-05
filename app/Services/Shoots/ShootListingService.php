@@ -78,7 +78,13 @@ class ShootListingService
             'statuses.*' => ['string', Rule::in($statusValues)],
             'unassigned_only' => ['sometimes', $booleanFilter],
             'flagged_only' => ['sometimes', $booleanFilter],
+            'editor_id' => ['sometimes', 'required', 'integer', 'min:1'],
+            'created_by_id' => ['sometimes', 'required', 'integer', 'min:1'],
         ]);
+        if ($request->hasAny(['editor_id', 'created_by_id'])) {
+            abort_unless($authorization->hasRole($user, ['admin', 'superadmin', 'editing_manager', 'salesRep']),
+                403, 'Account history filters are not available for this role.');
+        }
         $filterCapabilities = $this->filterCapabilities($user);
         abort_if($request->boolean('unassigned_only') && ! $filterCapabilities['assignments'], 403, 'Assignment filters are not available for this role.');
         abort_if($request->boolean('flagged_only') && ! $filterCapabilities['priority'], 403, 'Priority filters are not available for this role.');
@@ -123,7 +129,8 @@ class ShootListingService
             // second life: asking for bracket=3 straight after bracket=5 returned
             // the 5x list.
             $filterParams = $request->only([
-                'client_id', 'photographer_id', 'sales_rep_id', 'payment_status', 'services', 'search', 'address', 'shoot_id',
+                'client_id', 'photographer_id', 'sales_rep_id', 'editor_id', 'created_by_id',
+                'payment_status', 'services', 'search', 'address', 'shoot_id',
                 'date_range', 'scheduled_start', 'scheduled_end', 'scheduled_local_date',
                 'completed_start', 'completed_end', 'custom_start', 'custom_end',
                 'delivered_activity_from', 'delivered_activity_to',
@@ -261,17 +268,20 @@ class ShootListingService
                 : $query->paginate($perPage, ['*'], 'page', $page);
             $isClientUser = $user && $user->role === 'client';
 
-            // Dashboard cards need hero/preview thumbnails even when file rows are
-            // omitted (include_files=false). Batch-load a tiny preview subset so
-            // salesRep/photographer/editor delivered cards are not placeholders.
-            if (! $needsFiles && $shoots->getCollection()->isNotEmpty()) {
-                $this->eagerLoadListCardPreviewFiles($shoots->getCollection());
-            }
+            $page = $shoots->getCollection();
+            $transformedShoots = ShootListReadContext::run($page, function () use ($page, $transformShoot, $isClientUser, $needsFiles, $request) {
+                // Authorize dashboard card previews against the same page-local
+                // service and editing requirements used by presentation.
+                if (! $needsFiles && $page->isNotEmpty()) {
+                    $this->eagerLoadListCardPreviewFiles($page);
+                }
 
-            $transformedShoots = ShootListReadContext::run($shoots->getCollection(), fn () => $shoots->getCollection()->map(function (Shoot $shoot) use ($transformShoot, $isClientUser, $needsFiles, $request) {
-                $result = $transformShoot($shoot, $isClientUser, $needsFiles);
-                return $request->query('view') === 'card' ? ShootCardProjection::from($result) : $result;
-            }));
+                return $page->map(function (Shoot $shoot) use ($transformShoot, $isClientUser, $needsFiles, $request) {
+                    $result = $transformShoot($shoot, $isClientUser, $needsFiles);
+
+                    return $request->query('view') === 'card' ? ShootCardProjection::from($result) : $result;
+                });
+            });
 
             $shoots->setCollection($transformedShoots);
 
@@ -284,6 +294,8 @@ class ShootListingService
                     'per_page' => $shoots->perPage(),
                     'last_page' => $shoots->lastPage(),
                     'calendar_context' => $calendar,
+                    ...($request->filled('editor_id') ? ['editor_id' => $request->integer('editor_id')] : []),
+                    ...($request->filled('created_by_id') ? ['created_by_id' => $request->integer('created_by_id')] : []),
                     ...($deliveredActivityWindow ? ['delivered_activity_window' => $deliveredActivityWindow->metadata()] : []),
                     ...($localDate ? ['scheduled_local_date' => $localDate] : []),
                     ...($request->boolean('include_filters', true) ? ['filters' => $this->buildOperationalFilterMeta($request, $user)] : []),
@@ -436,7 +448,18 @@ class ShootListingService
         $policyShoots = new \Illuminate\Database\Eloquent\Collection($shoots->map(fn (Shoot $shoot) => clone $shoot)->all());
         if ($viewer && ($authorization->hasRole($viewer, ['editor', 'photographer'])
             || ($authorization->isClientUser($viewer) && $shoots->contains(fn (Shoot $shoot) => app(ShootActiveWorkLifecycle::class)->hasActiveWork($shoot))))) {
-            $policyShoots->load('serviceItems.service.category');
+            $context = ShootListReadContext::current();
+            $policyShoots->filter(function (Shoot $policyShoot) use ($context) {
+                $items = $context?->serviceItems($policyShoot);
+                if ($items === null) {
+                    return true;
+                }
+
+                // Keep policy-only assignments off the serialized page model.
+                $policyShoot->setRelation('serviceItems', new \Illuminate\Database\Eloquent\Collection($items->all()));
+
+                return false;
+            })->load('serviceItems.service.category');
         }
         $policyShoots = $policyShoots->keyBy('id');
         app(ShootPhotographerAssignmentService::class)->withPreparedRead($policyShoots, function () use (
@@ -463,7 +486,7 @@ class ShootListingService
             'id', 'address', 'city', 'state', 'zip', 'latitude', 'longitude',
             'listing_type', 'property_details',
             // Used only to enforce the existing public-image release gate.
-            'status', 'workflow_status', 'payment_status', 'total_quote', 'total_paid', 'bypass_paywall',
+            'status', 'workflow_status', 'payment_status', 'total_quote', 'total_paid', 'bypass_paywall', 'require_full_payment_before_downloads',
             'active_work_started_at', 'active_work_completed_at', 'active_work_is_reopened', 'admin_verified_at', 'completed_at',
         ])->withExists('units')->where('is_private_listing', true)
             ->where(fn (Builder $scope) => $scope->where('is_listing_hidden', false)->orWhereNull('is_listing_hidden'))
@@ -682,22 +705,23 @@ class ShootListingService
                                     ->orWhereIn('workflow_status', $deliveredStatuses);
                             })
                             ->where(function (Builder $work) use ($editorId) {
-                                $work->whereHas('services', function (Builder $serviceQuery) use ($editorId) {
-                                    $serviceQuery->where('shoot_service.is_deliverable', true)->whereNull('shoot_service.cancelled_at')
+                                $work->whereIn('shoots.id', function ($serviceQuery) use ($editorId) {
+                                    $serviceQuery->from('shoot_service')
+                                        ->join('services', 'services.id', '=', 'shoot_service.service_id')
+                                        ->select('shoot_service.shoot_id')
+                                        ->where('shoot_service.is_deliverable', true)->whereNull('shoot_service.cancelled_at')
                                         ->whereNotIn('shoot_service.workflow_status', ['cancelled', 'canceled'])
                                         ->whereNotIn('shoot_service.delivery_status', ['cancelled', 'canceled'])
-                                        ->where(function (Builder $lane) use ($editorId) {
-                                        $lane->where(function (Builder $photo) use ($editorId) {
+                                        ->where(function ($lane) use ($editorId) {
+                                            $lane->where(function ($photo) use ($editorId) {
                                             $photo->where('shoot_service.editor_id', $editorId)
                                                 ->whereNull('shoot_service.editing_completed_at');
-                                        })->orWhere(function (Builder $video) use ($editorId) {
+                                            })->orWhere(function ($video) use ($editorId) {
                                             $video->where('shoot_service.video_editor_id', $editorId)
                                                 ->whereNull('shoot_service.video_editing_completed_at');
                                         });
                                     });
-                                })->orWhereExists(function ($exists) use ($editorId) {
-                                    app(ShootEditingAssignmentService::class)->constrainOpenDispatchItems($exists, $editorId);
-                                });
+                                })->orWhereIn('shoots.id', app(ShootEditingAssignmentService::class)->openDispatchShootIds($editorId));
                             });
                     });
                 }
@@ -725,10 +749,8 @@ class ShootListingService
                                     });
                             });
                             if ($user->role === 'editor') {
-                                $active->orWhereExists(function ($exists) use ($user) {
-                                    app(ShootEditingAssignmentService::class)->constrainOpenDispatchItems($exists, $user->id);
-                                    $exists->whereColumn('shoot_editing_dispatch_items.created_at', '>=', 'shoots.active_work_started_at');
-                                });
+                                $active->orWhereIn('shoots.id', app(ShootEditingAssignmentService::class)
+                                    ->openDispatchShootIds($user->id, sinceActiveWorkStarted: true));
                             }
                         });
                 });
@@ -770,6 +792,20 @@ class ShootListingService
         $photographerIds = $this->normalizeArrayQuery($request, 'photographer_id');
         if (!empty($photographerIds)) {
             app(ShootPhotographerAssignmentService::class)->scopeAssignedTo($query, $photographerIds);
+        }
+
+        if ($request->filled('editor_id')) {
+            app(ShootEditingAssignmentService::class)->scopeAssignedToEditor($query, $request->integer('editor_id'));
+        }
+
+        if ($request->filled('created_by_id')) {
+            $creatorId = $request->integer('created_by_id');
+            // Booking stores a display name in created_by and the actual actor ID in the creation log.
+            $query->where(function (Builder $scope) use ($creatorId) {
+                $scope->where('shoots.created_by', (string) $creatorId)
+                    ->orWhereHas('activityLogs', fn (Builder $logs) => $logs->where('user_id', $creatorId)
+                        ->whereIn('action', ['shoot_created', 'shoot_requested']));
+            });
         }
 
         $address = trim((string) $request->query('address', ''));

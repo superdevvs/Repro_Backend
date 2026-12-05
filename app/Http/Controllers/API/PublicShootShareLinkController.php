@@ -4,6 +4,7 @@ namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
 use App\Models\ShootShareLink;
+use App\Services\Shoots\ShootClientReleaseAccessService;
 use Illuminate\Http\JsonResponse;
 
 class PublicShootShareLinkController extends Controller
@@ -85,6 +86,11 @@ class PublicShootShareLinkController extends Controller
             return response()->json([
                 'error' => 'This share link has expired',
             ], 410);
+        }
+
+        $release = app(ShootClientReleaseAccessService::class);
+        if ($link->shoot && $release->fullPaymentDownloadsLocked($link->shoot)) {
+            return $release->downloadLockedResponse();
         }
 
         return $link;

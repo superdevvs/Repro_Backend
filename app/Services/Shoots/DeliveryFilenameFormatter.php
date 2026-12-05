@@ -122,6 +122,23 @@ class DeliveryFilenameFormatter
         return 'unit-'.$unit->id.'-'.$this->safeSegment($unit->label).'/line-'.$line->id.'-'.$this->safeSegment($line->service?->name ?? 'service').'/'.$name;
     }
 
+    public function flatPhotoArchiveName(ShootFile $file, int $position, int $total, string $sourcePath): string
+    {
+        if (preg_match('#^https?://#i', $sourcePath) === 1) {
+            $sourcePath = parse_url($sourcePath, PHP_URL_PATH) ?: $sourcePath;
+        }
+        $name = $this->baseNameFor($file, basename($sourcePath));
+        $stem = pathinfo($name, PATHINFO_FILENAME);
+        $stem = rtrim(preg_replace('/[<>:"|?*\x00-\x1f]/', '-', $stem) ?? '', '. ');
+        $stem = $stem !== '' ? $stem : 'photo';
+
+        // MLS renditions are encoded as JPEG even when the original is a PNG or HEIC.
+        $extension = strtolower(pathinfo($sourcePath, PATHINFO_EXTENSION) ?: pathinfo($name, PATHINFO_EXTENSION));
+        $suffix = preg_match('/^[a-z0-9]{1,10}$/D', $extension) === 1 ? '.'.$extension : '';
+
+        return $this->format($position, $total, $stem.$suffix);
+    }
+
     private function safeSegment(string $value): string
     {
         return substr(\Illuminate\Support\Str::slug($value), 0, 60) ?: 'unit';

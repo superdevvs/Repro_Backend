@@ -512,6 +512,10 @@ class ShootServiceItemSupport
 
     protected function unlockState(Shoot $shoot, ShootService $item, string $paymentStatus): string
     {
+        if ($shoot->require_full_payment_before_downloads) {
+            return app(ShootClientReleaseAccessService::class)->fullPaymentDownloadsLocked($shoot) ? 'locked' : 'unlocked';
+        }
+
         if ($item->force_unlock_delivery) {
             return 'admin_unlocked';
         }

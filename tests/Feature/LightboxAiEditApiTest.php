@@ -102,13 +102,41 @@ class LightboxAiEditApiTest extends TestCase
 
     public static function detectedClutter(): array
     {
-        $valid = ['label' => 'spray bottle', 'box_2d' => [200,400,500,600], 'outline' => [[200,400],[200,600],[500,600],[500,400]]];
+        $valid = ['label' => 'spray bottle', 'box_2d' => [200,400,500,600], 'outline' => [200,400,200,600,500,600,500,400]];
         return ['empty room' => [[], 0], 'two objects with duplicate and oversized predictions' => [[
             $valid, $valid, ['label' => 'entire room', 'box_2d' => [0,0,1000,1000]], ['label' => 'invalid', 'box_2d' => [0,-2,500,400]],
             ['label' => 'crossing outline', 'box_2d' => [0,0,100,100], 'outline' => [[0,0],[100,100],[100,0],[0,50]]],
             ['label' => 'misplaced outline', 'box_2d' => [200,700,320,790], 'outline' => [[10,10],[50,65],[61,12]]],
             ['label' => 'loose mail', 'box_2d' => [590,100,640,170], 'outline' => [[590,100],[610,170],[640,165],[605,100]]],
         ], 2]];
+    }
+
+    public function test_declutter_failed_provider_call_can_be_retried_explicitly_without_replaying_its_worker(): void
+    {
+        config(['studio_providers.scene_classifier.gemini_api_key' => 'fixture-vision']);
+        $this->correct(extra: ['scene' => 'interior', 'signals' => ['clutter' => true]]);
+        $input = ['tool' => 'declutter', 'source_signature' => $this->getJson($this->url())->json('data.source.signature')];
+        $url = $this->url().'/selection-mask';
+        $token = $this->postJson($url, $input)->assertAccepted()->json('data.token');
+        $image = imagecreatetruecolor(100, 100); ob_start(); imagejpeg($image);
+        EditFiles::put('declutter-retry.jpg', ob_get_clean());
+        $this->mock(EditSources::class)->shouldReceive('prepare')->twice()->andReturn('declutter-retry.jpg');
+        $detector = $this->mock(\App\Services\Studio\WorkspaceSceneClassifier::class);
+        $detector->shouldReceive('locateObjects')->once()->ordered()->andThrow(new \App\Exceptions\GeminiRequestFailure(429));
+        $detector->shouldReceive('locateObjects')->once()->ordered()->andReturn(['items' => []]);
+        $worker = Queue::pushed(\App\Jobs\DetectLightboxArea::class)->first();
+        app()->call([$worker, 'handle']);
+        app()->call([$worker, 'handle']);
+        $this->getJson($url.'?'.http_build_query($input + ['mask_token' => $token]))
+            ->assertServiceUnavailable()->assertJsonPath('code', 'declutter_detection_unavailable');
+        $this->assertDatabaseCount('lightbox_ai_edits', 0);
+        $new = $this->postJson($url, $input)->assertAccepted()->json('data.token');
+        $this->assertNotSame($token, $new);
+        app()->call([Queue::pushed(\App\Jobs\DetectLightboxArea::class)->last(), 'handle']);
+        $this->getJson($url.'?'.http_build_query($input + ['mask_token' => $new]))->assertOk()->assertJsonCount(0, 'data.items');
+        $this->getJson($url.'?'.http_build_query($input + ['mask_token' => $token]))->assertConflict();
+        $this->assertDatabaseCount('lightbox_ai_edits', 0);
+        Queue::assertPushed(\App\Jobs\DetectLightboxArea::class, 2);
     }
 
     public function test_lighting_lawn_and_sky_styles_are_validated_and_reserved_by_look(): void

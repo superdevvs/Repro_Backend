@@ -13,8 +13,9 @@ class ShootPaymentEligibilityService
         $total = max((float) ($shoot->total_quote ?? 0), 0);
         $paid = max((float) $shoot->calculateCanonicalTotalPaid(), 0);
         $remaining = max(round($total - $paid, 2), 0);
-        $bypass = (bool) ($shoot->bypass_paywall ?? false);
-        $payable = ! $bypass && $total > 0.01 && $remaining > 0.01;
+        $bypass = $shoot->bypass_paywall && ! $shoot->require_full_payment_before_downloads;
+        $tolerance = $shoot->require_full_payment_before_downloads ? 0 : 0.01;
+        $payable = ! $bypass && $total > $tolerance && $remaining > $tolerance;
 
         return [
             'payable' => $payable,
@@ -23,7 +24,7 @@ class ShootPaymentEligibilityService
             'remaining' => $remaining,
             'status' => ! $payable
                 ? 'paid'
-                : ($paid > 0.01 ? 'partial' : 'unpaid'),
+                : ($paid > $tolerance ? 'partial' : 'unpaid'),
         ];
     }
 

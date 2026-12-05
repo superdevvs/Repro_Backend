@@ -16,7 +16,7 @@ class StudioWorkspace extends Model
     protected $casts = [
         'shoot_id' => 'integer', 'shoot_service_ids' => 'array', 'shoot_service_item_ids' => 'array',
         'media' => 'array', 'access_media' => 'array', 'config' => 'array', 'outputs' => 'array',
-        'prepared_frames' => 'array', 'operation' => 'array', 'history' => 'array',
+        'prepared_frames' => 'array', 'operation' => 'array', 'history' => 'array', 'scene_treatments' => 'array',
         'version' => 'integer', 'progress' => 'integer', 'team_id' => 'integer', 'created_by' => 'integer',
     ];
 
@@ -38,6 +38,11 @@ class StudioWorkspace extends Model
     public function isVideo(): bool
     {
         return in_array($this->preset_id, ['walkthrough', 'property-reel', 'social-teaser', 'video-editor'], true);
+    }
+
+    public function isRobbieWorkspace(): bool
+    {
+        return ! ($this->listing_studio_trial_id || $this->listing_studio_order_item_id || $this->editing_dispatch_id);
     }
 
     /** Laravel converts blank request strings to null; the workspace API exposes strings. */
@@ -69,6 +74,7 @@ class StudioWorkspace extends Model
             'photoGroups' => $this->preset_id === 'full-shoot' && $this->shoot_id && ! $legacyFullShoot
                 ? ($this->operation['providerState']['full-shoot-groups'] ?? app(\App\Services\Studio\FullShootPhotoGroups::class)->forWorkspace($this)) : null,
             'requiresReview' => $legacyFullShoot,
+            'sceneTreatments' => (object) \App\Services\Studio\WorkspaceSceneTreatments::present($this),
             'media' => array_map([\App\Services\Studio\WorkspaceMediaService::class, 'withUploadPreview'], $this->media ?? []), 'config' => self::normalizeConfigStrings($this->config ?? []), 'status' => $this->status,
             'progress' => $generation['progress'] ?? $this->progress, 'generation' => $generation ? \Illuminate\Support\Arr::except($generation, ['progress']) : null,
             'generationScope' => $this->isBusy() && ! $this->isVideo() ? [
@@ -83,6 +89,7 @@ class StudioWorkspace extends Model
                 'id' => $this->operation['id'],
                 'type' => $this->operation['type'] ?? null,
                 'requestId' => $this->operation['key'] ?? null,
+                'startedAt' => $this->operation['startedAt'] ?? null,
             ] : null,
             'outputs' => array_map(fn ($output) => \Illuminate\Support\Arr::except($output, ['reelJobId', 'vsai']), $this->outputs ?? []), 'preparedFrames' => $this->prepared_frames ?? [],
             'history' => array_map(fn ($event) => \Illuminate\Support\Arr::except($event, ['reelJobId']), $this->history ?? []),
@@ -91,12 +98,12 @@ class StudioWorkspace extends Model
                 ? \App\Http\Controllers\API\StudioVideoFileController::links($this, app(\App\Services\StudioVideo\ClipPlanner::class)) : null,
             'createdAt' => $this->created_at?->toIso8601String(),
             'updatedAt' => $this->updated_at?->toIso8601String(),
-            'capabilities' => ['framePreparation' => true, 'regionRevisions' => true, 'originalPhotoTools' => true, 'photoExtend' => true,
+            'capabilities' => ['framePreparation' => true, 'regionRevisions' => true, 'originalPhotoTools' => true, 'photoExtend' => true, 'scenePreviews' => $this->isRobbieWorkspace(),
                 'video' => \App\Services\Studio\WorkspaceVideoOptions::capabilities(),
                 'objectDetection' => filled(config('services.openai.api_key')), 'pixelSegmentation' => false,
                 'crossFrameContinuity' => false, 'transitions' => \App\Services\Studio\ReelCompositionService::TRANSITIONS,
                 'startEndFrameConditioning' => filled(config('services.fal.walkthrough_model')),
-                'textStyles' => ['none', 'minimal', 'editorial', 'lower-third', 'graphic']],
+                'textStyles' => \App\Services\Studio\ReelCompositionService::TEXT_STYLES],
         ];
     }
 

@@ -64,6 +64,11 @@ class UnitPhotoArchiveAccessTest extends TestCase
             $this->assertTrue($zip->open(Storage::disk('local')->path($archives->getArchivePath($this->shoot, $type, $size, null, $this->unit->id))));
             $this->assertSame(1, $zip->numFiles);
             $this->assertSame(($size === 'small' ? 'mls:' : 'original:').'released.jpg', $zip->getFromIndex(0));
+            if ($size === 'small') {
+                $this->assertSame('001_released.jpg', $zip->getNameIndex(0));
+            } else {
+                $this->assertStringStartsWith('unit-'.$this->unit->id.'-', $zip->getNameIndex(0));
+            }
             $zip->close();
         }
         $this->getJson($this->url(['shoot_service_id' => $this->photos->id]))->assertAccepted();

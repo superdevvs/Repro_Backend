@@ -3,7 +3,10 @@
 namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
+use App\Models\{Shoot, User};
+use App\Services\Media\MediaDownloadUrl;
 use App\Services\Media\MediaStorage;
+use App\Services\Shoots\{ShootAuthorizationSupport, ShootClientReleaseAccessService};
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\HeaderUtils;
@@ -27,6 +30,14 @@ class PublicShootMediaFileController extends Controller
 
         if (! $media->exists($key)) {
             abort(404);
+        }
+
+        if (! (preg_match('#^shoots/\d+/watermarked/#', $key) && ! $request->query->has('download'))) {
+            $shoot = app(MediaDownloadUrl::class)->paymentPolicyShoot($key);
+            $release = app(ShootClientReleaseAccessService::class);
+            if ($shoot && $release->fullPaymentDownloadsLocked($shoot) && ! $this->staffDownload($request, $shoot)) {
+                return $release->downloadLockedResponse();
+            }
         }
 
         $headers = [
@@ -56,5 +67,17 @@ class PublicShootMediaFileController extends Controller
         }
 
         return $media->streamResponse($key, $headers['Content-Type'] ?? null, $headers);
+    }
+
+    private function staffDownload(Request $request, Shoot $shoot): bool
+    {
+        // URL signature verification runs before this action. Recheck that the
+        // signer still has shoot access in case their permissions changed.
+        $id = $request->integer('staff_viewer');
+        $viewer = $id > 0 ? User::find($id) : null;
+        $authorization = app(ShootAuthorizationSupport::class);
+
+        return $viewer?->isAccountEligibleForAuthentication() && ! $authorization->isClientUser($viewer)
+            && $authorization->canDownloadShootMedia($shoot, $viewer);
     }
 }

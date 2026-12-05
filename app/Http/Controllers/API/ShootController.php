@@ -16,6 +16,7 @@ use App\Services\Shoots\Actions\DeleteShootAction;
 use App\Services\Shoots\Actions\ScheduleShootAction;
 use App\Services\Shoots\Actions\UpdateShootAction;
 use App\Services\Shoots\ShootAuthorizationSupport;
+use App\Services\Shoots\ShootDeliveryAttachments;
 use App\Services\Shoots\ShootHistoryService;
 use App\Services\Shoots\ShootListingService;
 use App\Services\Shoots\ShootManagementAccess;
@@ -74,7 +75,13 @@ class ShootController extends Controller
             return response()->json(['message' => 'Forbidden'], 403);
         }
 
-        return response()->json(['data' => $this->shootPresenter->transformShoot($shoot)]);
+        $details = $this->shootPresenter->transformShoot($shoot);
+        $attachments = app(ShootDeliveryAttachments::class);
+        $actor = auth()->user();
+        $details->setAttribute('has_released_delivery_attachments', ($attachments->isOwner($shoot, $actor) || $attachments->canManage($shoot, $actor))
+            && $shoot->deliveryAttachments()->whereNotNull('released_at')->exists());
+
+        return response()->json(['data' => $details]);
     }
 
     public function store(StoreShootRequest $request)

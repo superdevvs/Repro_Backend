@@ -27,6 +27,10 @@ class DownloadShootMediaZipAction
         if (!$this->shootAuthorizationSupport->canDownloadShootMedia($shoot, $user)) {
             return response()->json(['message' => 'Forbidden'], 403);
         }
+        if ($this->shootAuthorizationSupport->isClientUser($user) && $this->shootClientReleaseAccessService->fullPaymentDownloadsLocked($shoot)) {
+            return $this->shootClientReleaseAccessService->downloadLockedResponse();
+        }
+        app(\App\Services\Media\MediaDownloadUrl::class)->authorizeStaffHandoff($request, $shoot, $user);
 
         // Editors use the same async archive pipeline as other production roles.
         // Per-file authorization below still enforces assignment scope for editors.

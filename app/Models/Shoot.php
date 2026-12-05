@@ -87,6 +87,7 @@ class Shoot extends Model
         'delivery_status',
         'payment_type',
         'bypass_paywall',
+        'require_full_payment_before_downloads',
         'tax_region',
         'tax_percent',
         'notes',
@@ -234,6 +235,7 @@ class Shoot extends Model
         'completed_at' => 'datetime',
         'shoot_ready_notified_at' => 'datetime',
         'bypass_paywall' => 'boolean',
+        'require_full_payment_before_downloads' => 'boolean',
         'photos_uploaded_at' => 'datetime',
         'editing_completed_at' => 'datetime',
         'admin_verified_at' => 'datetime',
@@ -1100,6 +1102,11 @@ class Shoot extends Model
     public function serviceItems()
     {
         return $this->hasMany(ShootService::class);
+    }
+
+    public function deliveryAttachments(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(ShootDeliveryAttachment::class);
     }
 
     public function units()

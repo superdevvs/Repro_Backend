@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import statistics
 import subprocess
 import threading
@@ -13,6 +14,14 @@ import urllib.request
 
 ROOT = Path('/tmp/repro-media-integration')
 ROOT.mkdir(exist_ok=True)
+database = ROOT / 'media.sqlite'
+database.unlink(missing_ok=True)
+with sqlite3.connect(database) as connection:
+    connection.execute('''CREATE TABLE shoots (
+        id INTEGER PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'delivered',
+        require_full_payment_before_downloads INTEGER NOT NULL DEFAULT 0
+    )''')
 for name in ('private', 'legacy', 'originals', 'downloads'):
     (ROOT / name).mkdir(exist_ok=True)
 fixture = ROOT / 'private/shoots/991/web/été photo #1%.jpg'
@@ -79,6 +88,7 @@ http {
 ''')
 environment = dict(os.environ, APP_ENV='testing', APP_DEBUG='false', CACHE_STORE='array',
                    SESSION_DRIVER='array', QUEUE_CONNECTION='sync', MAIL_MAILER='array',
+                   DB_CONNECTION='sqlite', DB_DATABASE=str(database),
                    APP_URL='http://127.0.0.1:8080', LOG_CHANNEL='stderr')
 urls = json.loads(subprocess.check_output(['php', '/app/tests/Integration/MediaTransfers/front.php'], env=environment))
 subprocess.run(['nginx', '-t', '-c', str(configuration)], check=True)

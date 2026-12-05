@@ -2,7 +2,7 @@
 
 namespace App\Services\Studio;
 
-use App\Exceptions\StudioProviderException;
+use App\Exceptions\{GeminiRequestFailure, StudioProviderException};
 use App\Services\ReproAi\LlmClient;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
@@ -73,7 +73,15 @@ class WorkspaceSceneClassifier
     {
         $key = config('studio_providers.scene_classifier.gemini_api_key');
         if (! filled($key)) throw new StudioProviderException('Automatic item selection is unavailable.');
-        return $this->geminiJson([base64_encode($jpeg)], $key, $prompt, $schema, 4096, 'Locate and trace the clear removable items.');
+        $image = [base64_encode($jpeg)];
+        $task = 'Locate and trace the clear removable items.';
+        try {
+            return $this->geminiJson($image, $key, $prompt, $schema, 4096, $task);
+        } catch (GeminiRequestFailure $e) {
+            // A schema rejection happens before inference. All other failures need explicit user action.
+            if (! $e->schemaRejected) throw $e;
+            return $this->geminiJson($image, $key, $prompt, null, 4096, $task);
+        }
     }
 
     /** Use the staging reviewer calibrated on furniture details, independently of the scene classifier model. */
@@ -167,7 +175,7 @@ class WorkspaceSceneClassifier
     }
 
     private function geminiJson(#[\SensitiveParameter] string|array $data, #[\SensitiveParameter] string $key, string $prompt,
-        array $schema, int $maxOutputTokens, string $task = 'Return the photo scene type.', string $thinking = 'MINIMAL',
+        ?array $schema, int $maxOutputTokens, string $task = 'Return the photo scene type.', string $thinking = 'MINIMAL',
         ?string $model = null, bool $numbered = false, int $timeout = 60): ?array
     {
         $model ??= config('studio_providers.scene_classifier.gemini_model', 'gemini-3.5-flash-lite');
@@ -194,17 +202,18 @@ class WorkspaceSceneClassifier
                         'maxOutputTokens' => $maxOutputTokens,
                         'thinkingConfig' => ['thinkingLevel' => $thinking],
                         'responseMimeType' => 'application/json',
-                        'responseJsonSchema' => $schema,
+                        ...($schema === null ? [] : ['responseJsonSchema' => $schema]),
                     ],
                 ]);
         } catch (ConnectionException) {
-            throw new StudioProviderException('Gemini photo type detection could not be reached. Retry to resume saved editing progress.');
+            throw new GeminiRequestFailure(null);
         }
         if (! $response->successful()) {
             // Provider bodies may contain credentials or image data. Never surface or chain them.
-            throw new StudioProviderException(in_array($response->status(), [401, 403, 402, 429], true)
-                ? 'Gemini photo type detection is unavailable. Ask an administrator to check the Gemini API key, billing and usage limits. Saved editing progress is retained.'
-                : 'Gemini photo type detection could not finish. Retry to resume saved editing progress.');
+            $message = $response->json('error.message');
+            $schemaRejected = $schema !== null && $response->status() === 400 && $response->json('error.status') === 'INVALID_ARGUMENT'
+                && is_string($message) && preg_match('/response[_ .-]?(?:json[_ .-]?)?schema|provided schema|schema.*too many states/i', $message);
+            throw new GeminiRequestFailure($response->status(), $schemaRejected);
         }
         if ($response->json('candidates.0.finishReason') !== 'STOP' || $response->json('promptFeedback.blockReason')) {
             return null;

@@ -946,7 +946,9 @@ class ShootPublicAssetsService
             );
         }
 
-        $needsWatermark = !$shoot->bypass_paywall && $paymentStatus !== 'paid';
+        $needsWatermark = $shoot->require_full_payment_before_downloads
+            ? app(ShootClientReleaseAccessService::class)->fullPaymentDownloadsLocked($shoot)
+            : ! $shoot->bypass_paywall && $paymentStatus !== 'paid';
         if ($needsWatermark) {
             $watermarkedPath = match ($size) {
                 'thumbnail' => $file->watermarked_thumbnail_path ?? $file->watermarked_placeholder_path,

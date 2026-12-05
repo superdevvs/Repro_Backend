@@ -6,6 +6,8 @@ use App\Exceptions\FalTerminalException;
 use App\Jobs\GenerateReel;
 use App\Models\AiReelJob;
 use App\Models\StudioWorkspace;
+use App\Models\User;
+use App\Models\UserActivityLog;
 use App\Services\FalService;
 use App\Services\ReproAi\LlmClient;
 use App\Services\Shoots\ShootFileAccessService;
@@ -38,6 +40,11 @@ class WorkspaceProcessor
         $this->media->authorizeWorkspace($workspace);
         app(\App\Services\Shoots\ShootPhotoSet::class)->assertFullWorkspace($workspace);
         $type = $workspace->operation['type'];
+        if ($type === 'scene-preview') {
+            $this->scenePreview($workspace, $operationId);
+
+            return;
+        }
         // Old paid single-image checkpoints must remain resumable without submitting a second batch.
         $legacyFotello = collect(array_keys($workspace->operation['providerState'] ?? []))->contains(fn ($key) => str_starts_with($key, 'photo-listing-'));
         if ($type === 'generate' && $workspace->preset_id === 'full-shoot' && $workspace->shoot_id && ! $legacyFotello) {
@@ -87,10 +94,16 @@ class WorkspaceProcessor
             if (in_array($item['id'], $workspace->operation['completed'] ?? [], true)) {
                 continue;
             }
-            $bytes = (in_array($type, ['upscale', 'adjust', 'extend'], true) || ($type === 'revision' && ! empty($workspace->operation['payload']['customEdit'])))
+            $kept = $type === 'prepare' ? WorkspaceSceneTreatments::find($workspace, $item, 'kept') : null;
+            $bytes = $kept
+                ? WorkspaceSceneTreatments::bytes($workspace, $kept)
+                : ((in_array($type, ['upscale', 'adjust', 'extend'], true) || ($type === 'revision' && ! empty($workspace->operation['payload']['customEdit'])))
                 ? $this->upscaleSource($workspace, $item)
-                : $this->sourceBytes($workspace, $item, $type === 'revision');
+                : $this->sourceBytes($workspace, $item, $type === 'revision'));
             $frame = collect($workspace->config['frames'] ?? [])->firstWhere('mediaId', $item['id']) ?? ['mediaId' => $item['id'], 'method' => 'fit'];
+            if (($kept['preset'] ?? null) === 'extend' && $kept['ratio'] === $workspace->config['ratio']) {
+                $frame['method'] = 'fit';
+            }
             if ($type === 'adjust') {
                 $recipe = $workspace->operation['payload']['edits'];
                 $result = app(CustomPhotoEdits::class)->apply($bytes, $recipe, app(WorkspacePhotoLogo::class)->bytes($workspace, $recipe));
@@ -153,6 +166,52 @@ class WorkspaceProcessor
             }
         }
         $this->finish($workspace, $operationId, $type === 'prepare' ? 'ready' : ($workspace->isVideo() && $type === 'revision' ? 'ready' : 'completed'));
+    }
+
+    private function scenePreview(StudioWorkspace $workspace, string $operationId): void
+    {
+        $payload = $workspace->operation['payload'];
+        $item = collect($workspace->media)->firstWhere('id', $payload['mediaId']);
+        if (! $item || ! $this->active($workspace, $operationId)) {
+            return;
+        }
+        $record = WorkspaceSceneTreatments::find($workspace, $item, 'preview');
+        if (($record['id'] ?? null) !== $operationId) {
+            // Enhancement variations use the source photo. Extensions retain any
+            // accepted enhancement and never compound previously generated edges.
+            $preset = $payload['treatment'];
+            $strength = $payload['strength'] ?? 'balanced';
+            $kept = $preset === 'extend' ? WorkspaceSceneTreatments::find($workspace, $item, 'kept') : null;
+            $base = ($kept['preset'] ?? null) === 'extend' ? ($kept['base'] ?? null) : $kept;
+            $original = $base ? WorkspaceSceneTreatments::bytes($workspace, $base) : $this->sourceBytes($workspace, $item, false);
+            if ($preset === 'extend') {
+                $result = $this->prepareImage($workspace, $operationId, $item, $original,
+                    ['method' => 'extend'], $payload['ratio']);
+            } else {
+                $input = (string) $this->images->read($original)->orient()->scaleDown(width: 1280, height: 1280)->toJpeg(92);
+                $edited = app(WorkspaceImageOperations::class)->edit($workspace, $operationId, $item, $input,
+                    WorkspaceSceneTreatments::prompt($preset, $strength), routeOverride: (new WorkspaceProviderState($workspace, $operationId))->route('revision'));
+                $result = (string) $this->images->read($edited)->orient()->toJpeg(95);
+            }
+            if (! $this->active($workspace, $operationId)) {
+                return;
+            }
+            $record = ['id' => $operationId, 'preset' => $preset, 'strength' => $strength,
+                'ratio' => $payload['ratio'] ?? null, 'source' => WorkspaceSceneTreatments::fingerprint($item), 'base' => $base];
+            if (! Storage::disk('local')->put(WorkspaceSceneTreatments::assetPath($workspace, $record), $result)) {
+                throw new RuntimeException('The preview could not be saved.');
+            }
+
+            $this->mutate($workspace, $operationId, function (StudioWorkspace $current) use ($item, $record): void {
+                $treatments = $current->scene_treatments ?? [];
+                $previous = $treatments[$item['id']] ?? [];
+                $treatments[$item['id']]['preview'] = $record;
+                $current->scene_treatments = $treatments;
+                WorkspaceSceneTreatments::retireFiles($current, $previous, $treatments[$item['id']]);
+            });
+        }
+
+        $this->finish($workspace, $operationId, 'ready');
     }
 
     private function prepareImage(StudioWorkspace $w, string $operationId, array $item, string $bytes, array $frame, ?string $photoRatio = null): string
@@ -281,6 +340,7 @@ class WorkspaceProcessor
         }
         $jobId = $w->operation['reelJobId'] ?? null;
         app(WorkspaceVideoAudio::class)->path($w, data_get($w->config, 'audio.musicId'));
+        WorkspaceVideoAudio::bundledPath(data_get($w->config, 'audio.bundledTrack'));
         if (! $jobId) {
             $frames = collect($w->prepared_frames)->keyBy('mediaId');
             $ordered = collect($w->config['frames'] ?? []);
@@ -308,8 +368,13 @@ class WorkspaceProcessor
         $this->mutate($w, $operationId, function ($w) use ($job, $operationId): void {
             $outputs = $w->outputs ?? [];
             $version = (int) collect($outputs)->where('kind', 'video')->max('version') + 1;
+            $published = array_column($outputs, 'id');
             foreach ($job->outputs as $format => $output) {
-                $outputs[] = ['id' => $operationId.'-'.$format, 'mediaId' => 'reel', 'url' => $output['url'], 'thumbnailUrl' => $w->prepared_frames[0]['url'] ?? null, 'kind' => 'video', 'version' => $version, 'status' => 'completed', 'reelJobId' => $job->id]
+                $outputId = $operationId.'-'.$format;
+                if (in_array($outputId, $published, true)) {
+                    continue;
+                }
+                $outputs[] = ['id' => $outputId, 'mediaId' => 'reel', 'url' => $output['url'], 'thumbnailUrl' => $w->prepared_frames[0]['url'] ?? null, 'kind' => 'video', 'version' => $version, 'status' => 'completed', 'reelJobId' => $job->id]
                     + \Illuminate\Support\Arr::only($output, ['path', 'resolution', 'width', 'height', 'durationSeconds', 'hasAudio', 'originalAudio', 'musicAudio']);
             }
             $w->outputs = $outputs;
@@ -450,6 +515,26 @@ class WorkspaceProcessor
             $w->status = $status;
             $w->progress = 100;
             $w->error = null;
+
+            // This receipt is committed with the successful state change. The
+            // activity observer and outbox handle delivery outside the worker.
+            $requester = (int) ($w->operation['requestedBy'] ?? 0);
+            if ($status === 'completed' && $requester > 0 && $w->isRobbieWorkspace()) {
+                $outputKind = $w->isVideo() ? 'video' : 'image';
+                $hasResult = collect($w->outputs)->contains(fn ($output) =>
+                    ($output['status'] ?? null) === 'completed'
+                    && ($output['kind'] ?? null) === $outputKind
+                    && str_starts_with($output['id'] ?? '', $w->operation['id'].'-'));
+                if ($hasResult && User::whereKey($requester)->exists()) {
+                    UserActivityLog::create([
+                        'user_id' => $requester,
+                        'event_type' => UserActivityLog::STUDIO_RENDER_COMPLETED,
+                        'title' => $outputKind === 'video' ? 'Your video is ready' : 'Your photo edit is ready',
+                        'metadata' => ['workspace_id' => $w->id, 'output_kind' => $outputKind],
+                        'occurred_at' => now(),
+                    ]);
+                }
+            }
         });
         app(WorkspaceShootPublisher::class)->completeServices($w);
         if ($w->listing_studio_trial_id) {

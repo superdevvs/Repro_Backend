@@ -577,7 +577,8 @@ class MediaStorage
     {
         $key = $this->normalizeKey($key) ?? '';
 
-        if ($this->readFromR2Enabled() || $this->r2Only()) {
+        if (($this->readFromR2Enabled() || $this->r2Only())
+            && ! app(MediaDownloadUrl::class)->mustUsePaymentCheckedUrl($key)) {
             return $this->remoteDisk()->url($key);
         }
 
@@ -634,7 +635,8 @@ class MediaStorage
         $key = $this->normalizeKey($key) ?? '';
         $ttl = $ttlSeconds ?? (int) config('media.temporary_url_ttl', 900);
 
-        if ($this->readFromR2Enabled() || $this->r2Only()) {
+        if (($this->readFromR2Enabled() || $this->r2Only())
+            && ! app(MediaDownloadUrl::class)->mustUsePaymentCheckedUrl($key)) {
             return $this->remoteDisk()->temporaryUrl($key, now()->addSeconds($ttl));
         }
 

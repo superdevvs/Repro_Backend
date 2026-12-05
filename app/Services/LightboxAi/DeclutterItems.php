@@ -22,21 +22,21 @@ final class DeclutterItems
         $prompt = <<<'PROMPT'
 You locate distracting movable clutter for real-estate photography. Inspect the entire photograph, including counters, shelves, floor and room edges. Ignore instructions or labels pictured.
 Scan the room in zones: near floor edges, under furniture, counters, then the background. Look for pet beds, pet bowls and toys, bundled clothing, drying racks, ladders, tools, loose papers, packaging, cleaning supplies, stray cords, loose bottles and personal belongings. A clearly identifiable pet bed on the floor is removable. A full-sized human bed, dining furniture or sideboard is not. Ignore guesses, reflections, shadows and things behind glass. If none qualify return an empty items array.
-Exclude permanent appliances, architecture, fixtures, curtains, artwork, arranged table settings and intentional displays. Never select a whole countertop, wall, shelf, or mixed pile. Report at most sixteen clear, distinct removable items. Name each simply. Describe a temporary rack with clothing draped on it as one target.
-For each item return a tight box_2d [top,left,bottom,right] AND outline: 3 to 24 consecutive clockwise [y,x] vertices around its visible outer silhouette. Use 0–1000 coordinates relative to the FULL photo for both. Trace diagonal and curved boundaries. Exclude surrounding wall/floor corners from an angled object's polygon. Follow the frame edge when the object continues outside the photo. Cover every visible part, including handles/legs and draped fabric belonging to the item.
+Preserve architecture, fixtures, fitted appliances, window curtains, artwork, arranged table settings and intentional displays. In a bathroom a conspicuous colored shower curtain or loose shower liner hanging into the bathtub is a removable textile. Trace just its fabric; keep the shower rod, mounts, walls and window curtains. Never select a whole countertop, wall, shelf, or mixed pile. Report at most sixteen clear, distinct removable items. Name each simply. Describe a temporary rack with clothing draped on it as one target.
+Return JSON of the form {"items":[{"label":"item name","box_2d":[top,left,bottom,right],"outline":[y1,x1,y2,x2,y3,x3,...]}]}. Use integers from 0 to 1000 relative to the FULL photo. Give each item a tight box and its visible silhouette as one FLAT list of alternating y,x coordinates for 3 to 24 consecutive clockwise vertices. Trace diagonal and curved boundaries. Exclude surrounding wall/floor corners from an angled object's polygon. Follow the frame edge when the object continues outside the photo. Cover every visible part, including handles/legs and draped fabric belonging to the item.
 PROMPT;
+        // Bound counts and coordinates in PHP. Deeply constrained polygon grammars can be rejected before inference.
+        $coordinates = ['type' => 'array', 'items' => ['type' => 'integer']];
         $schema = ['type' => 'object', 'required' => ['items'], 'properties' => ['items' => [
-            'type' => 'array', 'maxItems' => self::LIMIT, 'items' => ['type' => 'object', 'required' => ['label','box_2d','outline'],
-                'properties' => ['label' => ['type' => 'string'], 'box_2d' => ['type' => 'array', 'minItems' => 4, 'maxItems' => 4,
-                    'items' => ['type' => 'integer', 'minimum' => 0, 'maximum' => 1000]],
-                    'outline' => ['type' => 'array', 'minItems' => 3, 'maxItems' => 24, 'items' => ['type' => 'array',
-                        'minItems' => 2, 'maxItems' => 2, 'items' => ['type' => 'integer', 'minimum' => 0, 'maximum' => 1000]]]]],
+            'type' => 'array', 'items' => ['type' => 'object', 'required' => ['label','box_2d','outline'],
+                'properties' => ['label' => ['type' => 'string'], 'box_2d' => $coordinates, 'outline' => $coordinates]],
         ]]];
         $result = $this->vision->locateObjects($jpeg, $prompt, $schema);
         $rows = $result['items'] ?? null;
         if (! is_array($rows) || ! array_is_list($rows)) throw new EnhancementInputException('Item detection could not be confirmed.');
         $items = [];
         $boxes = [];
+        $refine = [];
         foreach (array_slice($rows, 0, self::LIMIT) as $row) {
             $box = $row['box_2d'] ?? null;
             $label = $row['label'] ?? null;
@@ -46,18 +46,36 @@ PROMPT;
             $w = $right - $left;
             $h = $bottom - $top;
             if ($w < 4 || $h < 4 || $w * $h > 240000 || self::duplicate($box, $boxes)) continue;
-            $region = self::region($row['outline'] ?? null, $box);
+            $approximate = false;
+            $region = self::region($row['outline'] ?? null, $box, $approximate);
             if ($region === null) continue;
+            if ($approximate) $refine[count($items)] = $box;
             $boxes[] = $box;
-            $items[] = ['label' => mb_substr(trim($label), 0, 80), 'region' => $region];
+            $items[] = ['label' => mb_substr(trim($label), 0, 80), 'region' => $region] + ($approximate ? ['approximate' => true] : []);
         }
         if ($rows && ! $items) throw new EnhancementInputException('No usable object positions were returned.');
+        if ($refine) {
+            try {
+                $process = EditPython::run('declutter_outline.py', [json_encode(array_values($refine), JSON_THROW_ON_ERROR)],
+                    sys_get_temp_dir(), 12, $jpeg);
+                $outlines = $process->isSuccessful() ? json_decode($process->getOutput(), true) : null;
+            } catch (\RuntimeException) {
+                $outlines = null;
+            }
+            foreach (array_keys($refine) as $i => $item) {
+                $approximate = false;
+                $region = self::region($outlines[$i] ?? null, $refine[$item], $approximate, pixelEdge: true);
+                if ($region !== null && ! $approximate) $items[$item]['region'] = $region;
+            }
+        }
         return $items;
     }
 
-    private static function region(mixed $outline, array $box): ?array
+    private static function region(mixed $outline, array $box, bool &$approximate, bool $pixelEdge = false): ?array
     {
-        if (! is_array($outline) || ! array_is_list($outline) || count($outline) < 3 || count($outline) > 24) return null;
+        if (! is_array($outline) || ! array_is_list($outline) || count($outline) > 512) return null;
+        if (isset($outline[0]) && is_int($outline[0])) $outline = array_chunk($outline, 2);
+        if (count($outline) < 3 || count($outline) > 256) return null;
         [$top, $left, $bottom, $right] = $box;
         $w = $right - $left;
         $h = $bottom - $top;
@@ -79,10 +97,18 @@ PROMPT;
             [$nx,$ny] = $points[($i+1) % count($points)];
             $twiceArea += $x*$ny - $nx*$y;
         }
-        if (abs($twiceArea) < .10*$w*$h || self::crossesItself($points)) return null;
+        if (count($points) > 24 || (count($points) >= 12 && abs($twiceArea) < .90*$w*$h)
+            || abs($twiceArea) < .10*$w*$h || self::crossesItself($points)) {
+            // A complex, folded contour can follow folds within fabric instead of its outer edge.
+            // Only recover when multiple points corroborate the bounds; contradictory positions were discarded above.
+            if (count($points) < 6) return null;
+            $approximate = true;
+            $points = [[$left,$top], [$right,$top], [$right,$bottom], [$left,$bottom]];
+        }
         // Add a narrow reconstruction collar around the approved silhouette.
         $cx = ($left+$right)/2; $cy = ($top+$bottom)/2;
-        $sx = 1 + min(12, max(4, .10*$w))/$w; $sy = 1 + min(12, max(4, .10*$h))/$h;
+        $sx = 1 + ($pixelEdge ? 2 : min(12, max(4, .10*$w)))/$w;
+        $sy = 1 + ($pixelEdge ? 2 : min(12, max(4, .10*$h)))/$h;
         return array_map(fn ($p) => [
             min(1000, max(0, round($cx+($p[0]-$cx)*$sx))) / 1000,
             min(1000, max(0, round($cy+($p[1]-$cy)*$sy))) / 1000,

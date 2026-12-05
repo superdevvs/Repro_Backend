@@ -11,6 +11,8 @@ class UserActivityLog extends Model
 {
     use HasFactory;
 
+    public const STUDIO_RENDER_COMPLETED = 'studio_render_completed';
+
     protected $fillable = [
         'user_id',
         'actor_user_id',

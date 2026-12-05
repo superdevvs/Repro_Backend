@@ -11,16 +11,17 @@ class WorkspaceVideoOptions
 
     public static function defaults(): array
     {
-        return ['resolution' => '1080p', 'audio' => ['original' => false, 'musicId' => null, 'musicVolume' => 0.35, 'fade' => true]];
+        return ['resolution' => '1080p', 'audio' => ['original' => false, 'musicId' => null, 'bundledTrack' => null, 'musicVolume' => 0.35, 'fade' => true]];
     }
 
     public static function rules(): array
     {
         return [
             'config.resolution' => ['sometimes', Rule::in(self::RESOLUTIONS)],
-            'config.audio' => ['sometimes', 'array:original,musicId,musicVolume,fade'],
+            'config.audio' => ['sometimes', 'array:original,musicId,bundledTrack,musicVolume,fade'],
             'config.audio.original' => ['sometimes', 'boolean'],
             'config.audio.musicId' => ['sometimes', 'nullable', 'uuid'],
+            'config.audio.bundledTrack' => ['sometimes', 'nullable', Rule::in(array_keys(WorkspaceVideoAudio::BUNDLED_TRACKS))],
             'config.audio.musicVolume' => ['sometimes', 'numeric', 'between:0,1'],
             'config.audio.fade' => ['sometimes', 'boolean'],
         ];
@@ -54,7 +55,8 @@ class WorkspaceVideoOptions
     {
         return ['resolutions' => self::RESOLUTIONS, 'defaultResolution' => '1080p', 'format' => 'mp4',
             'durationSeconds' => ['min' => 5, 'max' => 120], 'maxFrames' => 12,
-            'audio' => ['original' => 'when_clip_has_audio', 'defaultOriginal' => false, 'bundledMusic' => false,
+            'audio' => ['original' => 'when_clip_has_audio', 'defaultOriginal' => false, 'bundledMusic' => true,
+                'bundledTracks' => array_keys(WorkspaceVideoAudio::BUNDLED_TRACKS),
                 'workspaceUpload' => true, 'uploadField' => 'audio', 'uploadMaxBytes' => WorkspaceVideoAudio::MAX_BYTES,
                 'uploadExtensions' => WorkspaceVideoAudio::EXTENSIONS, 'maxDurationSeconds' => 600,
                 'musicVolume' => ['min' => 0, 'max' => 1, 'default' => 0.35], 'fade' => true]];

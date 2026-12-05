@@ -2,6 +2,7 @@
 
 namespace App\Jobs;
 
+use App\Exceptions\{EnhancementInputException, GeminiRequestFailure, StudioProviderException};
 use App\Models\{Shoot, ShootFile, User};
 use App\Services\IguideLab\LabMachineSegmentationTransport;
 use App\Services\LightboxAi\{DeclutterItems, EditAreaMasks, EditFiles, EditRequests, EditSources, LawnMask, SkyMask};
@@ -10,7 +11,7 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
-use Illuminate\Support\Facades\{Cache, DB};
+use Illuminate\Support\Facades\{Cache, DB, Log};
 use Throwable;
 
 class DetectLightboxArea implements ShouldQueue
@@ -64,7 +65,15 @@ class DetectLightboxArea implements ShouldQueue
                 if ($this->tool === 'declutter') {
                     abort_unless(hash_equals($this->signature, $source()[2]), 409);
                     if (! $this->update(['state' => 'submitting'], 'queued')) return;
-                    $items = app(DeclutterItems::class)->detect($photo);
+                    try {
+                        $items = app(DeclutterItems::class)->detect($photo);
+                    } catch (StudioProviderException|EnhancementInputException $e) {
+                        $state = $e instanceof EnhancementInputException ? 'invalid' : ($e->ambiguous ? 'unconfirmed' : 'unavailable');
+                        $this->update(['state' => $state], 'submitting');
+                        Log::error('Declutter item detection failed.', ['file_id' => $this->file, 'state' => $state,
+                            'provider_status' => $e instanceof GeminiRequestFailure ? $e->httpStatus : null]);
+                        return;
+                    }
                     abort_unless(hash_equals($this->signature, $source()[2]), 409);
                     $this->update(['state' => 'ready', 'items' => json_encode($items, JSON_THROW_ON_ERROR),
                         'width' => $width, 'height' => $height], 'submitting');

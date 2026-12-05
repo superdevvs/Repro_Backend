@@ -10,6 +10,7 @@ use App\Models\MobileNotificationDevice;
 use App\Models\Shoot;
 use App\Models\ShootActivityLog;
 use App\Models\SupportTicket;
+use App\Models\StudioWorkspace;
 use App\Models\User;
 use App\Models\UserActivityLog;
 use App\Services\MobileNotifications\MobileNotificationService;
@@ -190,6 +191,44 @@ class MobileNotificationCoverageTest extends TestCase
         $this->assertSame('notifications', $payload['repro']['destination']);
         $this->assertStringNotContainsString('PRIVATE', json_encode($payload));
         $this->assertArrayNotHasKey('badge', $payload['aps']);
+    }
+
+    public function test_studio_completion_push_is_private_reconciled_and_respects_device_settings(): void
+    {
+        $owner = $this->user('editor');
+        $device = $this->device($owner);
+        $otherDevice = $this->device($this->user('superadmin'));
+        $workspace = StudioWorkspace::create(['name' => 'PRIVATE WORKSPACE', 'preset_id' => 'walkthrough',
+            'status' => 'completed', 'team_id' => $owner->id, 'created_by' => $owner->id, 'media' => [], 'config' => []]);
+        $event = UserActivityLog::record($owner, UserActivityLog::STUDIO_RENDER_COMPLETED, 'PRIVATE TITLE',
+            metadata: ['workspace_id' => $workspace->id, 'output_kind' => 'video']);
+        $this->service->reconcile();
+        $this->service->reconcile();
+
+        $deliveries = MobileNotificationDelivery::where('source_id', $event->id)->where('kind', 'account_activity')->get();
+        $this->assertCount(1, $deliveries);
+        $delivery = $deliveries->sole();
+        $this->assertSame($device->id, $delivery->device_id);
+        $this->assertNotSame($otherDevice->id, $delivery->device_id);
+        $payload = app(MobileNotificationTransport::class)->payload($delivery);
+        $this->assertSame($workspace->id, $payload['repro']['studio_workspace_id']);
+        $this->assertSame('Your video is ready', $payload['aps']['alert']['title']);
+        $this->assertStringNotContainsString('PRIVATE', json_encode($payload));
+
+        \App\Models\MobileDevicePreference::create([
+            'personal_access_token_id' => $device->personal_access_token_id,
+            'user_id' => $owner->id,
+            'installation_id' => (string) Str::uuid(),
+            'sequence' => 1,
+            'preferences' => ['account' => false],
+            'enabled_after' => [],
+        ]);
+        $this->runDelivery($delivery);
+        $this->assertSame('suppressed', $delivery->fresh()->status);
+        $workspace->delete();
+        $this->assertFalse($this->service->allowed($owner, 'account_activity', (string) $event->id));
+        $this->assertArrayNotHasKey('studio_workspace_id', app(MobileNotificationTransport::class)->payload($delivery)['repro']);
+        Http::assertNothingSent();
     }
 
     public function test_email_reconciliation_waits_for_thread_unread_recipient_and_acceptance(): void
