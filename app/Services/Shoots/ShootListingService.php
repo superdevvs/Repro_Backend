@@ -78,7 +78,13 @@ class ShootListingService
             'statuses.*' => ['string', Rule::in($statusValues)],
             'unassigned_only' => ['sometimes', $booleanFilter],
             'flagged_only' => ['sometimes', $booleanFilter],
+            'editor_id' => ['sometimes', 'required', 'integer', 'min:1'],
+            'created_by_id' => ['sometimes', 'required', 'integer', 'min:1'],
         ]);
+        if ($request->hasAny(['editor_id', 'created_by_id'])) {
+            abort_unless($authorization->hasRole($user, ['admin', 'superadmin', 'editing_manager', 'salesRep']),
+                403, 'Account history filters are not available for this role.');
+        }
         $filterCapabilities = $this->filterCapabilities($user);
         abort_if($request->boolean('unassigned_only') && ! $filterCapabilities['assignments'], 403, 'Assignment filters are not available for this role.');
         abort_if($request->boolean('flagged_only') && ! $filterCapabilities['priority'], 403, 'Priority filters are not available for this role.');
@@ -123,7 +129,8 @@ class ShootListingService
             // second life: asking for bracket=3 straight after bracket=5 returned
             // the 5x list.
             $filterParams = $request->only([
-                'client_id', 'photographer_id', 'sales_rep_id', 'payment_status', 'services', 'search', 'address', 'shoot_id',
+                'client_id', 'photographer_id', 'sales_rep_id', 'editor_id', 'created_by_id',
+                'payment_status', 'services', 'search', 'address', 'shoot_id',
                 'date_range', 'scheduled_start', 'scheduled_end', 'scheduled_local_date',
                 'completed_start', 'completed_end', 'custom_start', 'custom_end',
                 'delivered_activity_from', 'delivered_activity_to',
@@ -287,6 +294,8 @@ class ShootListingService
                     'per_page' => $shoots->perPage(),
                     'last_page' => $shoots->lastPage(),
                     'calendar_context' => $calendar,
+                    ...($request->filled('editor_id') ? ['editor_id' => $request->integer('editor_id')] : []),
+                    ...($request->filled('created_by_id') ? ['created_by_id' => $request->integer('created_by_id')] : []),
                     ...($deliveredActivityWindow ? ['delivered_activity_window' => $deliveredActivityWindow->metadata()] : []),
                     ...($localDate ? ['scheduled_local_date' => $localDate] : []),
                     ...($request->boolean('include_filters', true) ? ['filters' => $this->buildOperationalFilterMeta($request, $user)] : []),
@@ -783,6 +792,20 @@ class ShootListingService
         $photographerIds = $this->normalizeArrayQuery($request, 'photographer_id');
         if (!empty($photographerIds)) {
             app(ShootPhotographerAssignmentService::class)->scopeAssignedTo($query, $photographerIds);
+        }
+
+        if ($request->filled('editor_id')) {
+            app(ShootEditingAssignmentService::class)->scopeAssignedToEditor($query, $request->integer('editor_id'));
+        }
+
+        if ($request->filled('created_by_id')) {
+            $creatorId = $request->integer('created_by_id');
+            // Booking stores a display name in created_by and the actual actor ID in the creation log.
+            $query->where(function (Builder $scope) use ($creatorId) {
+                $scope->where('shoots.created_by', (string) $creatorId)
+                    ->orWhereHas('activityLogs', fn (Builder $logs) => $logs->where('user_id', $creatorId)
+                        ->whereIn('action', ['shoot_created', 'shoot_requested']));
+            });
         }
 
         $address = trim((string) $request->query('address', ''));
