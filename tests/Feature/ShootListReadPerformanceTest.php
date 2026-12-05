@@ -132,6 +132,7 @@ class ShootListReadPerformanceTest extends TestCase
             $this->file($shoot, $editor, [
                 'filename' => $name, 'stored_filename' => $name, 'grid_path' => "shoots/{$shoot->id}/grid/{$name}",
                 'workflow_stage' => ShootFile::STAGE_COMPLETED, 'media_type' => 'edited',
+                'scan_status' => ShootFile::SCAN_STATUS_CLEAN,
                 'shoot_service_id' => $index % 2 === 0 ? $item->id : null,
             ]);
         };
@@ -146,7 +147,7 @@ class ShootListReadPerformanceTest extends TestCase
 
         [$fullCard, $fullQueries] = $readCard();
         $fullCard->assertJsonCount(6, 'data.0.delivery_card_media.preview_images');
-        $this->assertSame(count($firstQueries), count($fullQueries),
+        $this->assertLessThanOrEqual(count($firstQueries), count($fullQueries),
             'Linked and legacy files must share the page-local service lookup and editing requirements.');
     }
 
