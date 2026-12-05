@@ -6,6 +6,7 @@ use App\Models\{Payment, PaymentRefund, PaymentServiceAllocation, Service, Shoot
 use App\Services\Shoots\{ShootEditingAssignmentService, ShootListReadContext, ShootServiceItemSupport, ShootSubmissionCapabilityService};
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\{DB, Queue};
+use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
 class ShootListReadPerformanceTest extends TestCase
@@ -99,6 +100,54 @@ class ShootListReadPerformanceTest extends TestCase
             $this->assertCount(0, DB::getQueryLog(), 'Prepared lane checks must not query once per service or per caller.');
             DB::disableQueryLog();
         });
+    }
+
+    public function test_editor_card_preview_and_submission_reads_do_not_query_per_file(): void
+    {
+        Queue::fake();
+        $editor = User::factory()->create(['role' => 'editor', 'metadata' => ['editing_capabilities' => ['photo']]]);
+        $service = Service::factory()->unbracketedPhoto()->create(['requires_editing' => false]);
+        $shoot = Shoot::factory()->create([
+            'status' => Shoot::STATUS_EDITING, 'workflow_status' => Shoot::STATUS_EDITING, 'editor_id' => $editor->id,
+        ]);
+        $item = ShootService::create(['shoot_id' => $shoot->id, 'service_id' => $service->id,
+            'editor_id' => $editor->id, 'quantity' => 1, 'price' => 100]);
+        Sanctum::actingAs($editor);
+
+        $readCard = function () {
+            DB::enableQueryLog();
+            DB::flushQueryLog();
+            try {
+                $response = $this->getJson('/api/shoots?tab=completed&view=card&dashboard_open=true&include_filters=false&no_cache=true')
+                    ->assertOk()->assertJsonCount(1, 'data');
+                $queries = array_column(DB::getQueryLog(), 'query');
+            } finally {
+                DB::disableQueryLog();
+            }
+
+            return [$response, $queries];
+        };
+        $addPhoto = function (int $index) use ($shoot, $editor, $item): void {
+            $name = "preview-{$index}.jpg";
+            $this->file($shoot, $editor, [
+                'filename' => $name, 'stored_filename' => $name, 'grid_path' => "shoots/{$shoot->id}/grid/{$name}",
+                'workflow_stage' => ShootFile::STAGE_COMPLETED, 'media_type' => 'edited',
+                'shoot_service_id' => $index % 2 === 0 ? $item->id : null,
+            ]);
+        };
+
+        $addPhoto(0);
+        $addPhoto(1);
+        [$firstCard, $firstQueries] = $readCard();
+        $firstCard->assertJsonCount(2, 'data.0.delivery_card_media.preview_images');
+        foreach (range(2, 25) as $index) {
+            $addPhoto($index);
+        }
+
+        [$fullCard, $fullQueries] = $readCard();
+        $fullCard->assertJsonCount(6, 'data.0.delivery_card_media.preview_images');
+        $this->assertSame(count($firstQueries), count($fullQueries),
+            'Linked and legacy files must share the page-local service lookup and editing requirements.');
     }
 
     public function test_sqlite_media_lookups_use_indexes_instead_of_full_table_scans(): void

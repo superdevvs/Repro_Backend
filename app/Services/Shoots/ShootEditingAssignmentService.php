@@ -9,6 +9,7 @@ use App\Models\ShootFileVersion;
 use App\Models\ShootService;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -61,12 +62,16 @@ class ShootEditingAssignmentService
 
     public function scopeAssignedToEditor(Builder $query, int|string $editorId): Builder
     {
-        return $query->where(function (Builder $scope) use ($editorId) {
+        $serviceShoots = DB::table('shoot_service')
+            ->join('services', 'services.id', '=', 'shoot_service.service_id')
+            ->select('shoot_service.shoot_id')
+            ->where(fn (QueryBuilder $lines) => $lines->where('shoot_service.editor_id', $editorId)
+                ->orWhere('shoot_service.video_editor_id', $editorId));
+
+        return $query->where(function (Builder $scope) use ($editorId, $serviceShoots) {
             $scope->where('editor_id', $editorId)
-                ->orWhereHas('services', function (Builder $serviceQuery) use ($editorId) {
-                    $serviceQuery->where(fn ($query) => $query->where('shoot_service.editor_id', $editorId)->orWhere('shoot_service.video_editor_id', $editorId));
-                })
-                ->orWhereExists(fn ($exists) => $this->constrainOpenDispatchItems($exists, $editorId));
+                ->orWhereIn('shoots.id', $serviceShoots)
+                ->orWhereIn('shoots.id', $this->openDispatchShootIds($editorId));
         });
     }
 
@@ -336,9 +341,11 @@ class ShootEditingAssignmentService
         }
 
         if ($file->shoot_service_id) {
-            $serviceItem = $shoot->relationLoaded('serviceItems') ? $shoot->serviceItems->find($file->shoot_service_id) : $shoot->serviceItems()
-                ->whereKey($file->shoot_service_id)
-                ->first();
+            $items = $shoot->relationLoaded('serviceItems')
+                ? $shoot->serviceItems : ShootListReadContext::current()?->serviceItems($shoot);
+            $serviceItem = $items !== null
+                ? $items->firstWhere('id', $file->shoot_service_id)
+                : $shoot->serviceItems()->whereKey($file->shoot_service_id)->first();
 
             if (!$serviceItem) {
                 return false;
@@ -631,16 +638,22 @@ class ShootEditingAssignmentService
             ->whereHas('dispatch', fn ($query) => $query->where('shoot_id', $shootId)->where('status', '!=', 'cancelled'));
     }
 
-    public function constrainOpenDispatchItems($query, int|string $editorId): void
+    public function openDispatchShootIds(int|string $editorId, bool $sinceActiveWorkStarted = false): QueryBuilder
     {
-        $query->select(DB::raw('1'))
-            ->from('shoot_editing_dispatch_items')
+        $query = DB::table('shoot_editing_dispatch_items')
+            ->select('shoot_editing_dispatches.shoot_id')
             ->join('shoot_editing_dispatches', 'shoot_editing_dispatches.id', '=', 'shoot_editing_dispatch_items.dispatch_id')
-            ->whereColumn('shoot_editing_dispatches.shoot_id', 'shoots.id')
             ->where('shoot_editing_dispatch_items.editor_id', $editorId)
             ->where('shoot_editing_dispatch_items.destination', 'human')
             ->where('shoot_editing_dispatches.status', '!=', 'cancelled')
             ->whereNotIn('shoot_editing_dispatch_items.status', ['completed', 'cancelled']);
+
+        if ($sinceActiveWorkStarted) {
+            $query->join('shoots as active_work_shoot', 'active_work_shoot.id', '=', 'shoot_editing_dispatches.shoot_id')
+                ->whereColumn('shoot_editing_dispatch_items.created_at', '>=', 'active_work_shoot.active_work_started_at');
+        }
+
+        return $query;
     }
 
     public function openDispatchFileIdsByShoot(array $shootIds, int|string $editorId): array
