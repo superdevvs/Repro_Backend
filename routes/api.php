@@ -292,6 +292,7 @@ Route::prefix('/public/guest-shares/{token}')->group(function () {
     Route::post('/code', [$controller, 'code'])->middleware('throttle:5,1,guest-code');
     Route::post('/verify', [$controller, 'verify'])->middleware('throttle:10,1,guest-verify');
     Route::get('/files/{file}', [$controller, 'file'])->middleware('throttle:1200,1,guest-files')->name('api.guest-shares.file');
+    Route::get('/3d-plan', [$controller, 'plan3d'])->middleware('throttle:120,1,guest-3d-plan')->name('api.guest-shares.3d-plan');
     $downloads = \App\Http\Controllers\API\ShootGuestDownloadController::class;
     Route::post('/downloads', [$downloads, 'store'])->middleware('throttle:20,1,guest-archives')->name('api.guest-shares.downloads.store');
     Route::get('/downloads/{archive}', [$downloads, 'show'])->where('archive', '[a-f0-9]{32}')->middleware('throttle:120,1,guest-archive-status')->name('api.guest-shares.downloads.show');

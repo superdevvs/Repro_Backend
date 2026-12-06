@@ -11,6 +11,12 @@ use Illuminate\Support\Collection;
 /** An explicit guest allowlist, never the authenticated shoot presenter. */
 class ShootGuestOverview
 {
+    private const PLAN_3D_SHOOT_ID = 6044;
+
+    private const PLAN_3D_FLOORPLAN_ID = 263086;
+
+    private const PLAN_3D_PATH = 'app/private/shoots/6044/guest/3d-plan.html';
+
     public function allowsFile(Shoot $shoot, ShootFile $file): bool
     {
         return (int) $file->shoot_id === (int) $shoot->id
@@ -24,6 +30,30 @@ class ShootGuestOverview
         return app(DeliveryMediaOrderService::class)->applyTo($shoot, $files)->values();
     }
 
+    public function plan3dHtml(Shoot $shoot, ?Collection $guestFiles = null): ?string
+    {
+        if ((int) $shoot->id !== self::PLAN_3D_SHOOT_ID
+            || app(ShootClientReleaseAccessService::class)->fullPaymentDownloadsLocked($shoot)) {
+            return null;
+        }
+
+        $floorplan = $guestFiles === null
+            ? $shoot->files()->with('serviceItem')->whereKey(self::PLAN_3D_FLOORPLAN_ID)->first()
+            : $guestFiles->firstWhere('id', self::PLAN_3D_FLOORPLAN_ID);
+        if (! $floorplan || app(DeliveryPlanService::class)->contentKind($floorplan) !== 'floorplan'
+            || ! $this->allowsFile($shoot, $floorplan)) {
+            return null;
+        }
+
+        $path = storage_path(self::PLAN_3D_PATH);
+        $html = is_file($path) ? @file_get_contents($path) : false;
+
+        // Verify the bytes served, including if the file changes between requests.
+        return $html !== false && hash_equals(config('shoot_guest_3d_plan.sha256'), hash('sha256', $html))
+            ? $html
+            : null;
+    }
+
     public function build(ShootGuestShare $share, string $token): array
     {
         $shoot = $share->shoot;
@@ -33,7 +63,7 @@ class ShootGuestOverview
         $tours = app(ShootGuestTours::class)->build($shoot, $files, $token);
         $items = $shoot->serviceItems()->with('service')->get()->keyBy('id');
         $summaries = $plan->componentSummaries($shoot);
-        return [
+        $payload = [
             'property' => [
                 'address' => ShootAddress::streetWithAptSuite($shoot->address, $details),
                 'city' => $shoot->city, 'state' => $shoot->state, 'zip' => $shoot->zip,
@@ -60,5 +90,11 @@ class ShootGuestOverview
             'tours' => collect($tours)->unique('url')->values()->all(),
             'expires_at' => $share->expires_at->toIso8601String(),
         ];
+
+        if ($this->plan3dHtml($shoot, $files) !== null) {
+            $payload['plan_3d'] = ['url' => route('api.guest-shares.3d-plan', ['token' => $token], false)];
+        }
+
+        return $payload;
     }
 }
