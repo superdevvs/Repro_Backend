@@ -98,7 +98,13 @@ class StudioWorkspaceController extends StudioController
 
                 return true;
             });
-        $data = $query->whereIn('id', $pageIds)->latest('updated_at')->orderByDesc('id')->get()->map->present();
+        $summary = $request->query('view') === 'summary';
+        $result = $query->whereIn('id', $pageIds)->latest('updated_at')->orderByDesc('id');
+        if ($summary) {
+            $result->select(['id', 'shoot_id', 'parent_workspace_id', 'name', 'preset_id', 'media', 'outputs',
+                'status', 'progress', 'operation', 'created_by', 'config', 'updated_at']);
+        }
+        $data = $result->get()->map(fn (StudioWorkspace $workspace) => $summary ? $workspace->presentSummary() : $workspace->present());
         $meta = ['current_page' => $currentPage, 'per_page' => $perPage, 'total' => $total];
         if ($contextual) {
             return response()->json(['data' => $data, 'meta' => $meta]);

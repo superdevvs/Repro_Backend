@@ -257,7 +257,7 @@ class ShootPresenter
         return (bool) preg_match('/\.(jpg|jpeg|png|webp|gif|tif|tiff|heic|heif)$/i', $filename);
     }
 
-    public function transformShoot(Shoot $shoot, bool $includeFiles = true): Shoot
+    public function transformShoot(Shoot $shoot, bool $includeFiles = true, bool $includeFilePayload = true): Shoot
     {
         $requestingUser = auth()->user();
         app(\App\Services\Media\MediaDownloadUrl::class)->authorizeStaffHandoff(request(), $shoot, $requestingUser);
@@ -339,9 +339,17 @@ class ShootPresenter
         $scopedMediaCounts = $includeFiles
             ? app(ShootAuthorizationSupport::class)->scopedMediaCounts($shoot, $requestingUser)
             : null;
+        if (! $includeFilePayload) {
+            // Authorization has already scoped these files to the current viewer.
+            // Match the RAW listing used for download actions, including required extras.
+            $shoot->setAttribute('raw_download_count', app(ShootAuthorizationSupport::class)->isClientUser($requestingUser)
+                ? 0
+                : $shoot->files->filter(fn (ShootFile $file) => in_array($file->workflow_stage, [null, ShootFile::STAGE_TODO], true)
+                    && $file->isRequiredForEditing())->count());
+        }
         $releaseAccess = app(ShootClientReleaseAccessService::class);
         $classifier = app(ShootDownloadAssetClassifier::class);
-        foreach ($shoot->files as $file) {
+        foreach ($includeFilePayload ? $shoot->files : [] as $file) {
             if ($strictClientDownloadLock) {
                 $file->makeHidden(['url', 'path', 'storage_path', 'dropbox_path', 'dropbox_file_id',
                     'grid_path', 'web_path', 'thumbnail_path', 'placeholder_path', 'metadata', 'ai_editing_metadata']);
@@ -1221,6 +1229,10 @@ class ShootPresenter
             $shoot->setAttribute('edited_photo_count', $clientEditedCount);
         }
         $shoot->media_summary = $this->buildMediaSummary($shoot);
+
+        if (! $includeFilePayload) {
+            $shoot->unsetRelation('files');
+        }
 
         return $shoot;
     }

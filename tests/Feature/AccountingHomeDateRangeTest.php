@@ -58,6 +58,17 @@ class AccountingHomeDateRangeTest extends TestCase
             ->assertJsonPath('data.aging.Current', 100);
     }
 
+    public function test_old_legacy_invoice_without_payment_rows_still_contributes_cash_in_range(): void
+    {
+        $this->invoice([
+            'issue_date' => '2026-08-01', 'due_date' => '2026-08-31',
+            'amount_paid' => 80, 'paid_at' => '2026-10-02',
+        ]);
+
+        $this->home()->assertJsonPath('data.collected', 80)
+            ->assertJsonPath('data.open', 0)->assertJsonPath('data.open_count', 0);
+    }
+
     public function test_later_payment_and_refund_do_not_change_earlier_snapshot(): void
     {
         $invoice = $this->invoice();

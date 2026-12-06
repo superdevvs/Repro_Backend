@@ -1096,13 +1096,34 @@ class DashboardController extends Controller
                 ->sortByDesc(fn (array $item) => strtotime((string) ($item['timestamp'] ?? '')) ?: 0)->take(self::NOTIFICATION_FEED_LIMIT)->values();
 
             $includeCalls = app(\App\Services\RolePermissionService::class)->userCan($user, 'voice-calls', 'view');
+            $readState = app(\App\Services\NotificationReadStateService::class)->get($request);
             $unreadCounts = app(UnreadCountService::class)->forUser($userId, includeCalls: $includeCalls,
-                notificationReadState: app(\App\Services\NotificationReadStateService::class)->get($request));
+                notificationReadState: $readState);
+            $nextOffset = null;
+            if ($request->query('view') === 'badge') {
+                $activityLogs = $activityLogs->map(function (array $item) {
+                    $identity = array_intersect_key($item, array_flip(['id', 'timestamp', 'type', 'action', 'isOwnAction', 'shootId']));
+                    $identity['metadata'] = array_intersect_key((array) ($item['metadata'] ?? []), ['thread_id' => true, 'user_id' => true]);
+                    if (str_contains((string) ($item['actionUrl'] ?? ''), 'ticket=')) {
+                        $identity['actionUrl'] = $item['actionUrl'];
+                    }
+                    return $identity;
+                });
+            } elseif ($request->has('limit')) {
+                $limit = max(1, min(100, $request->integer('limit', 100)));
+                $offset = max(0, min(self::NOTIFICATION_FEED_LIMIT, $request->integer('offset')));
+                $nextOffset = $offset + $limit < $activityLogs->count() ? $offset + $limit : null;
+                $activityLogs = $activityLogs->slice($offset, $limit)->values();
+            }
+            if ($request->has('limit') || $request->query('view') === 'badge') {
+                $readState['readIds'] = (object) array_intersect_key((array) $readState['readIds'], $activityLogs->pluck('id')->flip()->all());
+            }
 
             return response()->json([
                 'data' => [
                     'activity_log' => $activityLogs,
-                    'read_state' => app(\App\Services\NotificationReadStateService::class)->get($request),
+                    'read_state' => $readState,
+                    'next_offset' => $nextOffset,
                     'user_role' => $role,
                     'unread_counts' => $unreadCounts,
                 ],

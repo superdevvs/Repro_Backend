@@ -36,42 +36,32 @@ class DaySchedulePlan
         ];
     }
 
-    private function adjustable(Shoot $shoot, ?User $actor, array $visits): bool
-    {
-        return app(ShootManagementAccess::class)->canEditAppointment($shoot, $actor)
-            && count($visits) > 0;
-    }
-
     public function day(int $photographerId, string $date, string $timezone, ?User $actor, ?int $exclude): array
     {
-        $all = app(ScheduleVisitRepository::class)->visits([$photographerId], $exclude ? [$exclude] : []);
         $start = Carbon::parse($date, $timezone)->startOfDay()->utc();
         $end = $start->copy()->setTimezone($timezone)->addDay()->utc();
+        $snapshot = app(ScheduleVisitRepository::class)->daySnapshot($photographerId, $start, $end, $exclude);
         $access = app(ShootAuthorizationSupport::class);
         $management = app(ShootManagementAccess::class);
         $rows = [];
-        foreach ($all as $visit) {
-            if (Carbon::parse($visit['start'])->gte($end) || Carbon::parse($visit['end'])->lte($start)) continue;
+        foreach ($snapshot['visits'] as $visit) {
             $shoot = $visit['_shoot'];
-            $visible = $management->canEditAppointment($shoot, $actor) || $access->canViewShootDetails($shoot, $actor);
-            $shootVisits = app(\App\Services\Shoots\ShootDurationResolver::class)->windowsForShoot($shoot);
-            $window = collect($shootVisits)->first(fn ($row) => (int) $row['photographer_id'] === $photographerId
-                && $row['start']?->eq(Carbon::parse($visit['start'])));
-            $canAdjust = $visible && $this->adjustable($shoot, $actor, $shootVisits);
+            $canAdjust = $management->canEditAppointment($shoot, $actor);
+            $visible = $canAdjust || $access->canViewShootDetails($shoot, $actor);
             $rows[] = [
                 'id' => $visible ? $visit['id'] : hash('sha256', $visit['id']), 'start' => $visit['start'], 'end' => $visit['end'],
                 'duration_minutes' => $visit['duration_minutes'], 'photographer_id' => $photographerId,
                 'label' => $visible ? $shoot->address : 'Booked',
                 'shoot_id' => $visible ? $shoot->id : null,
                 'can_adjust' => $canAdjust,
-                'duration_items' => $canAdjust ? app(DayScheduleDurations::class)->items($shoot, $window['row_indexes'] ?? []) : [],
-                'expected_edit_version' => $visible && $management->canEditAppointment($shoot, $actor) ? $management->editVersion($shoot) : null,
+                'duration_items' => $canAdjust ? app(DayScheduleDurations::class)->items($shoot, $visit['_window']['row_indexes']) : [],
+                'expected_edit_version' => $canAdjust ? $management->editVersion($shoot) : null,
             ];
         }
         usort($rows, fn ($a, $b) => strcmp($a['start'], $b['start']));
 
         return ['date' => $date, 'timezone' => $timezone, 'photographer' => User::findOrFail($photographerId)->only(['id', 'name']),
-            'bookings' => $rows, 'schedule_version' => app(ScheduleVisitRepository::class)->fingerprint([$photographerId])];
+            'bookings' => $rows, 'schedule_version' => $snapshot['schedule_version']];
     }
 
     public function expand(array $plans, ?User $actor): array

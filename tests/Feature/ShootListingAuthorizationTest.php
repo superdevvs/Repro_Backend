@@ -246,6 +246,49 @@ class ShootListingAuthorizationTest extends TestCase
         $this->actingAs($client)->getJson('/api/shoots?tab=all&created_by_id=1')->assertForbidden();
     }
 
+    public function test_account_stats_follow_existing_assignments_and_return_lean_unpaginated_rows(): void
+    {
+        $staff = User::factory()->create(['role' => 'admin']);
+        $editor = User::factory()->create(['role' => 'editor']);
+        $other = User::factory()->create(['role' => 'editor']);
+        $show = $this->shoot(['editor_id' => $editor->id, 'address' => '20 Example Drive']);
+        $legacy = $this->shoot([
+            'editor_id' => $other->id, 'scheduled_date' => null, 'scheduled_at' => null,
+            'status' => Shoot::STATUS_DELIVERED, 'workflow_status' => Shoot::STATUS_DELIVERED,
+        ]);
+        $legacy->services()->attach($legacy->service_id, [
+            'video_editor_id' => $editor->id, 'price' => 0, 'scheduled_at' => '2026-10-10 14:00:00',
+        ]);
+        $this->shoot(['editor_id' => $other->id]);
+
+        $query = '/api/shoots?tab=all&view=account-stats&editor_id='.$editor->id;
+        $response = $this->actingAs($staff)->getJson($query)->assertOk()
+            ->assertJsonCount(2, 'data')->assertJsonPath('meta.editor_id', $editor->id);
+        $rows = collect($response->json('data'))->keyBy('id');
+        $this->assertSame('20 Example Drive', $rows->get($show->id)['address']);
+        $this->assertSame(Shoot::STATUS_DELIVERED, $rows->get($legacy->id)['workflow_status']);
+        $this->assertStringStartsWith('2026-10-10', $rows->get($legacy->id)['service_items'][0]['scheduled_at']);
+        $this->assertArrayNotHasKey('files', $rows->get($show->id));
+        $this->assertArrayNotHasKey('last_page', $response->json('meta'));
+
+        $this->actingAs($show->client)->getJson($query)->assertForbidden();
+        $this->getJson('/api/shoots?tab=all&view=account-stats&client_id='.$legacy->client_id
+            .'&private_listing=true&listing_scope=all')->assertOk()->assertJsonCount(0, 'data');
+    }
+
+    public function test_account_stats_require_one_valid_filter_and_all_statuses(): void
+    {
+        $this->actingAs(User::factory()->create(['role' => 'admin']));
+        $this->getJson('/api/shoots?tab=all&view=account-stats')
+            ->assertUnprocessable()->assertJsonValidationErrors('view');
+        $this->getJson('/api/shoots?tab=all&view=account-stats&client_id=1&photographer_id=2')
+            ->assertUnprocessable()->assertJsonValidationErrors('view');
+        $this->getJson('/api/shoots?tab=all&view=account-stats&client_id[]=1')
+            ->assertUnprocessable()->assertJsonValidationErrors('client_id');
+        $this->getJson('/api/shoots?tab=scheduled&view=account-stats&client_id=1')
+            ->assertUnprocessable()->assertJsonValidationErrors('tab');
+    }
+
     public function test_hold_filter_includes_undated_shoots_before_pagination_and_separates_cache(): void
     {
         $hold = $this->shoot(['status' => Shoot::STATUS_ON_HOLD, 'workflow_status' => Shoot::STATUS_ON_HOLD, 'scheduled_date' => null]);

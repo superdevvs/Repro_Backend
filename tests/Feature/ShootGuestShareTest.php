@@ -9,7 +9,7 @@ use App\Services\Messaging\EmailNotificationPermissions;
 use App\Services\ShootActivityLogger;
 use App\Services\Shoots\{DeliveryPlanService, ShootGuestShareService};
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\{Cache, DB, Http, Notification, Queue, Storage};
+use Illuminate\Support\Facades\{Cache, DB, File, Http, Notification, Queue, Storage};
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -33,7 +33,7 @@ class ShootGuestShareTest extends TestCase
         });
     }
 
-    private function fixture(string $kind = 'photo'): array
+    private function fixture(string $kind = 'photo', bool $withPlan3d = false): array
     {
         $client = User::factory()->create(['role' => 'client']);
         $actor = User::factory()->create(['role' => 'superadmin']);
@@ -41,7 +41,7 @@ class ShootGuestShareTest extends TestCase
             'scheduled_at' => now()->subDay(), 'scheduled_date' => now()->subDay()->toDateString(), 'timezone' => 'UTC',
             'total_quote' => 100, 'payment_status' => 'paid', 'admin_verified_at' => null, 'completed_at' => null,
             'property_details' => ['bedrooms' => 3, 'bathrooms' => 2, 'sqft' => 1700, 'lockbox_code' => 'SECRET-CODE'],
-            'notes' => 'INTERNAL-SECRET']);
+            'notes' => 'INTERNAL-SECRET'] + ($withPlan3d ? ['id' => 6044] : []));
         $service = Service::factory()->create(['name' => ucfirst($kind).' with floorplan', 'upload_intake_type' => $kind, 'requires_editing' => false]);
         $item = $shoot->serviceItems()->create(['service_id' => $service->id, 'price' => 100, 'quantity' => 1,
             'workflow_status' => 'ready', 'delivery_status' => 'ready', 'scheduled_at' => now()->subDay()]);
@@ -58,8 +58,21 @@ class ShootGuestShareTest extends TestCase
             'file_size' => 100, 'file_type' => $mime, 'mime_type' => $mime, 'media_type' => $kind === 'video' ? 'video' : 'edited',
             'workflow_stage' => 'completed', 'scan_status' => 'clean', 'uploaded_by' => $actor->id])->save();
         Storage::disk('public')->put($file->path, 'photo');
+        $selected = [$item->id.':'.$kind];
+        $floorplan = null;
+        if ($withPlan3d) {
+            $floorplan = $file->replicate();
+            $floorplan->forceFill([
+                'id' => 263086, 'filename' => 'imperial.pdf', 'stored_filename' => 'imperial.pdf',
+                'path' => 'shoots/'.$shoot->id.'/imperial.pdf', 'web_path' => null, 'thumbnail_path' => null,
+                'file_type' => 'application/pdf', 'mime_type' => 'application/pdf', 'media_type' => 'floorplan',
+            ])->save();
+            Storage::disk('public')->put($floorplan->path, 'floor plan');
+            $selected[] = $item->id.':floorplan';
+        }
+
         $intent = app(DeliveryPlanService::class)->validateSelection($shoot->fresh(), $actor, [
-            'mode' => 'auto', 'component_ids' => [$item->id.':'.$kind], 'confirmed' => true,
+            'mode' => 'auto', 'component_ids' => $selected, 'confirmed' => true,
         ]);
         $job = new FinalizeShootJob($shoot->id, $actor->id, null, null, false, $intent['idempotency_key'], $intent);
         $job->suppressSideEffects = true;
@@ -67,7 +80,7 @@ class ShootGuestShareTest extends TestCase
         $token = Str::random(64);
         $share = ShootGuestShare::create(['shoot_id' => $shoot->id, 'created_by' => $client->id, 'email' => 'guest@example.test',
             'token_hash' => hash('sha256', $token), 'expires_at' => now()->addDays(30)]);
-        return [$shoot->fresh(), $client, $file->fresh(), $share, $token, $item];
+        return [$shoot->fresh(), $client, $file->fresh(), $share, $token, $item, $floorplan?->fresh()];
     }
 
     private function verifiedSession(ShootGuestShare $share): string
@@ -277,6 +290,74 @@ class ShootGuestShareTest extends TestCase
         $this->actingAs($client)->deleteJson('/api/shoots/'.$shoot->id.'/guest-shares/'.$share->id)->assertOk();
         $this->getJson($base)->assertGone();
         $this->getJson($base.'/files/'.$file->id)->assertGone();
+    }
+
+    public function test_3d_plan_is_private_to_a_verified_guest_of_the_approved_shoot(): void
+    {
+        [$shoot, , , $share, $token, , $floorplan] = $this->fixture(withPlan3d: true);
+        [, , , $otherShare, $otherToken] = $this->fixture();
+        $service = app(ShootGuestShareService::class);
+        $base = '/api/public/guest-shares/'.$token;
+        $otherBase = '/api/public/guest-shares/'.$otherToken;
+        $originalStorage = storage_path();
+        $fixtureStorage = sys_get_temp_dir().'/guest-3d-plan-'.Str::random(16);
+        $this->app->useStoragePath($fixtureStorage);
+
+        try {
+            $path = storage_path('app/private/shoots/6044/guest/3d-plan.html');
+            File::ensureDirectoryExists(dirname($path));
+            $html = '<!doctype html><title>Approved 3D Plan</title>';
+            config(['shoot_guest_3d_plan.sha256' => hash('sha256', $html)]);
+
+            $this->getJson($base)->assertOk()->assertJsonPath('data', null);
+            $this->getJson($base.'/3d-plan')->assertUnauthorized()->assertDontSee('Approved 3D Plan');
+
+            $this->withUnencryptedCookie($service->cookieName($share), $this->verifiedSession($share));
+            $this->getJson($base)->assertOk()->assertJsonMissingPath('data.plan_3d');
+            $this->getJson($base.'/3d-plan')->assertNotFound();
+            File::put($path, $html);
+            $this->getJson($base)->assertOk()->assertJsonPath('data.plan_3d.url', $base.'/3d-plan');
+            $response = $this->get($base.'/3d-plan')->assertOk()
+                ->assertHeader('Content-Type', 'text/html; charset=UTF-8')
+                ->assertHeader('Cache-Control', 'no-store, private')
+                ->assertHeader('Referrer-Policy', 'no-referrer')
+                ->assertHeader('Cross-Origin-Resource-Policy', 'same-origin')
+                ->assertHeader('X-Content-Type-Options', 'nosniff')
+                ->assertHeader('X-Frame-Options', 'SAMEORIGIN')
+                ->assertHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+            $this->assertSame($html, $response->getContent());
+            $policy = $response->headers->get('Content-Security-Policy');
+            $this->assertStringContainsString("default-src 'none'", $policy);
+            $this->assertStringContainsString("frame-ancestors 'self'", $policy);
+            $this->assertStringContainsString('sandbox allow-scripts', $policy);
+            $this->assertStringContainsString("script-src 'sha256-", $policy);
+            $this->assertStringNotContainsString('allow-same-origin', $policy);
+
+            $this->withUnencryptedCookie($service->cookieName($otherShare), $this->verifiedSession($otherShare));
+            $this->getJson($otherBase)->assertOk()->assertJsonPath('verified', true)->assertJsonMissingPath('data.plan_3d');
+            $this->getJson($otherBase.'/3d-plan')->assertNotFound()->assertDontSee('Approved 3D Plan');
+
+            File::put($path, $html.'<p>Modified</p>');
+            $this->getJson($base)->assertOk()->assertJsonMissingPath('data.plan_3d');
+            $this->getJson($base.'/3d-plan')->assertNotFound()->assertDontSee('Modified');
+            File::put($path, $html);
+
+            $floorplan->update(['is_hidden' => true]);
+            app(DeliveryPlanService::class)->forgetReleasedFiles($shoot);
+            $this->getJson($base)->assertOk()->assertJsonMissingPath('data.plan_3d');
+            $this->getJson($base.'/3d-plan')->assertNotFound();
+            $floorplan->update(['is_hidden' => false]);
+
+            $shoot->update(['require_full_payment_before_downloads' => true]);
+            $this->getJson($base)->assertOk()->assertJsonMissingPath('data.plan_3d');
+            $this->getJson($base.'/3d-plan')->assertNotFound();
+
+            $share->update(['revoked_at' => now()]);
+            $this->getJson($base.'/3d-plan')->assertGone();
+        } finally {
+            $this->app->useStoragePath($originalStorage);
+            File::deleteDirectory($fixtureStorage);
+        }
     }
 
     public function test_codes_expire_and_failed_attempts_are_bounded_and_sessions_are_share_scoped(): void

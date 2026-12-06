@@ -345,7 +345,7 @@ class StudioSourceController extends StudioController
                 || $this->shootAuthorization->isRawCameraFile($file));
     }
 
-    private function presentShoot(Shoot $shoot, bool $includeSchedule = false): array
+    protected function presentShoot(Shoot $shoot, bool $includeSchedule = false): array
     {
         $location = collect([$shoot->city, $shoot->state, $shoot->zip])
             ->filter(fn ($value): bool => trim((string) $value) !== '')

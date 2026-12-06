@@ -12,6 +12,7 @@ use App\Services\Shoots\ShootGuestOverview;
 use App\Services\Shoots\ShootGuestShareService;
 use App\Support\LockedWrite;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 
 class ShootGuestShareController extends Controller
 {
@@ -112,6 +113,40 @@ class ShootGuestShareController extends Controller
         return response()->json(['message' => 'Email verified.'])->header('Cache-Control', 'private, no-store')
             ->cookie($this->shares->cookieName($share), $session, 720, '/api/public/guest-shares/'.$token,
                 null, $request->isSecure(), true, false, 'strict');
+    }
+
+    public function plan3d(Request $request, string $token): Response
+    {
+        $headers = [
+            'Cache-Control' => 'private, no-store',
+            'Referrer-Policy' => 'no-referrer',
+        ];
+        $share = $this->shares->resolve($token);
+        abort_unless($this->shares->verified($request, $share), 401, 'Verify your email to continue.', $headers);
+        $html = $this->overview->plan3dHtml($share->shoot);
+        abort_if($html === null, 404, '', $headers);
+
+        $scriptSources = implode(' ', config('shoot_guest_3d_plan.script_sources'));
+        $policy = implode('; ', [
+            "default-src 'none'",
+            "script-src {$scriptSources}",
+            "style-src 'unsafe-inline'",
+            'img-src data: blob:',
+            'font-src data:',
+            "base-uri 'none'",
+            "form-action 'none'",
+            "frame-ancestors 'self'",
+            'sandbox allow-scripts',
+        ]);
+
+        return response($html, 200, $headers + [
+            'Content-Type' => 'text/html; charset=UTF-8',
+            'Content-Security-Policy' => $policy,
+            'Cross-Origin-Resource-Policy' => 'same-origin',
+            'X-Content-Type-Options' => 'nosniff',
+            'X-Frame-Options' => 'SAMEORIGIN',
+            'X-Robots-Tag' => 'noindex, nofollow, noarchive',
+        ]);
     }
 
     public function file(Request $request, string $token, ShootFile $file)

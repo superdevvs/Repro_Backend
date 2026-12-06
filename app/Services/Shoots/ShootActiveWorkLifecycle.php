@@ -121,9 +121,14 @@ class ShootActiveWorkLifecycle
         if ($shoot->isDirty()) $shoot->save();
     }
 
+    public function isActiveForDisplay(Shoot $shoot): bool
+    {
+        return $this->hasActiveWork($shoot) && ! $this->isSuspended($shoot);
+    }
+
     public function presentation(Shoot $shoot): array
     {
-        $active = $this->hasActiveWork($shoot) && ! $this->isSuspended($shoot);
+        $active = $this->isActiveForDisplay($shoot);
         $at = $shoot->active_work_at;
         $zone = $shoot->timezone ?: app(ScheduleInstantResolver::class)->timezoneForShoot($shoot);
         // Read the actual appointment clock independently of the queue's earliest

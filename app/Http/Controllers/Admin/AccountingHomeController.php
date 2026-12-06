@@ -11,6 +11,7 @@ use App\Models\Payment;
 use App\Models\PhotographerEquipment;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 /** Read-only overview. Cash uses payment dates; obligations use the selected document/earning period. */
 class AccountingHomeController extends Controller
@@ -22,10 +23,24 @@ class AccountingHomeController extends Controller
         $end = CarbonImmutable::parse($input['end'])->endOfDay();
         abort_if($start->diffInDays($end) > 366, 422, 'Select at most one year.');
         $priorStart = $start->subDays((int) $start->diffInDays($end) + 1);
-        $invoices = Invoice::with(['items', 'client:id,name,email', 'photographer:id,name', 'salesRep:id,name', 'auditEvents'])->get();
-        Invoice::primePaymentRecords($invoices);
+        $priorDay = $priorStart->toDateString();
+        $afterEndDay = $end->addDay()->toDateString();
+        $issued = DB::raw('COALESCE(issue_date, period_start, billing_period_start, due_date, period_end, billing_period_end, created_at)');
+        $invoices = Invoice::query()->where(function ($query) use ($issued, $priorDay, $afterEndDay) {
+            // Payout obligations and audit-event receipts have independent dates.
+            // Client invoices can contribute by issue date or legacy payment date.
+            $query->whereIn('role', [Invoice::ROLE_PHOTOGRAPHER, Invoice::ROLE_SALES_REP])
+                ->orWhere(fn ($period) => $period
+                    ->whereDate($issued, '>=', $priorDay)->whereDate($issued, '<', $afterEndDay))
+                ->orWhere(fn ($cash) => $cash->where('paid_at', '>=', $priorDay)->where('paid_at', '<', $afterEndDay));
+        })->with([
+            'items', 'client:id,name', 'photographer:id,name', 'salesRep:id,name',
+            'auditEvents' => fn ($events) => $events->whereIn('event', ['paid', 'payment_recorded']),
+        ])->get();
+        Invoice::primePaymentRecords($invoices->filter(fn (Invoice $invoice) => ! $invoice->isPayoutInvoice()
+            && $invoice->requiresPayment() && ! in_array($invoice->status, ['draft', 'void', 'cancelled', 'canceled'], true)));
         $ledger = collect();
-        $payments = Payment::with(['invoice', 'shoot.client:id,name', 'refunds'])
+        $payments = Payment::with(['invoice:id,client_id,role', 'invoice.client:id,name', 'shoot:id,client_id', 'shoot.client:id,name', 'refunds'])
             ->whereIn('status', ['completed', 'refunded'])->where(function ($q) use ($priorStart, $end) {
                 $q->whereBetween('processed_at', [$priorStart, $end])->orWhereHas('refunds', fn ($r) => $r->whereBetween('created_at', [$priorStart, $end]));
             })->get()->unique(fn ($p) => $p->stripe_session_id ? 'session:'.$p->stripe_session_id : ($p->stripe_payment_id ? 'stripe:'.$p->stripe_payment_id : ($p->square_payment_id ? 'square:'.$p->square_payment_id : 'payment:'.$p->id)));
@@ -85,12 +100,13 @@ class AccountingHomeController extends Controller
             }
             $paid = max(0, (float) $i->amount_paid);
             // Keep all dated receipts in cash, including receipts for earlier invoices.
-            if (! $i->hasRelatedPaymentRecords() && $i->paid_at && $paid > 0) {
-                $ledger->push(['id' => 'legacy-'.$i->id, 'invoice_id' => $i->id, 'name' => $i->client?->name ?? 'Client', 'category' => 'client', 'amount' => $paid, 'date' => $i->paid_at->toDateString(), 'method' => $i->payment_method ?: 'Historical', 'reference' => $i->invoice_number.' · historical payment']);
+            $paidDay = $i->paid_at?->toDateString();
+            if ($paidDay && $paidDay >= $priorDay && $paidDay < $afterEndDay && $paid > 0 && ! $i->hasRelatedPaymentRecords()) {
+                $ledger->push(['id' => 'legacy-'.$i->id, 'invoice_id' => $i->id, 'name' => $i->client?->name ?? 'Client', 'category' => 'client', 'amount' => $paid, 'date' => $paidDay, 'method' => $i->payment_method ?: 'Historical', 'reference' => $i->invoice_number.' · historical payment']);
             }
             $issued = ($i->issue_date ?? $i->period_start ?? $i->billing_period_start ?? $i->due_date ?? $i->period_end ?? $i->billing_period_end ?? $i->created_at)->toDateString();
-            $balance = max(0, $total - $this->clientPaidAsOf($i, $end));
             $selectedIssue = $issued >= $input['start'] && $issued <= $input['end'];
+            $balance = $selectedIssue ? max(0, $total - $this->clientPaidAsOf($i, $end)) : 0;
             if ($selectedIssue) {
                 $open += $balance;
                 $accounts[$i->client_id ?? $i->user_id] = true;
@@ -125,7 +141,12 @@ class AccountingHomeController extends Controller
                 }
             }
         }
-        foreach (EditorPayout::with('editor:id,name')->whereNotNull('completed_at')->get() as $p) {
+        $editorPayouts = EditorPayout::with('editor:id,name')->whereNotNull('completed_at')
+            ->where(fn ($scope) => $scope
+                ->where(fn ($earned) => $earned->where('completed_at', '>=', $input['start'])->where('completed_at', '<', $afterEndDay))
+                ->orWhere(fn ($cash) => $cash->where('is_paid', true)->where('paid_at', '>=', $priorDay)->where('paid_at', '<', $afterEndDay)))
+            ->get();
+        foreach ($editorPayouts as $p) {
             $completed = $p->completed_at->toDateString();
             if ($completed >= $input['start'] && $completed <= $input['end'] && (! $p->is_paid || ! $p->paid_at || $p->paid_at->gt($end))) {
                 $recipients['editor']['unpaid'] += (float) $p->payout_amount;
@@ -142,8 +163,9 @@ class AccountingHomeController extends Controller
         }
         unset($row);
         $daily = [];
+        $ledgerByDate = $current->groupBy('date');
         for ($d = $start; $d->lte($end); $d = $d->addDay()) {
-            $rows = $current->where('date', $d->toDateString());
+            $rows = $ledgerByDate->get($d->toDateString(), collect());
             $daily[] = ['date' => $d->toDateString(), 'received' => round($rows->where('category', 'client')->sum('amount'), 2), 'paid' => round($rows->where('category', '!=', 'client')->sum('amount'), 2)];
         }
         $expenses = AccountingExpense::whereBetween('expense_date', [$start->toDateString(), $end->toDateString()])->latest('expense_date')->get();
@@ -156,8 +178,8 @@ class AccountingHomeController extends Controller
                     ->whereBetween('created_at', [$start, $end]);
             });
         })->get();
-        $equipment = PhotographerEquipment::whereDate(\Illuminate\Support\Facades\DB::raw('COALESCE(issue_date, created_at)'), '>=', $input['start'])
-            ->whereDate(\Illuminate\Support\Facades\DB::raw('COALESCE(issue_date, created_at)'), '<=', $input['end'])->get();
+        $equipment = PhotographerEquipment::whereDate(DB::raw('COALESCE(issue_date, created_at)'), '>=', $input['start'])
+            ->whereDate(DB::raw('COALESCE(issue_date, created_at)'), '<=', $input['end'])->get();
         $received = round($current->where('category', 'client')->sum('amount'), 2);
 
         return response()->json(['data' => [

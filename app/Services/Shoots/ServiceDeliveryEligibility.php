@@ -30,7 +30,7 @@ final class ServiceDeliveryEligibility
         return ['service_ids' => $serviceIds, 'file_ids' => $selected->pluck('file_ids')->flatten()->filter(fn ($id) => in_array($id, $provided, true))->unique()->values()->all()];
     }
     /** A current replacement can retain its gallery ID; old verified files cannot sign off new work. */
-    public function currentCycleFiles(Shoot $shoot, Collection $files): Collection
+    public function currentCycleFiles(Shoot $shoot, Collection $files, ?Collection $items = null): Collection
     {
         $reopened = app(ShootActiveWorkLifecycle::class)->hasActiveWork($shoot);
         if ((! $reopened && ! app(ShootActiveWorkLifecycle::class)->isInitialPartial($shoot)) || $files->isEmpty()) return $files;
@@ -40,9 +40,9 @@ final class ServiceDeliveryEligibility
             ->whereIn('published_file_id', $files->pluck('id')->all())->get()->keyBy('published_file_id');
         $delivery = app(DeliveryPlanService::class);
         $editing = app(ShootEditingAssignmentService::class);
-        $cutoffs = $this->submittedRawCutoffs($shoot);
-        $items = $shoot->serviceItems()->get();
+        $items ??= $shoot->serviceItems()->get();
         $itemsById = $items->keyBy('id');
+        $cutoffs = $this->submittedRawCutoffs($shoot, $itemsById);
         $singleItem = $items->count() === 1 ? $items->first()->id : null;
         // A first partial delivery starts Active while another original service
         // is still being edited. Its never-verified output is still current work.
@@ -71,12 +71,11 @@ final class ServiceDeliveryEligibility
         });
     }
 
-    private function submittedRawCutoffs(Shoot $shoot): array
+    private function submittedRawCutoffs(Shoot $shoot, Collection $items): array
     {
         $cycle = app(DeliveryPlanService::class)->executionKey($shoot);
         $cutoffs = [];
         $editing = app(ShootEditingAssignmentService::class);
-        $items = $shoot->serviceItems()->get()->keyBy('id');
         $raw = $shoot->files()->where('created_at', '>=', $cycle === 'initial' ? $shoot->created_at : $shoot->active_work_started_at)
             ->where(fn ($query) => $query->where('workflow_stage', ShootFile::STAGE_TODO)->orWhere('media_type', 'raw'))
             ->get(['shoot_service_id', 'metadata', 'content_version', 'created_at',

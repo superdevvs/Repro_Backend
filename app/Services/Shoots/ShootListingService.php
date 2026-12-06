@@ -7,6 +7,7 @@ use App\Models\Shoot;
 use App\Models\ShootFile;
 use App\Models\User;
 use App\Services\Schedule\ScheduleDateScopeService;
+use App\Services\Schedule\ScheduleInstantResolver;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -16,6 +17,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class ShootListingService
 {
@@ -50,10 +52,11 @@ class ShootListingService
             return response()->json(['message' => 'Forbidden'], 403);
         }
         $deliveredActivityWindow = ShootDeliveredActivityWindow::fromRequest($request);
+        $accountFilter = $request->query('view') === 'account-stats' ? $this->accountStatsFilter($request) : null;
 
         // Discovery is a separate property-only projection, never permission to
         // request another client's operational shoot, media, or payment data.
-        if ($authorization->isClientUser($user)
+        if ($accountFilter === null && $authorization->isClientUser($user)
             && filter_var($request->query('private_listing'), FILTER_VALIDATE_BOOLEAN)
             && strtolower((string) $request->query('listing_scope')) === 'all') {
             if ($deliveredActivityWindow !== null) {
@@ -153,7 +156,7 @@ class ShootListingService
             }
 
             $needsFiles = $request->query('include_files', 'false') === 'true';
-            $skipCache = ! $authorization->canManageShootOperations($user) || $isImpersonating
+            $skipCache = $accountFilter !== null || ! $authorization->canManageShootOperations($user) || $isImpersonating
                 || $needsFiles || $request->boolean('include_payments')
                 || filter_var($request->query('no_cache', false), FILTER_VALIDATE_BOOLEAN);
             if (!$skipCache) {
@@ -243,6 +246,9 @@ class ShootListingService
                 $this->applyScheduledLocalDate($query, $localDate);
             }
             $deliveredActivityWindow?->apply($query);
+            if ($accountFilter !== null) {
+                return $this->accountStats($query, $accountFilter, $request->integer($accountFilter), $user, $transformShoot);
+            }
 
             $maxLimit = 1000;
             $requestLimit = (int) $request->query('limit', $maxLimit);
@@ -334,6 +340,77 @@ class ShootListingService
                 ],
             ], 500);
         }
+    }
+
+    private function accountStatsFilter(Request $request): string
+    {
+        $keys = ['client_id', 'photographer_id', 'editor_id', 'sales_rep_id', 'created_by_id'];
+        $request->validate(['tab' => ['required', 'in:all']]
+            + array_fill_keys($keys, ['sometimes', 'required', 'integer', 'min:1']));
+        $filters = $request->only($keys);
+        if (count($filters) !== 1) {
+            throw ValidationException::withMessages(['view' => 'Account stats require exactly one account filter.']);
+        }
+
+        return array_key_first($filters);
+    }
+
+    private function accountStats(Builder $query, string $filter, int $accountId, User $user, callable $transformShoot): JsonResponse
+    {
+        $schedule = app(ScheduleInstantResolver::class);
+        $lifecycle = app(ShootActiveWorkLifecycle::class);
+        $shoots = (clone $query)->withoutEagerLoads()->with('photographer:id,timezone')->orderByDesc('created_at')->orderByDesc('id')->get([
+            'id', 'address', 'city', 'state', 'zip', 'status', 'workflow_status', 'scheduled_date', 'scheduled_at', 'time', 'timezone',
+            'photographer_id', 'completed_at', 'editing_completed_at', 'admin_verified_at', 'active_work_started_at',
+            'active_work_completed_at', 'active_work_is_reopened', 'external_booking_payload',
+        ]);
+        $withoutHeaderDates = $shoots->filter(fn (Shoot $shoot) => $shoot->scheduled_date === null && $shoot->scheduled_at === null);
+        $fallbacks = collect();
+        if ($withoutHeaderDates->isNotEmpty()) {
+            // A legacy booking can only have dates on its service lines. Use
+            // the same scoped presentation to preserve visibility and order.
+            $legacy = $query->whereKey($withoutHeaderDates->modelKeys())
+                ->whereHas('serviceItems', fn (Builder $items) => $items->whereNotNull('scheduled_at'))
+                ->get();
+            $fallbacks = ShootListReadContext::run($legacy, function () use ($legacy, $user, $transformShoot) {
+                return $legacy->mapWithKeys(function (Shoot $shoot) use ($user, $transformShoot) {
+                    $card = $transformShoot($shoot, $user->role === 'client', false);
+                    foreach ([$card['services'] ?? [], $card['service_items'] ?? []] as $items) {
+                        foreach ($items as $item) {
+                            if (is_array($item) && ! empty($item['scheduled_at'])) {
+                                return [$shoot->id => [['scheduled_at' => $item['scheduled_at']]]];
+                            }
+                        }
+                    }
+
+                    return [];
+                });
+            });
+        }
+
+        $data = $shoots->map(fn (Shoot $shoot) => [
+            'id' => $shoot->id,
+            'address' => $shoot->address,
+            'city' => $shoot->city,
+            'state' => $shoot->state,
+            'zip' => $shoot->zip,
+            'status' => $shoot->status,
+            'workflow_status' => $shoot->workflow_status,
+            'scheduled_date' => $shoot->scheduled_date?->toDateString(),
+            'scheduled_at' => $shoot->scheduled_at?->toIso8601String(),
+            'scheduled_instant' => $schedule->forShoot($shoot)?->utc()->toIso8601String(),
+            'schedule_timezone' => $schedule->timezoneForShoot($shoot),
+            'time' => $shoot->time,
+            'timezone' => $shoot->timezone,
+            'completed_at' => $shoot->completed_at?->toIso8601String(),
+            'editing_completed_at' => $shoot->editing_completed_at?->toIso8601String(),
+            'admin_verified_at' => $shoot->admin_verified_at?->toIso8601String(),
+            'completed_date' => data_get($shoot->external_booking_payload, 'source_dates.completed_date'),
+            'has_active_work' => $lifecycle->isActiveForDisplay($shoot),
+            ...($fallbacks->has($shoot->id) ? ['service_items' => $fallbacks->get($shoot->id)] : []),
+        ]);
+
+        return response()->json(['data' => $data, 'meta' => [$filter => $accountId, 'count' => $data->count()]]);
     }
 
     /**

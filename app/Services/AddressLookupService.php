@@ -905,28 +905,31 @@ class AddressLookupService
      */
     private function geocodeWithCache(array $address, ?array $lookupPolicy = null): ?array
     {
-        $cacheKey = 'geocode_' . md5(json_encode($address));
-
-        if ($lookupPolicy !== null) {
-            $cached = Cache::get($cacheKey);
-            if (is_array($cached)) {
-                return $cached;
-            }
-            if (! ($lookupPolicy['network_allowed'] ?? true)
-                || (isset($lookupPolicy['deadline']) && microtime(true) >= $lookupPolicy['deadline'])) {
-                return null;
-            }
-            $coordinates = $this->geocodeNominatim($address, $lookupPolicy);
-            if (is_array($coordinates)) {
-                Cache::put($cacheKey, $coordinates, 86400);
-            }
-
-            return $coordinates;
+        $canonicalAddress = array_map(
+            fn ($value) => mb_strtolower(trim(preg_replace('/\s+/u', ' ', (string) $value))),
+            \Illuminate\Support\Arr::only($address, ['address', 'city', 'state', 'zip'])
+        );
+        $query = $this->formatAddressForApi($canonicalAddress);
+        if ($query === '') return null;
+        $cacheKey = 'geocode_v2_' . md5($query);
+        $cached = Cache::get($cacheKey);
+        if (is_array($cached)) {
+            return $cached;
         }
-        
-        return Cache::remember($cacheKey, 86400, function () use ($address) {
-            return $this->geocodeNominatim($address);
-        });
+        $cached = Cache::get('geocode_' . md5(json_encode($address)));
+        if (is_array($cached)) {
+            Cache::put($cacheKey, $cached, 86400);
+            return $cached;
+        }
+        if (! ($lookupPolicy['network_allowed'] ?? true)
+            || (isset($lookupPolicy['deadline']) && microtime(true) >= $lookupPolicy['deadline'])) {
+            return null;
+        }
+        $coordinates = $this->geocodeNominatim($address, $lookupPolicy);
+        if (is_array($coordinates)) {
+            Cache::put($cacheKey, $coordinates, 86400);
+        }
+        return $coordinates;
     }
 
     private function coordinatesForDistance(array $address, ?array $lookupPolicy = null): ?array

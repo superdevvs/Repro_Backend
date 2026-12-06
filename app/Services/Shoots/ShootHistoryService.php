@@ -86,12 +86,12 @@ class ShootHistoryService
             app(ProviderAutoDeliverySettings::class)->primeAvailability($pageCollection);
             $clientCounts = $this->loadClientShootCounts($pageCollection, $user);
 
-            if ($pageCollection->isNotEmpty()) {
-                $this->listingService->eagerLoadListCardPreviewFiles($pageCollection);
-            }
+            $collection = ShootListReadContext::run($pageCollection, function () use ($pageCollection, $clientCounts) {
+                if ($pageCollection->isNotEmpty()) {
+                    $this->listingService->eagerLoadListCardPreviewFiles($pageCollection);
+                }
 
-            $collection = $pageCollection->map(function (Shoot $shoot) use ($clientCounts) {
-                return $this->transformHistoryShoot($shoot, $clientCounts);
+                return $pageCollection->map(fn (Shoot $shoot) => $this->transformHistoryShoot($shoot, $clientCounts));
             });
 
             $paginator->setCollection($collection);

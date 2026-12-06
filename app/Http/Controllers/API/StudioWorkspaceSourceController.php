@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\API;
 
+use App\Models\Shoot;
 use App\Models\ShootFile;
 use App\Services\Shoots\ShootAuthorizationSupport;
 use App\Services\Studio\WorkspaceMediaService;
@@ -65,10 +66,11 @@ class StudioWorkspaceSourceController extends StudioSourceController
 
     public function resolve(Request $request): JsonResponse
     {
+        $this->authorizeStudioAction($request->user(), 'view');
         $data = $request->validate(['destination' => ['required', 'string', 'max:40'], 'recordType' => ['required', 'in:shoot'], 'recordId' => ['required', 'string', 'regex:/^[1-9][0-9]*$/']]);
-        $request->merge(['workflow' => 'photo-enhancement']);
-        $response = $this->shootMedia($request, $data['recordId'])->getData(true);
-        $shoot = $response['meta']['shoot'];
+        $authorizedShoot = $this->scopeShootQuery(Shoot::query(), $request->user())->whereKey($data['recordId'])->first();
+        abort_if($authorizedShoot === null, 404, 'Shoot not found.');
+        $shoot = $this->presentShoot($authorizedShoot);
 
         return response()->json(['success' => true, 'data' => ['destination' => $data['destination'], 'record' => ['recordType' => 'shoot', 'id' => (string) $shoot['id'], 'name' => $shoot['label'], 'address' => $shoot['address'], 'updatedAt' => $shoot['updatedAt']]]]);
     }

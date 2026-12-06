@@ -45,6 +45,29 @@ class NotificationFeedLimitTest extends TestCase
         $this->assertSame([$ownShoot->id], $feed->pluck('shootId')->unique()->values()->all());
     }
 
+    public function test_badge_and_paginated_feed_keep_the_same_visible_notification_identities(): void
+    {
+        Cache::flush();
+        $client = User::factory()->create(['role' => 'client']);
+        $ownShoot = Shoot::factory()->create(['client_id' => $client->id]);
+        $this->insertActivity($ownShoot, $client, 3);
+        $this->insertActivity(Shoot::factory()->create(), $client, 2);
+        Sanctum::actingAs($client);
+
+        $badge = $this->getJson('/api/notifications?view=badge')->assertOk()
+            ->assertJsonCount(3, 'data.activity_log')->assertJsonMissingPath('data.activity_log.0.message');
+        $first = $this->getJson('/api/notifications?limit=2')->assertOk()
+            ->assertJsonCount(2, 'data.activity_log')->assertJsonPath('data.next_offset', 2);
+        $second = $this->getJson('/api/notifications?limit=2&offset=2')->assertOk()
+            ->assertJsonCount(1, 'data.activity_log')->assertJsonPath('data.next_offset', null);
+
+        $this->assertSame(
+            collect($badge->json('data.activity_log'))->pluck('id')->all(),
+            collect($first->json('data.activity_log'))->concat($second->json('data.activity_log'))->pluck('id')->all(),
+        );
+        $this->assertSame([$ownShoot->id], collect($badge->json('data.activity_log'))->pluck('shootId')->unique()->all());
+    }
+
     private function insertActivity(Shoot $shoot, User $actor, int $count): void
     {
         $rows = [];
