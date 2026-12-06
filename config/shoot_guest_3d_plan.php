@@ -2,9 +2,9 @@
 
 return [
     // Exact reviewed HTML and its two inline scripts for shoot #6044.
-    'sha256' => '940e296ec707f30e0f06faaa76c4cfd2537a9d31ad5364f8b17497a3b9ce0063',
+    'sha256' => '58ad93c39204faf63f2fe11fa38d113fd950e4765bdae4ed05057476333dd037',
     'script_sources' => [
-        "'sha256-d0XsvtO4ZPFr2omIZ9HPo9ff6CydjCt+j5o+aF+3KZI='",
-        "'sha256-ebcCzohd5HBcc+Mc3hWJ5Sg03u5Tx1BVtRRiL7xJZGI='",
+        "'sha256-5Ywhlw9gVB4S8kBKhHzZ8YePzi+ocJVSM6AfpFR3WS4='",
+        "'sha256-gZrpPkLlxIh70yhgtgn3bYHKO6QGBXFVOa9c8QE5Sps='",
     ],
 ];

@@ -15,7 +15,7 @@ class ShootGuestOverview
 
     private const PLAN_3D_FLOORPLAN_ID = 263086;
 
-    private const PLAN_3D_PATH = 'app/private/shoots/6044/guest/3d-plan.html';
+    private const PLAN_3D_PATH = 'app/private/shoots/6044/guest/3d-plan-floor-navigator.html';
 
     public function allowsFile(Shoot $shoot, ShootFile $file): bool
     {
