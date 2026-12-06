@@ -14,6 +14,14 @@ class ClipPlanner
 {
     public const SCHEMA = 2;
 
+    public const FRAMINGS = ['full', 'fill'];
+
+    /** Reels: extend the photo above and below instead of cutting its sides off. */
+    public const FIT_PROMPT = 'Zoom out vertically: turn this wide photo into a tall vertical 9:16 photograph of the same scene. '
+        .'Keep the whole original photo visible edge to edge across the full width, unchanged, and continue the scene naturally above and below it. '
+        .'Outdoors, add more sky above and more ground below, with sky only at the top. Indoors, add more wall and ceiling above and more floor below, with no sky. '
+        .'Do not add any new objects, furniture, rugs, plants or people. Photorealistic, seamless, no borders, no text.';
+
     private const NEGATIVE = 'blurry, distorted architecture, warped lines, people, faces, text artifacts, watermark, low quality';
 
     private const CAMERA = [
@@ -39,12 +47,14 @@ class ClipPlanner
         $media = collect($workspace->media ?? [])->keyBy('id');
         $presets = StudioVideoEffectPreset::query()->get()->keyBy('slug');
         $format = isset(SourceFrame::ASPECT[$timeline['format'] ?? null]) ? $timeline['format'] : 'landscape';
+        // A reel keeps the photo's full width unless the video asks to fill the frame or the clip has its own crop.
+        $fit = $format === 'portrait' && ($timeline['framing'] ?? 'full') === 'full';
         $specs = [];
         foreach ($timeline['variants'] ?? [] as $variant) {
             $clips = array_values($variant['clips'] ?? []);
             foreach ($clips as $i => $clip) {
                 $next = $clips[$i + 1] ?? null;
-                $spec = $this->spec($clip, ! empty($clip['linkedToNext']) ? $next : null, $presets, $media->all(), $format);
+                $spec = $this->spec($clip, ! empty($clip['linkedToNext']) ? $next : null, $presets, $media->all(), $format, $fit);
                 if (! $spec) {
                     continue;
                 }
@@ -92,7 +102,7 @@ class ClipPlanner
         ], fn ($value) => $value !== null);
     }
 
-    private function spec(array $clip, ?array $next, $presets, array $media, string $format): ?array
+    private function spec(array $clip, ?array $next, $presets, array $media, string $format, bool $fit = false): ?array
     {
         $effect = $clip['effect'] ?? null;
         $source = $media[$clip['mediaId']] ?? null;
@@ -100,8 +110,19 @@ class ClipPlanner
             return null;
         }
         $crop = is_array($clip['crop'] ?? null) ? $clip['crop'] : null;
-        $start = ['mediaId' => (string) $clip['mediaId'], 'crop' => $crop];
-        $end = $next ? ['mediaId' => (string) $next['mediaId'], 'crop' => is_array($next['crop'] ?? null) ? $next['crop'] : null] : null;
+        $side = function (array $of) use ($media, $fit): array {
+            $crop = is_array($of['crop'] ?? null) ? $of['crop'] : null;
+            $side = ['mediaId' => (string) $of['mediaId'], 'crop' => $crop];
+            if ($fit && ! $crop) {
+                $side['fit'] = ['key' => hash('sha256', json_encode([
+                    'fit' => 1, 'model' => config('studio_videos.frame_model'), 'media' => self::identity($media[$of['mediaId']]), 'prompt' => self::FIT_PROMPT,
+                ], JSON_UNESCAPED_SLASHES)), 'prompt' => self::FIT_PROMPT];
+            }
+
+            return $side;
+        };
+        $start = $side($clip);
+        $end = $next ? $side($next) : null;
         $slug = null;
 
         if (is_array($effect) && isset($effect['preset'])) {
@@ -113,13 +134,13 @@ class ClipPlanner
             $recipe = $preset->recipe ?? [];
             $prompt = trim(($recipe['motionPrompt'] ?? '').(self::CAMERA[$recipe['camera'] ?? 'free'] ?? ''));
             if (($recipe['startFrame'] ?? 'photo') === 'generated') {
-                $start['frame'] = $this->frame($source, (string) $recipe['startFramePrompt'], $format, $crop);
+                $start['frame'] = $this->frame($source, (string) $recipe['startFramePrompt'], $format, $crop, $start['fit']['key'] ?? null);
             }
             $endFrame = $recipe['endFrame'] ?? 'none';
             if ($endFrame === 'generated') {
-                $end = ['mediaId' => (string) $clip['mediaId'], 'crop' => $crop, 'frame' => $this->frame($source, (string) $recipe['endFramePrompt'], $format, $crop)];
+                $end = $side($clip) + ['frame' => $this->frame($source, (string) $recipe['endFramePrompt'], $format, $crop, $start['fit']['key'] ?? null)];
             } elseif ($endFrame === 'photo') {
-                $end = ['mediaId' => (string) $clip['mediaId'], 'crop' => $crop];
+                $end = $side($clip);
             }
         } elseif (is_array($effect) && isset($effect['prompt'])) {
             $prompt = trim((string) $effect['prompt']).' Real estate video, natural light, no people.';
@@ -129,7 +150,7 @@ class ClipPlanner
             return null;
         }
 
-        $identity = fn (array $side) => ['media' => self::identity($media[$side['mediaId']]), 'crop' => $side['crop'] ?? null, 'frame' => $side['frame']['key'] ?? null];
+        $identity = fn (array $side) => ['media' => self::identity($media[$side['mediaId']]), 'crop' => $side['crop'] ?? null, 'frame' => $side['frame']['key'] ?? null] + (isset($side['fit']) ? ['fit' => $side['fit']['key']] : []);
         $fingerprint = hash('sha256', json_encode([
             'schema' => self::SCHEMA, 'model' => config('studio_videos.clip_model'), 'seconds' => (int) config('studio_videos.clip_seconds', 5), 'format' => $format,
             'start' => $identity($start), 'end' => $end ? $identity($end) : null, 'prompt' => $prompt,
@@ -138,12 +159,12 @@ class ClipPlanner
         return ['fingerprint' => $fingerprint, 'format' => $format, 'start' => $start, 'end' => $end, 'prompt' => $prompt, 'effect' => $slug];
     }
 
-    private function frame(array $source, string $prompt, string $format, ?array $crop): array
+    private function frame(array $source, string $prompt, string $format, ?array $crop, ?string $fit = null): array
     {
         return ['key' => hash('sha256', json_encode([
             'model' => config('studio_videos.frame_model'), 'media' => self::identity($source), 'prompt' => $prompt,
             'format' => $format, 'crop' => $crop,
-        ], JSON_UNESCAPED_SLASHES)), 'prompt' => $prompt];
+        ] + ($fit ? ['fit' => $fit] : []), JSON_UNESCAPED_SLASHES)), 'prompt' => $prompt];
     }
 
     /** The parts of a media item that decide its pixels (not its display name or preview URL). */

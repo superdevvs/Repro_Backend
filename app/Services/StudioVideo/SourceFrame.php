@@ -45,6 +45,49 @@ class SourceFrame
         return (string) ob_get_clean();
     }
 
+    /** A photo this much wider than a reel loses its sides when cut to 9:16; it is extended instead. */
+    public static function needsExtending(string $bytes): bool
+    {
+        $size = @getimagesizefromstring($bytes);
+        if (! $size) {
+            return false;
+        }
+        [$width, $height] = self::sideways($bytes) ? [$size[1], $size[0]] : [$size[0], $size[1]];
+
+        return $width / max(1, $height) > 0.7;
+    }
+
+    /** The whole photo, upright and no larger than the providers keep, for the image model to extend. */
+    public static function whole(string $bytes): string
+    {
+        $image = @imagecreatefromstring($bytes);
+        if (! $image) {
+            throw new StudioProviderException('A photo used in the video could not be read. Replace it or remove it from the timeline.');
+        }
+        $image = self::upright($image, $bytes);
+        [$w, $h] = [imagesx($image), imagesy($image)];
+        $scale = min(1.0, self::LONG_SIDE / max($w, $h));
+        $out = imagecreatetruecolor(max(2, (int) round($w * $scale)), max(2, (int) round($h * $scale)));
+        imagecopyresampled($out, $image, 0, 0, 0, 0, imagesx($out), imagesy($out), $w, $h);
+        imagedestroy($image);
+
+        ob_start();
+        imagejpeg($out, null, 95);
+        imagedestroy($out);
+
+        return (string) ob_get_clean();
+    }
+
+    private static function sideways(string $bytes): bool
+    {
+        if (! function_exists('exif_read_data') || ! str_starts_with($bytes, "\xFF\xD8")) {
+            return false;
+        }
+        $exif = @exif_read_data('data://image/jpeg;base64,'.base64_encode($bytes));
+
+        return in_array($exif['Orientation'] ?? 1, [6, 8], true);
+    }
+
     /**
      * The source rectangle [x, y, width, height] in pixels: the centred part of the photo with the
      * video's shape, narrowed to the clip's crop, then trimmed back to the video's shape.

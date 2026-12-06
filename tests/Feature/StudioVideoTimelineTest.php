@@ -41,12 +41,12 @@ class StudioVideoTimelineTest extends TestCase
         $this->getJson('/api/studio/videos/catalog')->assertOk();
     }
 
-    public function test_catalog_lists_twenty_effects_in_three_categories_and_hides_storage_paths(): void
+    public function test_catalog_lists_twenty_five_effects_in_three_categories_and_hides_storage_paths(): void
     {
         $response = $this->getJson('/api/studio/videos/catalog')->assertOk();
         $effects = collect($response->json('data.effects'));
-        $this->assertCount(20, $effects);
-        $this->assertSame(['exterior_vfx' => 12, 'interior_vfx' => 3, 'motion' => 5], $effects->countBy('category')->all());
+        $this->assertCount(25, $effects);
+        $this->assertSame(['exterior_vfx' => 15, 'interior_vfx' => 4, 'motion' => 6], $effects->countBy('category')->all());
         $this->assertTrue($effects->firstWhere('slug', 'sky-lift-reveal')['blocksLinking']);
         $this->assertFalse($effects->firstWhere('slug', 'gentle-breeze')['blocksLinking']);
         $this->assertSame(['exterior'], $effects->firstWhere('slug', 'for-sale-drop')['sceneTypes']);
@@ -61,8 +61,8 @@ class StudioVideoTimelineTest extends TestCase
         $bunny = StudioVideoEffectPreset::where('slug', 'lawn-bunny')->first();
         $this->assertFalse($bunny->enabled);
         $this->assertSame('samples/bunny.mp4', $bunny->sample_path);
-        $this->assertSame(20, StudioVideoEffectPreset::count());
-        $this->getJson('/api/studio/videos/catalog')->assertJsonCount(19, 'data.effects');
+        $this->assertSame(25, StudioVideoEffectPreset::count());
+        $this->getJson('/api/studio/videos/catalog')->assertJsonCount(24, 'data.effects');
     }
 
     public function test_valid_timeline_is_normalised(): void

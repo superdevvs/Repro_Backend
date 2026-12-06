@@ -41,6 +41,7 @@ final class TimelineValidator
             'format' => $this->oneOf($timeline, 'format', config('studio_videos.formats'), 'landscape'),
             'branding' => $this->oneOf($timeline, 'branding', config('studio_videos.branding'), 'unbranded'),
             'resolution' => $this->oneOf($timeline, 'resolution', config('studio_videos.resolutions'), '1080p'),
+            'framing' => $this->oneOf($timeline, 'framing', ClipPlanner::FRAMINGS, 'full'),
             'variants' => [],
         ];
         $variants = $timeline['variants'] ?? null;

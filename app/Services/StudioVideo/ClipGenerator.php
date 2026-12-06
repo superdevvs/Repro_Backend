@@ -38,6 +38,11 @@ class ClipGenerator
             }
             $ready = true;
             foreach (['start', 'end'] as $side) {
+                if (isset($spec[$side]['fit']) && ! $this->fitReady($workspace, $state, $spec[$side], $number)) {
+                    $ready = false;
+
+                    continue;
+                }
                 if (isset($spec[$side]['frame']) && ! $this->frameReady($workspace, $state, $spec[$side], $spec['format'], $number)) {
                     $ready = false;
                 }
@@ -78,6 +83,45 @@ class ClipGenerator
             'image_urls' => [$this->fal->uploadImage($this->photo($workspace, $side, $format), 'image/jpeg')],
             'num_images' => 1,
             'output_format' => 'jpeg',
+        ]));
+        if (! $this->finished($state, $key, $number, $model, $id)) {
+            return false;
+        }
+        $url = $this->guard($state, $key, $number, fn () => $this->fal->modelImageResult($model, $id));
+        $disk->put($path, $this->download($url, $number));
+        $state->saveRequest($key, null);
+
+        return true;
+    }
+
+    /**
+     * A reel's full-width frame: the image model extends the whole photo above and below. Photos that
+     * are already tall are left alone (decided once and remembered).
+     */
+    private function fitReady(StudioWorkspace $workspace, WorkspaceProviderState $state, array $side, int $number): bool
+    {
+        $disk = Storage::disk(config('studio_videos.disk', 'studio_videos'));
+        $path = ClipPlanner::framePath($workspace, $side['fit']['key']);
+        $key = 'fit-'.$side['fit']['key'];
+        if ($disk->exists($path) || $state->get('skip-'.$key)) {
+            return true;
+        }
+        $bytes = null;
+        if (! $state->requestId($key) && ! $state->get('submitting-'.$key)) {
+            $bytes = $this->original($workspace, $side);
+            if (! SourceFrame::needsExtending($bytes)) {
+                $state->put('skip-'.$key, true);
+
+                return true;
+            }
+        }
+        $model = (string) config('studio_videos.frame_model');
+        $id = $this->once($state, $key, $number, fn () => $this->fal->submitModel($model, [
+            'prompt' => $side['fit']['prompt'],
+            'image_urls' => [$this->fal->uploadImage(SourceFrame::whole($bytes ?? $this->original($workspace, $side)), 'image/jpeg')],
+            'num_images' => 1,
+            'output_format' => 'jpeg',
+            'aspect_ratio' => '9:16',
         ]));
         if (! $this->finished($state, $key, $number, $model, $id)) {
             return false;
@@ -145,12 +189,25 @@ class ClipGenerator
     /** The photo cut to the frame the video shows, so the clip comes back in the video's shape. */
     private function photo(StudioWorkspace $workspace, array $side, string $format): string
     {
+        if (isset($side['fit'])) {
+            $disk = Storage::disk(config('studio_videos.disk', 'studio_videos'));
+            $path = ClipPlanner::framePath($workspace, $side['fit']['key']);
+            if ($disk->exists($path)) {
+                return SourceFrame::cut($disk->get($path), $format);
+            }
+        }
+
+        return SourceFrame::cut($this->original($workspace, $side), $format, $side['crop'] ?? null);
+    }
+
+    private function original(StudioWorkspace $workspace, array $side): string
+    {
         $item = collect($workspace->media ?? [])->firstWhere('id', $side['mediaId']);
         if (! $item) {
             throw new StudioProviderException('A photo used in the video is no longer in this project. Add it back or remove it from the timeline.');
         }
 
-        return SourceFrame::cut($this->media->bytes($item), $format, $side['crop'] ?? null);
+        return $this->media->bytes($item);
     }
 
     private function download(string $url, int $number): string

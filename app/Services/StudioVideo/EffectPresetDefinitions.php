@@ -31,15 +31,17 @@ final class EffectPresetDefinitions
             'startFrame' => 'photo', 'endFrame' => 'none', 'motionPrompt' => $prompt,
             'model' => 'image-to-video', 'seconds' => 5, 'camera' => $camera,
         ];
-        $signDrop = fn (string $words) => $overlay(
-            "Add large glossy three-dimensional letters reading \"{$words}\" standing upright on the front lawn, casting soft shadows, matching the photo's light. Change nothing else.",
-            "Bold 3D letters spelling {$words} fall from above and land on the lawn with a small bounce; the house and camera stay perfectly still.",
+        // The camera is left free so it can shake on each impact.
+        $signDrop = fn (string $words) => ['camera' => 'free'] + $overlay(
+            "Add huge, chunky, heavy three-dimensional block letters reading \"{$words}\" standing upright on the lawn in front of the house, bright white faces with deep red sides, slightly sunk into the turf, with strong contact shadows that match the photo's light. The letters are large, about a third of the width of the image per word. Change nothing else.",
+            "Giant heavy 3D block letters spelling {$words} plummet fast from the sky one after another and slam into the lawn with real weight. Every impact throws up a burst of dust, soil and grass, the ground visibly jolts, and the letter bounces once and rocks before settling. The camera is fixed but shakes briefly on each impact. The house does not change.",
         );
 
         return [
             ['sky-lift-reveal', 'Sky Lift Reveal', 'exterior_vfx', ['exterior'], 'A helicopter lifts a giant white cloth away to unveil the home.', $reveal(
-                'Cover the entire house in one huge smooth white fabric sheet tied with ropes, the yard and sky unchanged.',
-                'A helicopter overhead pulls the fabric sheet up and away, revealing the house underneath; slow cinematic upward drift.',
+                'Cover the entire house in one huge smooth white fabric sheet draped over it like an unveiling, with four ropes rising from the corners of the sheet up to a helicopter hovering in the sky directly above the house. The whole helicopter is fully visible well inside the frame. The yard, trees and sky are unchanged.',
+                'The helicopter climbs straight up, pulling the white fabric sheet up off the house by its ropes. The fabric billows, lifts clear of the roof and is carried up and out of the top of the frame with the helicopter, unveiling the house exactly as in the final frame.',
+                'locked',
             )],
             ['blueprint-to-life', 'Blueprint to Life', 'exterior_vfx', ['exterior'], 'An architectural drawing fills with colour and becomes the home.', $reveal(
                 'Convert this exact photo into a blue ink architectural line drawing on cream drafting paper. Trace every edge of the house, windows, doors, roof and landscaping exactly where it is, with identical framing, perspective and composition. Do not zoom out and do not redraw the house from another angle.',
@@ -55,8 +57,17 @@ final class EffectPresetDefinitions
                 'Make it pre-dawn blue hour: deep blue sky, warm interior lights glowing, no sun.',
                 'Sunrise time-lapse: sky brightens, interior lights fade, long shadows sweep across the lawn.',
             )],
+            ['day-to-dusk', 'Day to Dusk', 'exterior_vfx', ['exterior'], 'Daylight fades to dusk and the windows light up.', $overlay(
+                'Turn this daytime photo into a twilight photo: deep blue and pink dusk sky, every window glowing with warm interior light, the porch light on. Keep the house, yard and framing exactly unchanged.',
+                'Sunset time-lapse: the sky deepens from daylight through gold to dusk, shadows lengthen and fade, and the windows light up warmly one by one.',
+            )],
+            ['snow-melt', 'Snow Melt', 'exterior_vfx', ['exterior'], 'A snow-covered home thaws into a green lawn.', $reveal(
+                'Make it deep winter: thick fresh snow covers the roof, lawn, shrubs and tree branches, and the sky is pale and overcast. Keep the house and framing exactly unchanged.',
+                'Time-lapse thaw: the snow melts away from the roof, trees and lawn, the sky clears to blue and green grass and leaves return, until the scene matches the final frame.',
+                'locked',
+            )],
             ['front-door-welcome', 'Front Door Welcome', 'exterior_vfx', ['exterior'], 'The front door swings open in welcome.', $motion(
-                'The front door slowly swings open inward, warm light spilling out; gentle push toward the entrance.', 'push-in',
+                'The front door swings all the way open inward within the first two seconds and stays open, warm light spilling out onto the steps; gentle push toward the entrance.', 'push-in',
             )],
             ['orbit-drop-in', 'Orbit Drop-In', 'exterior_vfx', ['exterior'], 'Dives from orbit straight down to the property.', $reveal(
                 'Replace the whole image with a realistic satellite photograph looking straight down from high orbit over a green inland region of towns, roads, forests and fields with scattered clouds. No house or building is shown close up.',
@@ -66,17 +77,25 @@ final class EffectPresetDefinitions
                 'Add several large colourful fireworks bursting in the sky high above and behind the house. Keep the house, lawn, lighting and framing exactly unchanged.',
                 'Firework rockets rise from far behind the house and burst high in the sky above the roof, sparkling and fading; nothing is launched from the lawn; the house and its lighting stay exactly as they are.',
             )],
+            ['balloon-release', 'Balloon Release', 'exterior_vfx', ['exterior'], 'Colourful balloons rise into the sky behind the home.', $motion(
+                'Dozens of colourful party balloons float up from behind the house and drift up into the sky, filling the upper part of the frame; the house and lawn stay exactly as they are.',
+            )],
             ['puppy-dash', 'Puppy Dash', 'exterior_vfx', ['exterior'], 'A happy puppy runs across the yard to the home.', $motion(
                 'A golden retriever puppy runs joyfully across the front yard toward the house; camera still.',
             )],
             ['lawn-bunny', 'Lawn Bunny', 'exterior_vfx', ['exterior'], 'A rabbit hops across the front lawn.', $motion(
-                'A small brown rabbit hops across the front lawn and pauses; camera still.',
+                'A brown rabbit hops across the lawn in the foreground, close to the camera and clearly visible, then pauses and looks around; camera still.',
             )],
             ['for-sale-drop', 'For Sale Drop', 'exterior_vfx', ['exterior'], '3D FOR SALE letters land on the lawn.', $signDrop('FOR SALE')],
             ['just-listed-drop', 'Just Listed Drop', 'exterior_vfx', ['exterior'], '3D JUST LISTED letters land on the lawn.', $signDrop('JUST LISTED')],
             ['open-house-drop', 'Open House Drop', 'exterior_vfx', ['exterior'], '3D OPEN HOUSE letters land on the lawn.', $signDrop('OPEN HOUSE')],
             ['sunlight-sweep', 'Sunlight Sweep', 'interior_vfx', ['interior'], 'Sunbeams and shadows glide across the room.', $motion(
                 'Warm sunlight beams move slowly across the room, window shadows sliding over floor and walls; camera still.',
+            )],
+            ['lights-on', 'Lights On', 'interior_vfx', ['interior'], 'A dark room lights up, lamp by lamp.', $reveal(
+                'Show this same room at night with every light switched off: dark, only faint blue moonlight from the window. Keep the furniture, walls and framing exactly unchanged.',
+                'The ceiling lights and lamps switch on one after another, each one brightening its part of the room, until the room is fully lit as in the final frame.',
+                'locked',
             )],
             ['furniture-glide', 'Furniture Glide-In', 'interior_vfx', ['interior'], 'Furniture slides into place on its own.', $reveal(
                 'Remove all furniture, rugs and decor from this room, leaving the empty room with identical walls, floor and windows.',
@@ -86,6 +105,9 @@ final class EffectPresetDefinitions
             ['staging-reveal', 'Staging Reveal', 'interior_vfx', ['interior'], 'An empty room furnishes itself.', $overlay(
                 'Virtually stage this empty room with tasteful modern furniture, rug and decor that fit its size and light. Keep the architecture unchanged.',
                 'Furniture and decor enter the frame and settle into place, turning the empty room into a styled one; camera still.',
+            )],
+            ['slow-glide', 'Slow Glide', 'motion', ['interior'], 'A smooth cinematic glide forward into the room.', $motion(
+                'Smooth, steady cinematic dolly forward into the room at eye level, with gentle parallax between the furniture and the walls; nothing in the room moves or changes.', 'free',
             )],
             ['gentle-breeze', 'Gentle Breeze', 'motion', ['any'], 'Trees and plants sway softly in the wind.', $motion(
                 'Trees, shrubs and tall plants sway gently in a soft breeze; everything else still; camera still.',

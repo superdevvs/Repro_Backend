@@ -91,11 +91,41 @@ class StudioVideoGenerationTest extends TestCase
         $workspace = StudioWorkspace::findOrFail($id);
         $this->assertSame('completed', $workspace->status, (string) $workspace->error);
 
-        // The photos, the generated frame and the linked pair all reach the providers as 9:16, never as the 3:2 photo.
-        $this->assertGreaterThanOrEqual(5, count($this->uploads));
+        // Each of the three photos is first extended to a full-width vertical frame: the image model gets the
+        // whole 3:2 photo and is asked for 9:16. Everything after that reaches the providers as 9:16.
+        $fits = array_values(array_filter($this->submits, fn (array $payload) => ($payload['aspect_ratio'] ?? null) === '9:16'));
+        $this->assertCount(3, $fits);
+        $this->assertStringContainsString('full width', $fits[0]['prompt']);
+        $whole = 0;
         foreach ($this->uploads as $bytes) {
             [$width, $height] = getimagesizefromstring($bytes);
+            if (abs($width / $height - 3 / 2) < 0.01) {
+                $whole++;
+
+                continue;
+            }
             $this->assertEqualsWithDelta(9 / 16, $width / $height, 0.01, "{$width}x{$height}");
+        }
+        $this->assertSame(3, $whole);
+        $this->assertGreaterThanOrEqual(8, count($this->uploads));
+    }
+
+    public function test_a_reel_set_to_fill_the_frame_cuts_the_photo_instead_of_extending_it(): void
+    {
+        $user = $this->actor();
+        $workspace = $this->workspace($user, 'portrait');
+        $timeline = $workspace->config['timeline'];
+        $this->assertSame('full', $timeline['framing']);
+        $timeline['framing'] = 'fill';
+        $this->patchJson("/api/studio/workspaces/{$workspace->id}", ['version' => $workspace->version, 'config' => ['timeline' => $timeline]])->assertOk();
+        $this->postJson("/api/studio/workspaces/{$workspace->id}/generate", ['version' => StudioWorkspace::findOrFail($workspace->id)->version, 'requestId' => 'fill'])->assertAccepted();
+        $this->runJob($workspace->id);
+        $this->assertSame('completed', StudioWorkspace::findOrFail($workspace->id)->status);
+
+        $this->assertCount(2, $this->submits);
+        foreach ($this->uploads as $bytes) {
+            [$width, $height] = getimagesizefromstring($bytes);
+            $this->assertEqualsWithDelta(9 / 16, $width / $height, 0.01);
         }
     }
 
@@ -118,7 +148,7 @@ class StudioVideoGenerationTest extends TestCase
         $this->postJson("/api/studio/workspaces/{$id}/generate", ['version' => StudioWorkspace::findOrFail($id)->version, 'requestId' => 'tall'])->assertAccepted();
         $this->runJob($id);
         $this->assertSame('completed', StudioWorkspace::findOrFail($id)->status);
-        $this->assertCount(4, $this->submits);
+        $this->assertCount(7, $this->submits);
     }
 
     public function test_an_unconfirmed_submission_stops_instead_of_paying_twice(): void
