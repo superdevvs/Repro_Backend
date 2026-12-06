@@ -1032,6 +1032,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::patch('/shoots/{shoot}/mls-video', [\App\Http\Controllers\API\ShootMlsVideoController::class, 'update']);
     Route::patch('/shoots/{shoot}/auto-delivery', \App\Http\Controllers\API\ShootAutoDeliveryController::class);
     Route::patch('/shoots/{shoot}/tour-visibility', \App\Http\Controllers\API\ShootTourVisibilityController::class);
+    require __DIR__.'/shoot-3d-plans.php';
     // Earlier clients still post the Zillow switches to their original address.
     Route::patch('/shoots/{shoot}/zillow-visibility', \App\Http\Controllers\API\ShootTourVisibilityController::class);
     Route::post('/shoots/{shoot}/media/assign-service', [\App\Http\Controllers\API\ShootMediaServiceAssignmentController::class, '__invoke']);
@@ -1603,6 +1604,9 @@ Route::prefix('public/shoots')->group(function () {
     Route::get('{shoot}/branded', [ShootPublicAssetsController::class, 'publicBranded']);
     Route::get('{shoot}/mls', [ShootPublicAssetsController::class, 'publicMls']);
     Route::get('{shoot}/g-mls', [ShootPublicAssetsController::class, 'publicGenericMls']);
+    Route::get('{shootId}/{audience}/3d-plan/{revision}', [ShootPublicAssetsController::class, 'publicPlan3d'])
+        ->whereNumber('shootId')->whereIn('audience', ['branded', 'mls', 'g-mls'])
+        ->where('revision', '[0-9a-f]{64}')->middleware('throttle:120,1,tour-3d-plan')->name('api.public.tour-3d-plan');
 });
 
 // Public tour analytics tracking (unauthenticated, rate-limited)

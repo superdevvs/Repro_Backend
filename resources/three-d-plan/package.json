@@ -1,0 +1,12 @@
+{
+  "name": "repro-floor-plan-viewer",
+  "private": true,
+  "scripts": {
+    "build": "esbuild viewer.source.js --bundle --minify --legal-comments=inline --target=es2022 --outfile=viewer.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.1",
+    "polygon-clipping": "0.15.7",
+    "three": "0.187.0"
+  }
+}

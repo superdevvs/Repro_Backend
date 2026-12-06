@@ -17,7 +17,10 @@ class PublicTourVisibility
 {
     public const CONTENT = ['video', 'matterport', 'iguide', 'cubicasa', 'zillow'];
 
+    public const PLAN_KEYS = ['show_3d_plan_on_branded', 'show_3d_plan_on_mls'];
+
     public const KEYS = [
+        ...self::PLAN_KEYS,
         'show_video_on_branded', 'show_video_on_mls',
         'show_matterport_on_branded', 'show_matterport_on_mls',
         'show_iguide_on_branded', 'show_iguide_on_mls',
@@ -51,12 +54,12 @@ class PublicTourVisibility
 
     private const EMBED_SOURCES = ['branded' => ['url', 'branded', 'branded_embed'], 'mls' => ['mls', 'mls_embed']];
 
-    /** @return array<string, bool> every switch, defaulting to shown */
+    /** @return array<string, bool> */
     public function visibility(array $links): array
     {
         $settings = [];
         foreach (self::KEYS as $key) {
-            $settings[$key] = ($links[$key] ?? true) !== false;
+            $settings[$key] = $this->enabled($links, $key);
         }
 
         return $settings;
@@ -64,7 +67,14 @@ class PublicTourVisibility
 
     public function isVisible(array $links, string $content, bool $branded): bool
     {
-        return ($links[self::key($content, $branded)] ?? true) !== false;
+        return $this->enabled($links, self::key($content, $branded));
+    }
+
+    private function enabled(array $links, string $key): bool
+    {
+        return in_array($key, self::PLAN_KEYS, true)
+            ? ($links[$key] ?? false) === true
+            : ($links[$key] ?? true) !== false;
     }
 
     public static function key(string $content, bool $branded): string

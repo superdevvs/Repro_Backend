@@ -46,6 +46,8 @@ return Application::configure(basePath: dirname(__DIR__))
         // their visible rules retain Monday 03:00 and Sunday 05:00 defaults.
         $schedule->command('cubicasa:resync-pending')->everyThirtyMinutes()->withoutOverlapping();
         $schedule->command('floorplans:recover-provider-assets --limit=100')->everyTenMinutes()->withoutOverlapping()->onOneServer();
+        $schedule->call(fn () => app(\App\Services\Shoots\GeneratedThreeDPlans::class)->recover())
+            ->name('shoots:3d-plan-recover')->everyFiveMinutes()->withoutOverlapping()->onOneServer();
         // Reconciliation safety net for an iGuide the photographer produces
         // hours or days after the booking, when no webhook reached us. This was
         // only ever registered in app/Console/Kernel.php, which withSchedule()

@@ -10,6 +10,7 @@ use App\Models\GoogleCalendarConnection;
 use App\Models\GoogleCalendarEventMapping;
 use App\Services\CompensationEligibilityService;
 use App\Services\GoogleCalendar\GoogleCalendarSyncDispatcher;
+use App\Services\Shoots\GeneratedThreeDPlans;
 use App\Services\Shoots\ShootDeliveryAttachments;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -20,12 +21,18 @@ class ShootObserver
     public function saved(Shoot $shoot): void
     {
         app(\App\Services\Shoots\DeliveryPlanService::class)->forgetReleasedFiles($shoot);
+        if ($shoot->wasChanged('iguide_property_id') || ($shoot->wasChanged('status') && $shoot->getRawOriginal('status') === Shoot::STATUS_IMPORT_DRAFT)) {
+            app(GeneratedThreeDPlans::class)->refreshAfterCommit((int) $shoot->id);
+        }
     }
 
     public function deleted(Shoot $shoot): void
     {
         app(\App\Services\Shoots\DeliveryPlanService::class)->forgetReleasedFiles($shoot);
         DB::afterCommit(fn () => app(ShootDeliveryAttachments::class)->removeShootFiles((int) $shoot->id));
+        if (config('shoot_3d_plans.enabled') || is_dir(storage_path('app/private/shoot-3d-plans/'.$shoot->id))) {
+            DB::afterCommit(fn () => app(GeneratedThreeDPlans::class)->removeShootArtifacts((int) $shoot->id));
+        }
     }
 
     public function deleting(Shoot $shoot): void

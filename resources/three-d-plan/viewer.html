@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="__PLAN_VIEWER_POLICY__">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3D Plan</title>
+<style>
+  :root {
+    color-scheme: light;
+    --ink: #17263a;
+    --muted: #53667d;
+    --line: #dfe8f1;
+    --blue: #155bd5;
+    --tint: #eaf3ff;
+    font: 14px Inter, 'Segoe UI', sans-serif;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; color: var(--ink); background: white; }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+  .app { height: 100dvh; display: grid; grid-template-rows: 66px minmax(0, 1fr); }
+  .header { display: flex; align-items: center; padding: 0 20px; border-bottom: 1px solid var(--line); }
+  .identity { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .identity > div { min-width: 0; }
+  .header h1 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: clamp(16px, 3vw, 23px); letter-spacing: -.035em; }
+  .header p { color: var(--muted); font-size: 11px; margin: 3px 0 0; }
+  .header p:empty { display: none; }
+  .model-icon { display: grid; flex: 0 0 40px; height: 40px; place-items: center; border-radius: 11px; color: var(--blue); background: var(--tint); }
+  .model-icon svg { width: 22px; height: 22px; }
+  .body { display: grid; grid-template-columns: 244px minmax(0, 1fr); min-height: 0; }
+  .sidebar {
+    min-width: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    padding: 19px 12px;
+    background: #f7f9fc;
+    border-right: 1px solid var(--line);
+  }
+  .side-title { display: flex; align-items: center; justify-content: space-between; gap: 5px; margin: 0 7px 14px; }
+  .side-title h2 { margin: 0; font-size: 15px; }
+  .side-title span { padding: 4px 7px; border-radius: 6px; background: #eaf0f7; color: #46607d; font-size: 10px; }
+  .floor-list { display: grid; gap: 6px; }
+  .floor {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 9px;
+    min-height: 49px;
+    padding: 7px;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    text-align: left;
+    background: transparent;
+  }
+  .floor:hover { background: #edf4fc; }
+  .floor.selected { color: #104dbb; background: var(--tint); border-color: #bdd8ff; }
+  .floor .level { display: grid; width: 30px; height: 30px; place-items: center; border-radius: 7px; background: #ebf0f5; color: #536a85; font-size: 11px; font-weight: 650; }
+  .floor.selected .level { background: var(--blue); color: white; }
+  .floor strong { font-size: 12px; }
+  .floor small { display: block; margin-top: 3px; font-size: 10px; color: var(--muted); }
+  .floor .arrow { color: var(--blue); }
+  #pilot-source { display: grid; gap: 10px; margin-top: auto; padding: 14px 7px 0; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; line-height: 1.45; }
+  #pilot-source b { display: block; margin-bottom: 2px; color: #273d58; }
+  #pilot-source .pilot-estimate { border-left: 2px solid #d99e52; padding-left: 8px; }
+  .main { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
+  .viewport {
+    min-height: 0;
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    background:
+      radial-gradient(circle at 1px 1px, #b4c7df8a 1px, transparent 1.2px) 0 0 / 20px 20px,
+      radial-gradient(ellipse at 51% 44%, white, #f0f5fd 67%, #ecf2fa);
+  }
+  #stage, #labels { position: absolute; inset: 0; }
+  #stage canvas { display: block; touch-action: none; cursor: grab; }
+  #stage canvas:active { cursor: grabbing; }
+  #labels { z-index: 1; overflow: hidden; pointer-events: none; }
+  #labels.layers-hidden { visibility: hidden; }
+  .pilot-room-label {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    max-width: 125px;
+    padding: 1px 2px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    text-align: center;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    color: #23374f;
+    font-size: 9.5px;
+    font-weight: 690;
+    line-height: 1.1;
+    text-shadow: 0 1px 1px white, 0 -1px 2px #f7faff, 1px 0 2px #f7faff;
+  }
+  .pilot-room-dim { display: block; margin-top: 2px; font-size: 8.5px; font-weight: 500; letter-spacing: 0; text-transform: none; color: #53667d; }
+  #pilot-notice { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; padding: 18px; color: var(--muted); text-align: center; pointer-events: none; }
+  .segmented, .zoom, .layer-control, .pilot-layer-menu {
+    background: white;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    box-shadow: 0 4px 16px #18395b14;
+  }
+  .segmented { position: absolute; z-index: 3; top: 16px; left: 16px; display: flex; padding: 3px; }
+  .view-btn { padding: 7px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 11px; font-weight: 650; }
+  .view-btn:hover, .view-btn.selected { background: var(--tint); color: var(--blue); }
+  .viewport-tools { position: absolute; z-index: 4; right: 16px; bottom: 16px; display: grid; gap: 5px; }
+  .zoom { display: grid; padding: 3px; }
+  .zoom button { display: grid; width: 35px; height: 33px; place-items: center; padding: 0; border: 0; border-radius: 6px; background: white; color: #345372; }
+  .zoom button + button { border-top: 1px solid #edf2f8; }
+  .layer-control { display: grid; place-items: center; width: 100%; height: 37px; color: #345372; }
+  .zoom button:hover, .layer-control:hover, .layer-control.active { background: #edf5ff; color: var(--blue); }
+  .pilot-layer-menu { position: absolute; right: calc(100% + 8px); bottom: 0; min-width: 145px; padding: 6px; font-size: 12px; }
+  .pilot-layer-menu label { display: flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 6px; white-space: nowrap; cursor: pointer; }
+  .pilot-layer-menu input { accent-color: var(--blue); }
+  .footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 37px; padding: 7px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 10px; }
+  .legend, .help { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+  .legend span { display: inline-flex; align-items: center; gap: 4px; }
+  .line { display: inline-block; width: 12px; height: 2px; border-radius: 3px; background: #23384f; }
+  .line.window { background: #258eb8; }
+  .line.door { background: #ca8137; }
+  .height-note { display: none; }
+  @media (max-width: 660px) {
+    .app { grid-template-rows: 58px minmax(0, 1fr); }
+    .header { padding: 0 10px; }
+    .identity { gap: 8px; }
+    .model-icon { flex-basis: 33px; height: 33px; border-radius: 8px; }
+    .model-icon svg { width: 18px; height: 18px; }
+    .body { grid-template-columns: 70px minmax(0, 1fr); }
+    .sidebar { padding: 8px 4px; }
+    .side-title { display: block; text-align: center; margin: 3px 0 8px; }
+    .side-title h2, .floor strong { font-size: 10px; }
+    .side-title span, .floor .level, .floor .arrow, .floor small, #pilot-source, .help { display: none; }
+    .floor { display: block; text-align: center; min-height: 44px; padding: 4px; line-height: 1.15; }
+    .floor strong { overflow-wrap: anywhere; }
+    .pilot-room-label { max-width: 69px; font-size: 8px; }
+    .pilot-room-dim { display: none; }
+    .segmented { top: 9px; left: 9px; }
+    .viewport-tools { right: 10px; bottom: 10px; }
+    .zoom button { width: 32px; height: 30px; }
+    .layer-control { height: 35px; }
+    .footer { padding: 6px 8px; }
+    .footer, .legend { gap: 4px 6px; }
+    .legend span { font-size: 9px; }
+    .line { width: 8px; }
+    .height-note { display: inline; font-size: 9px; text-align: right; }
+  }
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="position:absolute;width:0;height:0"><defs>
+<symbol id="cube" viewBox="0 0 24 24"><path d="m12 2.7 8.2 4.7v9.3L12 21.4l-8.2-4.7V7.4zM4 7.6l8 4.7 8-4.7m-8 4.7v9"/></symbol>
+<symbol id="layers-icon" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/></symbol>
+<symbol id="expand" viewBox="0 0 24 24"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4"/></symbol>
+<symbol id="chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+<symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+<symbol id="reset-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/></symbol>
+<symbol id="mouse" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="5"/><path d="M12 7v3"/></symbol>
+</defs></svg>
+<main class="app" id="app">
+<header class="header">
+  <div class="identity"><span class="model-icon"><svg aria-hidden="true"><use href="#cube"/></svg></span><div><h1 id="pilot-address">3D Plan</h1><p id="pilot-location"></p></div></div>
+
+</header>
+<div class="body">
+<aside class="sidebar"><div class="side-title"><h2>Floors</h2><span id="pilot-levels"></span></div><nav class="floor-list" id="pilot-floors" aria-label="Choose a floor"></nav><div class="area" id="pilot-source"></div></aside>
+<section class="main" aria-label="Interactive 3D plan">
+  <div class="viewport">
+    <div id="stage" aria-label="3D model of property"></div>
+    <div id="labels"></div>
+    <div id="pilot-notice" role="status">Loading floor plan…</div>
+    <div class="segmented" role="group" aria-label="Model display"><button type="button" class="view-btn selected" data-mode="wireframe" aria-pressed="true">Wireframe</button><button type="button" class="view-btn" data-mode="solid" aria-pressed="false">Solid</button></div>
+    <div class="viewport-tools">
+      <div class="zoom" role="group" aria-label="View controls"><button type="button" data-zoom="in" aria-label="Zoom in"><svg aria-hidden="true"><use href="#plus"/></svg></button><button type="button" data-zoom="out" aria-label="Zoom out"><svg aria-hidden="true"><use href="#minus"/></svg></button><button type="button" id="reset" aria-label="Reset view"><svg aria-hidden="true"><use href="#reset-icon"/></svg></button></div>
+      <button type="button" class="layer-control" id="pilot-layer-button" aria-label="Layers" aria-expanded="false" aria-controls="pilot-layer-menu" title="Layers"><svg aria-hidden="true"><use href="#layers-icon"/></svg></button>
+      <div id="pilot-layer-menu" class="pilot-layer-menu" role="group" aria-label="Visible layers" hidden>
+        <label><input id="pilot-label-layer" type="checkbox" checked>Room labels</label>
+        <label><input id="pilot-detail-layer" type="checkbox" checked>Floor details</label>
+      </div>
+
+    </div>
+
+  </div>
+  <footer class="footer"><div class="legend" aria-label="Plan legend"><span><i class="line"></i>Walls</span><span id="window-key"><i class="line window"></i>Windows</span><span id="door-key"><i class="line door"></i>Doors</span></div><span class="height-note" id="height-note" hidden>Estimated heights</span><div class="help"><svg aria-hidden="true"><use href="#mouse"/></svg>Drag to rotate · Scroll to zoom</div></footer>
+</section>
+</div></main>
+<script id="pilot-model" type="application/json">__PLAN_MODEL_JSON__</script>
+<script>__PLAN_VIEWER_SCRIPT__</script>
+</body>
+</html>

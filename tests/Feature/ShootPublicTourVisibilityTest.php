@@ -6,8 +6,10 @@ use App\Jobs\NotifyShootDeliveryUpdate;
 use App\Models\Service;
 use App\Models\Shoot;
 use App\Models\ShootFile;
+use App\Models\ShootThreeDPlan;
 use App\Models\User;
 use App\Services\Shoots\DeliveryPlanService;
+use App\Services\Shoots\GeneratedThreeDPlans;
 use App\Services\Shoots\PublicTourVisibility;
 use App\Services\Shoots\ShootGuestTours;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -291,6 +293,53 @@ class ShootPublicTourVisibilityTest extends TestCase
 
         $this->patchJson('/api/shoots/'.$shoot->id.'/tour-visibility', ['show_matterport_on_branded' => true])->assertOk();
         $this->assertContains(self::MATTERPORT, $tours());
+    }
+
+    public function test_3d_plans_opt_in_per_audience_and_recheck_previous_viewer_urls(): void
+    {
+        [$shoot, $client, $staff] = $this->deliveredShoot(['iguide_branded' => self::IGUIDE]);
+        $file = $this->file($shoot, $staff, [
+            'filename' => 'floorplan.pdf', 'mime_type' => 'application/pdf', 'file_type' => 'application/pdf',
+            'media_type' => 'floorplan', 'path' => 'shoots/'.$shoot->id.'/floorplan.pdf',
+        ]);
+        $revision = str_repeat('f', 64);
+        $plan = new ShootThreeDPlan(['source_file_ids' => [$file->id], 'fingerprint' => $revision, 'status' => 'ready']);
+        $reader = $this->mock(GeneratedThreeDPlans::class);
+        $reader->shouldReceive('enabledFor')->andReturn(true);
+        $reader->shouldReceive('current')->andReturn($plan);
+        $reader->shouldReceive('read')->once()->with($plan)->andReturn([
+            'sourceType' => 'iguide-vector-pdf', 'defaultFloorId' => '1',
+            'floors' => [['id' => '1', 'name' => 'Main Floor']],
+        ]);
+
+        $public = '/api/public/shoots/'.$shoot->id.'/';
+        $settings = '/api/shoots/'.$shoot->id.'/tour-visibility';
+        $brandedViewer = $public.'branded/3d-plan/'.$revision;
+        $mlsViewer = $public.'mls/3d-plan/'.$revision;
+
+        $this->getJson($public.'branded')->assertOk()->assertJsonMissingPath('plan_3d');
+        $this->get($brandedViewer)->assertNotFound();
+        $this->actingAs($client)->patchJson($settings, ['show_3d_plan_on_branded' => true])->assertOk()
+            ->assertJsonPath('data.show_3d_plan_on_branded', true)->assertJsonPath('data.show_3d_plan_on_mls', false);
+        $published = $this->getJson($public.'branded')->assertOk()->assertJsonPath('plan_3d.url', $brandedViewer)
+            ->assertJsonPath('iguide_url', self::IGUIDE)->assertJsonMissingPath('tour_links.show_3d_plan_on_branded');
+        $this->getJson($public.'mls')->assertOk()->assertJsonMissingPath('plan_3d');
+        $this->get($mlsViewer)->assertNotFound();
+
+        $this->patchJson($settings, ['show_3d_plan_on_branded' => false, 'show_3d_plan_on_mls' => true])->assertOk();
+        $this->getJson($public.'branded', ['If-None-Match' => $published->headers->get('ETag')])
+            ->assertOk()->assertJsonMissingPath('plan_3d');
+        $this->get($brandedViewer)->assertNotFound();
+        $this->getJson($public.'g-mls')->assertOk()->assertJsonPath('plan_3d.url', $public.'g-mls/3d-plan/'.$revision);
+        $this->getJson($public.'mls')->assertOk()->assertJsonPath('plan_3d.url', $mlsViewer);
+        $this->get($mlsViewer)->assertOk()->assertHeader('Cache-Control', 'no-store, private')->assertSee('Main Floor');
+        $this->get($mlsViewer.'?unitId=1')->assertNotFound();
+
+        $plan->fingerprint = str_repeat('e', 64);
+        $this->get($mlsViewer)->assertNotFound();
+        $file->update(['is_hidden' => true]);
+        $this->getJson($public.'mls')->assertOk()->assertJsonMissingPath('plan_3d');
+        $this->get($public.'mls/3d-plan/'.$plan->fingerprint)->assertNotFound();
     }
 
     public function test_links_shared_outside_a_page_follow_the_switch_of_the_slot_they_were_saved_in(): void

@@ -11,12 +11,6 @@ use Illuminate\Support\Collection;
 /** An explicit guest allowlist, never the authenticated shoot presenter. */
 class ShootGuestOverview
 {
-    private const PLAN_3D_SHOOT_ID = 6044;
-
-    private const PLAN_3D_FLOORPLAN_ID = 263086;
-
-    private const PLAN_3D_PATH = 'app/private/shoots/6044/guest/3d-plan-floor-navigator-mobile.html';
-
     public function allowsFile(Shoot $shoot, ShootFile $file): bool
     {
         return (int) $file->shoot_id === (int) $shoot->id
@@ -28,30 +22,6 @@ class ShootGuestOverview
     {
         $files = $shoot->files()->with('serviceItem')->get()->filter(fn (ShootFile $file) => $this->allowsFile($shoot, $file));
         return app(DeliveryMediaOrderService::class)->applyTo($shoot, $files)->values();
-    }
-
-    public function plan3dHtml(Shoot $shoot, ?Collection $guestFiles = null): ?string
-    {
-        if ((int) $shoot->id !== self::PLAN_3D_SHOOT_ID
-            || app(ShootClientReleaseAccessService::class)->fullPaymentDownloadsLocked($shoot)) {
-            return null;
-        }
-
-        $floorplan = $guestFiles === null
-            ? $shoot->files()->with('serviceItem')->whereKey(self::PLAN_3D_FLOORPLAN_ID)->first()
-            : $guestFiles->firstWhere('id', self::PLAN_3D_FLOORPLAN_ID);
-        if (! $floorplan || app(DeliveryPlanService::class)->contentKind($floorplan) !== 'floorplan'
-            || ! $this->allowsFile($shoot, $floorplan)) {
-            return null;
-        }
-
-        $path = storage_path(self::PLAN_3D_PATH);
-        $html = is_file($path) ? @file_get_contents($path) : false;
-
-        // Verify the bytes served, including if the file changes between requests.
-        return $html !== false && hash_equals(config('shoot_guest_3d_plan.sha256'), hash('sha256', $html))
-            ? $html
-            : null;
     }
 
     public function build(ShootGuestShare $share, string $token): array
@@ -91,8 +61,19 @@ class ShootGuestOverview
             'expires_at' => $share->expires_at->toIso8601String(),
         ];
 
-        if ($this->plan3dHtml($shoot, $files) !== null) {
+        $access = app(ShootThreeDPlanAccess::class);
+        if ($access->reviewedGuestHtml($shoot, $files) !== null) {
             $payload['plan_3d'] = ['url' => route('api.guest-shares.3d-plan', ['token' => $token], false)];
+        } elseif ($generated = $access->guestPlan($shoot, $files)) {
+            if ($generated->status === 'ready') {
+                $payload['plan_3d'] = [
+                    'status' => 'ready',
+                    'url' => route('api.guest-shares.3d-plan', ['token' => $token], false),
+                    'revision' => $generated->fingerprint,
+                ];
+            } elseif (in_array($generated->status, ['queued', 'processing'], true)) {
+                $payload['plan_3d'] = ['status' => 'generating'];
+            }
         }
 
         return $payload;

@@ -30,6 +30,10 @@ class ShootTourVisibilityController extends Controller
         $saved = LockedWrite::run(fn () => DB::transaction(function () use ($shoot, $actor, $access, $visibility, $data, $settings) {
             $fresh = Shoot::query()->lockForUpdate()->findOrFail($shoot->id);
             abort_unless($access->canManageTourVisibility($fresh, $actor->fresh()), 403);
+            if (array_intersect(array_keys($settings), PublicTourVisibility::PLAN_KEYS)
+                && (isset($data['unit_id']) || $fresh->units()->exists())) {
+                throw ValidationException::withMessages(['visibility' => '3D Plans currently support single-property shoots.']);
+            }
 
             $target = isset($data['unit_id'])
                 ? $fresh->units()->lockForUpdate()->findOrFail($data['unit_id'])
