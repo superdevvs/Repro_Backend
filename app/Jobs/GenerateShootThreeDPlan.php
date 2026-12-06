@@ -5,11 +5,13 @@ namespace App\Jobs;
 use App\Services\Shoots\GeneratedThreeDPlans;
 use App\Services\Shoots\ThreeDPlanConverter;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\Cache;
 
 class GenerateShootThreeDPlan implements ShouldBeUniqueUntilProcessing, ShouldQueue
 {
@@ -33,6 +35,11 @@ class GenerateShootThreeDPlan implements ShouldBeUniqueUntilProcessing, ShouldQu
     public function uniqueId(): string
     {
         return $this->shootId.':'.$this->generationId;
+    }
+
+    public function uniqueVia(): Repository
+    {
+        return Cache::store('database');
     }
 
     public function handle(GeneratedThreeDPlans $plans, ThreeDPlanConverter $converter): void

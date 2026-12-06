@@ -4,11 +4,13 @@ namespace App\Jobs;
 
 use App\Services\Shoots\IguideThreeDArchive;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\Cache;
 use RuntimeException;
 use Throwable;
 
@@ -32,6 +34,11 @@ final class IngestIguideThreeDArchive implements ShouldBeUniqueUntilProcessing, 
     public function uniqueId(): string
     {
         return "{$this->shootId}:{$this->revision}";
+    }
+
+    public function uniqueVia(): Repository
+    {
+        return Cache::store('database');
     }
 
     public function handle(IguideThreeDArchive $archives): void

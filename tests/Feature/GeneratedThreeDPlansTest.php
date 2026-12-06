@@ -3,8 +3,11 @@
 namespace Tests\Feature;
 
 use App\Jobs\GenerateShootThreeDPlan;
+use App\Jobs\IngestIguideThreeDArchive;
 use App\Models\{Shoot, ShootFile, ShootThreeDPlan, User};
 use App\Services\Shoots\{GeneratedThreeDPlans, ThreeDPlanConverter, ThreeDPlanModel};
+use Illuminate\Bus\UniqueLock;
+use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\{Cache, DB, Queue, Storage};
 use Laravel\Sanctum\Sanctum;
@@ -21,6 +24,21 @@ class GeneratedThreeDPlansTest extends TestCase
         Storage::fake('shoot_3d_plans');
         Queue::fake();
         Cache::flush();
+    }
+
+    public function test_3d_plan_job_deduplication_uses_database_locks_instead_of_default_file_cache(): void
+    {
+        config(['cache.default' => 'file']);
+        $default = $this->mock(Repository::class, fn ($cache) => $cache->shouldNotReceive('lock'));
+        $locks = new UniqueLock($default);
+
+        foreach ([new GenerateShootThreeDPlan(42, 'generation'), new IngestIguideThreeDArchive(42, 'revision')] as $job) {
+            $this->assertTrue($locks->acquire($job));
+            $this->assertFalse($locks->acquire($job));
+            $locks->release($job);
+            $this->assertTrue($locks->acquire($job));
+            $locks->release($job);
+        }
     }
 
     private function shoot(array $overrides = []): Shoot
