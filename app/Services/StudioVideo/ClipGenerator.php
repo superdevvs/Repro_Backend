@@ -38,7 +38,7 @@ class ClipGenerator
             }
             $ready = true;
             foreach (['start', 'end'] as $side) {
-                if (isset($spec[$side]['frame']) && ! $this->frameReady($workspace, $state, $spec[$side], $number)) {
+                if (isset($spec[$side]['frame']) && ! $this->frameReady($workspace, $state, $spec[$side], $spec['format'], $number)) {
                     $ready = false;
                 }
             }
@@ -49,8 +49,8 @@ class ClipGenerator
             $model = (string) config('studio_videos.clip_model');
             $id = $this->once($state, $key, $number, fn () => $this->fal->submitModel($model, ClipPlanner::clipPayload(
                 $spec,
-                $this->reachable($workspace, $spec['start']),
-                $spec['end'] ? $this->reachable($workspace, $spec['end']) : null,
+                $this->reachable($workspace, $spec['start'], $spec['format']),
+                $spec['end'] ? $this->reachable($workspace, $spec['end'], $spec['format']) : null,
             )));
             $submitted++;
             if ($this->finished($state, $key, $number, $model, $id)) {
@@ -64,7 +64,7 @@ class ClipGenerator
         return ['done' => $completed === $total, 'total' => $total, 'submitted' => $submitted, 'completed' => $completed];
     }
 
-    private function frameReady(StudioWorkspace $workspace, WorkspaceProviderState $state, array $side, int $number): bool
+    private function frameReady(StudioWorkspace $workspace, WorkspaceProviderState $state, array $side, string $format, int $number): bool
     {
         $disk = Storage::disk(config('studio_videos.disk', 'studio_videos'));
         $path = ClipPlanner::framePath($workspace, $side['frame']['key']);
@@ -75,7 +75,7 @@ class ClipGenerator
         $model = (string) config('studio_videos.frame_model');
         $id = $this->once($state, $key, $number, fn () => $this->fal->submitModel($model, [
             'prompt' => $side['frame']['prompt'],
-            'image_urls' => [$this->fal->uploadImage($this->photo($workspace, $side['mediaId']), 'image/jpeg')],
+            'image_urls' => [$this->fal->uploadImage($this->photo($workspace, $side, $format), 'image/jpeg')],
             'num_images' => 1,
             'output_format' => 'jpeg',
         ]));
@@ -130,25 +130,27 @@ class ClipGenerator
         }
     }
 
-    private function reachable(StudioWorkspace $workspace, array $side): string
+    private function reachable(StudioWorkspace $workspace, array $side, string $format): string
     {
         if (isset($side['frame'])) {
-            $bytes = Storage::disk(config('studio_videos.disk', 'studio_videos'))->get(ClipPlanner::framePath($workspace, $side['frame']['key']));
+            // The image model may answer in a slightly different shape; cut it back to the video's.
+            $bytes = SourceFrame::cut(Storage::disk(config('studio_videos.disk', 'studio_videos'))->get(ClipPlanner::framePath($workspace, $side['frame']['key'])), $format);
         } else {
-            $bytes = $this->photo($workspace, $side['mediaId']);
+            $bytes = $this->photo($workspace, $side, $format);
         }
 
         return $this->fal->uploadImage($bytes, 'image/jpeg');
     }
 
-    private function photo(StudioWorkspace $workspace, string $mediaId): string
+    /** The photo cut to the frame the video shows, so the clip comes back in the video's shape. */
+    private function photo(StudioWorkspace $workspace, array $side, string $format): string
     {
-        $item = collect($workspace->media ?? [])->firstWhere('id', $mediaId);
+        $item = collect($workspace->media ?? [])->firstWhere('id', $side['mediaId']);
         if (! $item) {
             throw new StudioProviderException('A photo used in the video is no longer in this project. Add it back or remove it from the timeline.');
         }
 
-        return $this->media->bytes($item);
+        return SourceFrame::cut($this->media->bytes($item), $format, $side['crop'] ?? null);
     }
 
     private function download(string $url, int $number): string

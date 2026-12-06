@@ -23,6 +23,9 @@ trait StudioVideoFixtures
 
     protected array $submits = [];
 
+    /** Image bytes sent to the provider's storage, in order. */
+    protected array $uploads = [];
+
     /** What the fake moderation endpoint answers for AI Motion text. */
     protected bool $flagMotion = false;
 
@@ -68,6 +71,8 @@ trait StudioVideoFixtures
                 return Http::response(['upload_url' => 'https://upload.fal.test/put', 'file_url' => 'https://v3.fal.media/photo.jpg']);
             }
             if (str_starts_with($url, 'https://upload.fal.test')) {
+                $this->uploads[] = $request->body();
+
                 return Http::response('', 200);
             }
             if ($request->method() === 'POST' && str_starts_with($url, 'https://queue.fal.run/')) {
@@ -80,6 +85,10 @@ trait StudioVideoFixtures
             }
             if (str_contains($url, '/requests/')) {
                 return Http::response(['video' => ['url' => 'https://v3.fal.media/clip.mp4'], 'images' => [['url' => 'https://v3.fal.media/frame.jpg']]]);
+            }
+            if (str_ends_with($url, '/frame.jpg')) {
+                // The image model answers near the shape it was given, not exactly.
+                return Http::response($this->jpeg(1024, 1024), 200);
             }
             if (str_starts_with($url, 'https://v3.fal.media/')) {
                 return Http::response('fake-media-bytes', 200);
@@ -111,20 +120,27 @@ trait StudioVideoFixtures
         return $user;
     }
 
-    protected function workspace(User $user): StudioWorkspace
+    protected function jpeg(int $width, int $height): string
+    {
+        $image = imagecreatetruecolor($width, $height);
+        ob_start();
+        imagejpeg($image);
+
+        return (string) ob_get_clean();
+    }
+
+    protected function workspace(User $user, string $format = 'landscape', ?string $effect = null): StudioWorkspace
     {
         $media = [];
         foreach ([1, 2, 3] as $i) {
             $ref = "studio/uploads/100/{$user->id}/photo-{$i}.jpg";
-            $image = imagecreatetruecolor(160, 90);
-            ob_start();
-            imagejpeg($image);
-            Storage::disk('public')->put($ref, ob_get_clean());
+            // A 3:2 camera photo, as listing photos are.
+            Storage::disk('public')->put($ref, $this->jpeg(600, 400));
             $media[] = ['id' => 'm'.$i, 'mediaRef' => $ref];
         }
-        $motion = StudioVideoEffectPreset::query()->where('category', 'motion')->orderBy('sort_order')->value('slug');
+        $motion = $effect ?? StudioVideoEffectPreset::query()->where('category', 'motion')->orderBy('sort_order')->value('slug');
         $timeline = [
-            'format' => 'landscape', 'branding' => 'both', 'resolution' => '1080p',
+            'format' => $format, 'branding' => 'both', 'resolution' => '1080p',
             'variants' => [[
                 'name' => 'Video 1',
                 'clips' => [

@@ -12,7 +12,7 @@ use App\Models\StudioWorkspace;
  */
 class ClipPlanner
 {
-    public const SCHEMA = 1;
+    public const SCHEMA = 2;
 
     private const NEGATIVE = 'blurry, distorted architecture, warped lines, people, faces, text artifacts, watermark, low quality';
 
@@ -25,9 +25,10 @@ class ClipPlanner
     private const LINK_PROMPT = 'A smooth, slow, steady cinematic camera move through the same home, from the first view to the second. Real estate walkthrough, natural light, no people.';
 
     /**
-     * Specs keyed by fingerprint; start/end are {mediaId} or {mediaId, frame: {key, prompt}}.
+     * Specs keyed by fingerprint; start/end are {mediaId, crop} or {mediaId, crop, frame: {key, prompt}}.
+     * Each spec carries the video's format: clips are generated in the shape the video shows.
      *
-     * @return array<string, array{fingerprint: string, clipIds: list<string>, start: array, end: ?array, prompt: string, effect: ?string}>
+     * @return array<string, array{fingerprint: string, clipIds: list<string>, format: string, start: array, end: ?array, prompt: string, effect: ?string}>
      */
     public function plan(StudioWorkspace $workspace): array
     {
@@ -37,12 +38,13 @@ class ClipPlanner
         }
         $media = collect($workspace->media ?? [])->keyBy('id');
         $presets = StudioVideoEffectPreset::query()->get()->keyBy('slug');
+        $format = isset(SourceFrame::ASPECT[$timeline['format'] ?? null]) ? $timeline['format'] : 'landscape';
         $specs = [];
         foreach ($timeline['variants'] ?? [] as $variant) {
             $clips = array_values($variant['clips'] ?? []);
             foreach ($clips as $i => $clip) {
                 $next = $clips[$i + 1] ?? null;
-                $spec = $this->spec($clip, ! empty($clip['linkedToNext']) ? $next : null, $presets, $media->all());
+                $spec = $this->spec($clip, ! empty($clip['linkedToNext']) ? $next : null, $presets, $media->all(), $format);
                 if (! $spec) {
                     continue;
                 }
@@ -90,15 +92,16 @@ class ClipPlanner
         ], fn ($value) => $value !== null);
     }
 
-    private function spec(array $clip, ?array $next, $presets, array $media): ?array
+    private function spec(array $clip, ?array $next, $presets, array $media, string $format): ?array
     {
         $effect = $clip['effect'] ?? null;
         $source = $media[$clip['mediaId']] ?? null;
         if (! $source || ($next && ! isset($media[$next['mediaId']]))) {
             return null;
         }
-        $start = ['mediaId' => (string) $clip['mediaId']];
-        $end = $next ? ['mediaId' => (string) $next['mediaId']] : null;
+        $crop = is_array($clip['crop'] ?? null) ? $clip['crop'] : null;
+        $start = ['mediaId' => (string) $clip['mediaId'], 'crop' => $crop];
+        $end = $next ? ['mediaId' => (string) $next['mediaId'], 'crop' => is_array($next['crop'] ?? null) ? $next['crop'] : null] : null;
         $slug = null;
 
         if (is_array($effect) && isset($effect['preset'])) {
@@ -110,13 +113,13 @@ class ClipPlanner
             $recipe = $preset->recipe ?? [];
             $prompt = trim(($recipe['motionPrompt'] ?? '').(self::CAMERA[$recipe['camera'] ?? 'free'] ?? ''));
             if (($recipe['startFrame'] ?? 'photo') === 'generated') {
-                $start['frame'] = $this->frame($source, (string) $recipe['startFramePrompt']);
+                $start['frame'] = $this->frame($source, (string) $recipe['startFramePrompt'], $format, $crop);
             }
             $endFrame = $recipe['endFrame'] ?? 'none';
             if ($endFrame === 'generated') {
-                $end = ['mediaId' => (string) $clip['mediaId'], 'frame' => $this->frame($source, (string) $recipe['endFramePrompt'])];
+                $end = ['mediaId' => (string) $clip['mediaId'], 'crop' => $crop, 'frame' => $this->frame($source, (string) $recipe['endFramePrompt'], $format, $crop)];
             } elseif ($endFrame === 'photo') {
-                $end = ['mediaId' => (string) $clip['mediaId']];
+                $end = ['mediaId' => (string) $clip['mediaId'], 'crop' => $crop];
             }
         } elseif (is_array($effect) && isset($effect['prompt'])) {
             $prompt = trim((string) $effect['prompt']).' Real estate video, natural light, no people.';
@@ -126,18 +129,21 @@ class ClipPlanner
             return null;
         }
 
-        $identity = fn (array $side) => ['media' => self::identity($media[$side['mediaId']]), 'frame' => $side['frame']['key'] ?? null];
+        $identity = fn (array $side) => ['media' => self::identity($media[$side['mediaId']]), 'crop' => $side['crop'] ?? null, 'frame' => $side['frame']['key'] ?? null];
         $fingerprint = hash('sha256', json_encode([
-            'schema' => self::SCHEMA, 'model' => config('studio_videos.clip_model'), 'seconds' => (int) config('studio_videos.clip_seconds', 5),
+            'schema' => self::SCHEMA, 'model' => config('studio_videos.clip_model'), 'seconds' => (int) config('studio_videos.clip_seconds', 5), 'format' => $format,
             'start' => $identity($start), 'end' => $end ? $identity($end) : null, 'prompt' => $prompt,
         ], JSON_UNESCAPED_SLASHES));
 
-        return ['fingerprint' => $fingerprint, 'start' => $start, 'end' => $end, 'prompt' => $prompt, 'effect' => $slug];
+        return ['fingerprint' => $fingerprint, 'format' => $format, 'start' => $start, 'end' => $end, 'prompt' => $prompt, 'effect' => $slug];
     }
 
-    private function frame(array $source, string $prompt): array
+    private function frame(array $source, string $prompt, string $format, ?array $crop): array
     {
-        return ['key' => hash('sha256', json_encode(['model' => config('studio_videos.frame_model'), 'media' => self::identity($source), 'prompt' => $prompt], JSON_UNESCAPED_SLASHES)), 'prompt' => $prompt];
+        return ['key' => hash('sha256', json_encode([
+            'model' => config('studio_videos.frame_model'), 'media' => self::identity($source), 'prompt' => $prompt,
+            'format' => $format, 'crop' => $crop,
+        ], JSON_UNESCAPED_SLASHES)), 'prompt' => $prompt];
     }
 
     /** The parts of a media item that decide its pixels (not its display name or preview URL). */

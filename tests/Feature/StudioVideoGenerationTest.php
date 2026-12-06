@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Jobs\ProcessStudioVideo;
+use App\Models\StudioVideoEffectPreset;
 use App\Models\StudioVideoRender;
 use App\Models\StudioWorkspace;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -76,6 +77,48 @@ class StudioVideoGenerationTest extends TestCase
         $this->runJob($id);
         $this->assertSame('completed', StudioWorkspace::findOrFail($id)->status);
         $this->assertCount(2, $this->submits);
+    }
+
+    public function test_a_reel_generates_every_clip_and_reveal_frame_in_the_vertical_shape(): void
+    {
+        $user = $this->actor();
+        // A reveal effect: the image model makes the first frame, the clip ends on the real photo.
+        $reveal = StudioVideoEffectPreset::query()->get()
+            ->first(fn (StudioVideoEffectPreset $preset) => ($preset->recipe['startFrame'] ?? 'photo') === 'generated')->slug;
+        $id = $this->workspace($user, 'portrait', $reveal)->id;
+        $this->postJson("/api/studio/workspaces/{$id}/generate", ['version' => 1, 'requestId' => 'reel'])->assertAccepted();
+        $this->runJob($id);
+        $workspace = StudioWorkspace::findOrFail($id);
+        $this->assertSame('completed', $workspace->status, (string) $workspace->error);
+
+        // The photos, the generated frame and the linked pair all reach the providers as 9:16, never as the 3:2 photo.
+        $this->assertGreaterThanOrEqual(5, count($this->uploads));
+        foreach ($this->uploads as $bytes) {
+            [$width, $height] = getimagesizefromstring($bytes);
+            $this->assertEqualsWithDelta(9 / 16, $width / $height, 0.01, "{$width}x{$height}");
+        }
+    }
+
+    public function test_changing_the_video_shape_generates_new_clips_instead_of_reusing_the_old_shape(): void
+    {
+        $user = $this->actor();
+        $id = $this->workspace($user)->id;
+        $this->postJson("/api/studio/workspaces/{$id}/generate", ['version' => 1, 'requestId' => 'wide'])->assertAccepted();
+        $this->runJob($id);
+        $this->assertCount(2, $this->submits);
+        foreach ($this->uploads as $bytes) {
+            [$width, $height] = getimagesizefromstring($bytes);
+            $this->assertEqualsWithDelta(16 / 9, $width / $height, 0.01);
+        }
+
+        $workspace = StudioWorkspace::findOrFail($id);
+        $timeline = $workspace->config['timeline'];
+        $timeline['format'] = 'portrait';
+        $this->patchJson("/api/studio/workspaces/{$id}", ['version' => $workspace->version, 'config' => ['timeline' => $timeline]])->assertOk();
+        $this->postJson("/api/studio/workspaces/{$id}/generate", ['version' => StudioWorkspace::findOrFail($id)->version, 'requestId' => 'tall'])->assertAccepted();
+        $this->runJob($id);
+        $this->assertSame('completed', StudioWorkspace::findOrFail($id)->status);
+        $this->assertCount(4, $this->submits);
     }
 
     public function test_an_unconfirmed_submission_stops_instead_of_paying_twice(): void
