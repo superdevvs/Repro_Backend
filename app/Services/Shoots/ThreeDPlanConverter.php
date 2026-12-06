@@ -187,7 +187,9 @@ PYTHON;
             'landlock' => $this->landlockCommand($python, $directory, $arguments),
             default => throw new RuntimeException('three_d_plan_sandbox_unavailable'),
         };
-        $process = new Process($command, $directory, array_fill_keys(array_keys(array_merge(getenv(), $_ENV, $_SERVER)), false));
+        $environment = array_fill_keys(array_keys(array_merge(getenv(), $_ENV, $_SERVER)), false);
+        $environment['PYTHONDONTWRITEBYTECODE'] = '1';
+        $process = new Process($command, $directory, $environment);
         $process->setTimeout((int) config('shoot_3d_plans.timeout_seconds'));
         $process->disableOutput();
 
@@ -213,7 +215,7 @@ PYTHON;
             throw new RuntimeException('three_d_plan_sandbox_unavailable');
         }
 
-        $command = [$binary, '-I', '-S', base_path('scripts/floorplan_3d/linux_sandbox.py'), '--stage', $directory, '--dependencies', $dependencies];
+        $command = [$binary, '-I', '-B', '-S', base_path('scripts/floorplan_3d/linux_sandbox.py'), '--stage', $directory, '--dependencies', $dependencies];
 
         return array_merge($command, $arguments === ['--probe'] ? $arguments : ['--', ...$arguments]);
     }
@@ -248,7 +250,7 @@ PYTHON;
             '--ro-bind', base_path('scripts/floorplan_3d'), '/converter', '--bind', $directory, '/work', '--chdir', '/work',
             '--setenv', 'PATH', '/usr/bin', '--setenv', 'LANG', 'C.UTF-8', '--setenv', 'HOME', '/nonexistent',
             '--setenv', 'TMPDIR', '/work', '--setenv', 'PYTHONNOUSERSITE', '1', '--setenv', 'PYTHONHASHSEED', '0',
-            '--setenv', 'PYTHONDONTWRITEBYTECODE', '1', '--', $python,
+            '--setenv', 'PYTHONDONTWRITEBYTECODE', '1', '--', $python, '-B',
         ], $arguments);
     }
 

@@ -420,6 +420,7 @@ class ShootGuestShareTest extends TestCase
         $sourceTitle = '</script><script>unexpected-source-script</script>';
         $reader = $this->mock(GeneratedThreeDPlans::class);
         $reader->shouldReceive('current')->andReturn($plan);
+        $reader->shouldReceive('refreshAfterCommit')->once()->with((int) $shoot->id);
         $reader->shouldReceive('read')->once()->with($plan)->andReturn([
             'sourceType' => 'iguide-vector-pdf',
             'defaultFloorId' => '1',

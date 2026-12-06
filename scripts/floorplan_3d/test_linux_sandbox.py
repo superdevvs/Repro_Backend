@@ -25,7 +25,7 @@ class LinuxSandboxTest(unittest.TestCase):
             outside = root / 'outside.probe'
             outside.write_text('unchanged', encoding='utf-8')
 
-            command = [sys.executable, '-I', '-S', str(scripts / 'linux_sandbox.py'),
+            command = [sys.executable, '-I', '-B', '-S', str(scripts / 'linux_sandbox.py'),
                        '--stage', str(stage), '--dependencies', RUNTIME, '--probe']
             result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=False)
             self.assertEqual(result.returncode, 0, result.stderr.decode())
