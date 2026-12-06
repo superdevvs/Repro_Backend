@@ -19,9 +19,9 @@ final class EffectPresetDefinitions
 
     public static function all(): array
     {
-        $reveal = fn (string $start, string $motion) => [
+        $reveal = fn (string $start, string $motion, string $camera = 'free') => [
             'startFrame' => 'generated', 'startFramePrompt' => $start, 'endFrame' => 'photo',
-            'motionPrompt' => $motion, 'model' => 'start-end', 'seconds' => 5, 'camera' => 'free',
+            'motionPrompt' => $motion, 'model' => 'start-end', 'seconds' => 5, 'camera' => $camera,
         ];
         $overlay = fn (string $end, string $motion) => [
             'startFrame' => 'photo', 'endFrame' => 'generated', 'endFramePrompt' => $end,
@@ -41,13 +41,15 @@ final class EffectPresetDefinitions
                 'Cover the entire house in one huge smooth white fabric sheet tied with ropes, the yard and sky unchanged.',
                 'A helicopter overhead pulls the fabric sheet up and away, revealing the house underneath; slow cinematic upward drift.',
             )],
-            ['blueprint-to-life', 'Blueprint to Life', 'exterior_vfx', ['exterior'], 'An architectural drawing folds up into the finished home.', $reveal(
-                'Replace the scene with a flat blue architectural elevation drawing of this exact house on drafting paper, same framing.',
-                'The blueprint lines lift off the paper and assemble into the real three-dimensional house and garden.',
+            ['blueprint-to-life', 'Blueprint to Life', 'exterior_vfx', ['exterior'], 'An architectural drawing fills with colour and becomes the home.', $reveal(
+                'Convert this exact photo into a blue ink architectural line drawing on cream drafting paper. Trace every edge of the house, windows, doors, roof and landscaping exactly where it is, with identical framing, perspective and composition. Do not zoom out and do not redraw the house from another angle.',
+                'The blue line drawing fills in with real colour and texture, the drawn lines becoming the real house, lawn and sky in place; nothing changes position or shape.',
+                'locked',
             )],
             ['ground-up-build', 'Ground-Up Build', 'exterior_vfx', ['exterior'], 'The home rises from an empty lot, piece by piece.', $reveal(
                 'Show the same lot with no house: bare graded soil and a concrete foundation outline, same trees and sky.',
-                'Fast construction time-lapse: framing, walls, roof and windows rise until the finished house stands.',
+                'Construction time-lapse of this exact house: a timber frame rises from the foundation, then walls, siding, roof and windows are added in place until the finished house stands exactly as in the final frame; the lot and trees do not change.',
+                'locked',
             )],
             ['dawn-time-lapse', 'Dawn Time-Lapse', 'exterior_vfx', ['exterior'], 'Night turns to morning with sweeping shadows.', $reveal(
                 'Make it pre-dawn blue hour: deep blue sky, warm interior lights glowing, no sun.',
@@ -57,11 +59,12 @@ final class EffectPresetDefinitions
                 'The front door slowly swings open inward, warm light spilling out; gentle push toward the entrance.', 'push-in',
             )],
             ['orbit-drop-in', 'Orbit Drop-In', 'exterior_vfx', ['exterior'], 'Dives from orbit straight down to the property.', $reveal(
-                'A satellite view of the region from high orbit, clouds and coastline visible, centred on this neighbourhood.',
-                'Continuous high-speed descent from orbit through clouds down onto the property, settling on the final frame.',
+                'Replace the whole image with a realistic satellite photograph looking straight down from high orbit over a green inland region of towns, roads, forests and fields with scattered clouds. No house or building is shown close up.',
+                'One seamless fast camera dive from orbit straight down through the clouds toward a neighbourhood, the ground rushing closer, then levelling out in front of the house in the final frame.',
             )],
-            ['evening-fireworks', 'Evening Fireworks', 'exterior_vfx', ['exterior'], 'Fireworks burst in the sky above the home.', $motion(
-                'Colourful fireworks burst and sparkle in the sky above the house, lighting the facade; camera still.',
+            ['evening-fireworks', 'Evening Fireworks', 'exterior_vfx', ['exterior'], 'Fireworks burst in the sky above the home.', $overlay(
+                'Add several large colourful fireworks bursting in the sky high above and behind the house. Keep the house, lawn, lighting and framing exactly unchanged.',
+                'Firework rockets rise from far behind the house and burst high in the sky above the roof, sparkling and fading; nothing is launched from the lawn; the house and its lighting stay exactly as they are.',
             )],
             ['puppy-dash', 'Puppy Dash', 'exterior_vfx', ['exterior'], 'A happy puppy runs across the yard to the home.', $motion(
                 'A golden retriever puppy runs joyfully across the front yard toward the house; camera still.',
@@ -77,7 +80,8 @@ final class EffectPresetDefinitions
             )],
             ['furniture-glide', 'Furniture Glide-In', 'interior_vfx', ['interior'], 'Furniture slides into place on its own.', $reveal(
                 'Remove all furniture, rugs and decor from this room, leaving the empty room with identical walls, floor and windows.',
-                'Each piece of furniture glides smoothly into its final position one after another; camera still.',
+                'The room starts empty. Furniture slides in across the floor from outside the frame one piece at a time: the rug first, then the sofa, the chair and the table. Every piece is a solid rigid object that keeps its shape and stops exactly where it stands in the final frame.',
+                'locked',
             )],
             ['staging-reveal', 'Staging Reveal', 'interior_vfx', ['interior'], 'An empty room furnishes itself.', $overlay(
                 'Virtually stage this empty room with tasteful modern furniture, rug and decor that fit its size and light. Keep the architecture unchanged.',
@@ -86,8 +90,9 @@ final class EffectPresetDefinitions
             ['gentle-breeze', 'Gentle Breeze', 'motion', ['any'], 'Trees and plants sway softly in the wind.', $motion(
                 'Trees, shrubs and tall plants sway gently in a soft breeze; everything else still; camera still.',
             )],
-            ['live-tv', 'Live TV', 'motion', ['interior'], 'The television plays a calm nature scene.', $motion(
-                'The television screen plays a calm moving nature scene; the rest of the room is still; camera still.',
+            ['live-tv', 'Live TV', 'motion', ['interior'], 'The television plays a calm nature scene.', $overlay(
+                'Turn the television on: its screen shows a bright, vivid nature scene of a mountain lake. Change nothing else in the room.',
+                'The television switches on and plays a moving nature scene of a mountain lake with drifting clouds; the rest of the room is perfectly still.',
             )],
             ['running-tap', 'Running Tap', 'motion', ['interior'], 'Water flows from the faucet.', $motion(
                 'Clear water runs smoothly from the faucet into the sink; camera still.',
