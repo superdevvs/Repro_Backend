@@ -39,6 +39,19 @@ class ShootThreeDPlanAccess
         return $this->reviewed->html();
     }
 
+    /** @return array{revision: string, model: array}|null */
+    public function reviewedModel(Shoot $shoot): ?array
+    {
+        if ((int) $shoot->id !== ReviewedThreeDPlan::SHOOT_ID || ! $this->reviewedSourceReleased($shoot)) {
+            return null;
+        }
+
+        $html = $this->reviewed->html();
+        $model = $html === null ? null : $this->reviewed->model($html);
+
+        return $model === null ? null : ['revision' => hash('sha256', $html), 'model' => $model];
+    }
+
     /** @return array{url: string, revision: string}|null */
     public function tourDescriptor(Shoot $shoot, string $audience): ?array
     {
@@ -79,13 +92,7 @@ class ShootThreeDPlanAccess
         }
 
         if ((int) $shoot->id === ReviewedThreeDPlan::SHOOT_ID) {
-            if (! $this->reviewedSourceReleased($shoot)) {
-                return null;
-            }
-            $html = $this->reviewed->html();
-            $model = $html === null ? null : $this->reviewed->model($html);
-
-            return $model === null ? null : ['revision' => hash('sha256', $html), 'model' => $model];
+            return $this->reviewedModel($shoot);
         }
 
         $plan = $this->plans->current($shoot);

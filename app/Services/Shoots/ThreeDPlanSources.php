@@ -26,10 +26,11 @@ final class ThreeDPlanSources
         return $ids === [] || in_array((string) $shootId, array_map('strval', $ids), true);
     }
 
-    /** @return array{files: list<ShootFile>, fingerprint: string, error: ?string}|null */
+    /** @return array{files: list<ShootFile>, fingerprint: string, error: ?string, svg: ?array}|null */
     public function select(Shoot $shoot): ?array
     {
-        if (! $this->enabledFor((int) $shoot->id) || $shoot->isImportDraft() || $shoot->units()->exists()) {
+        if ((int) $shoot->id === ReviewedThreeDPlan::SHOOT_ID || ! $this->enabledFor((int) $shoot->id)
+            || $shoot->isImportDraft() || $shoot->units()->exists()) {
             return null;
         }
 
@@ -105,7 +106,7 @@ final class ThreeDPlanSources
         foreach (['pdf_imperial', 'pdf_metric'] as $key) {
             $preferred = $this->distinct($files->filter(fn (ShootFile $file) => data_get($file->metadata, 'iguide_asset_key') === $key));
             if ($preferred->count() === 1) {
-                return $this->result($shoot, [$preferred->sole()]);
+                return $this->iguideResult($shoot, $preferred->sole());
             }
             if ($preferred->count() > 1) {
                 return $this->result($shoot, $preferred->all(), 'ambiguous_source');
@@ -114,7 +115,16 @@ final class ThreeDPlanSources
 
         $files = $this->distinct($files);
 
-        return $this->result($shoot, $files->all(), $files->count() === 1 ? null : 'ambiguous_source');
+        return $files->count() === 1
+            ? $this->iguideResult($shoot, $files->sole())
+            : $this->result($shoot, $files->all(), 'ambiguous_source');
+    }
+
+    private function iguideResult(Shoot $shoot, ShootFile $pdf): array
+    {
+        $svg = $this->contentHash($pdf) !== null ? app(IguideThreeDArchive::class)->current($shoot, $pdf) : null;
+
+        return $this->result($shoot, [$pdf], svg: $svg);
     }
 
     private function distinct(Collection $files): Collection
@@ -128,7 +138,7 @@ final class ThreeDPlanSources
     }
 
     /** @param list<ShootFile> $files */
-    private function result(Shoot $shoot, array $files, ?string $error = null): array
+    private function result(Shoot $shoot, array $files, ?string $error = null, ?array $svg = null): array
     {
         if ($error === null && (int) $files[0]->file_size > (int) config('shoot_3d_plans.max_source_bytes')) {
             $error = 'source_too_large';
@@ -140,12 +150,16 @@ final class ThreeDPlanSources
             data_get($file->metadata, 'provider_identity'), $this->isPdf($file),
         ], $files);
 
+        $lineage = [self::CONVERTER_VERSION, (int) $shoot->id, $versions, $error];
+        if ($svg !== null) {
+            $lineage[] = $svg;
+        }
+
         return [
             'files' => $files,
-            'fingerprint' => hash('sha256', json_encode([
-                self::CONVERTER_VERSION, (int) $shoot->id, $versions, $error,
-            ], JSON_THROW_ON_ERROR)),
+            'fingerprint' => hash('sha256', json_encode($lineage, JSON_THROW_ON_ERROR)),
             'error' => $error,
+            'svg' => $svg,
         ];
     }
 }

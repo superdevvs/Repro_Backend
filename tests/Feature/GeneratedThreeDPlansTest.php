@@ -225,4 +225,11 @@ class GeneratedThreeDPlansTest extends TestCase
         $this->assertFalse(app(ThreeDPlanConverter::class)->verifyRuntime());
         $this->artisan('shoots:3d-plans', ['--check-worker' => true])->assertFailed();
     }
+
+    public function test_landlock_check_fails_closed_outside_an_approved_dependency_root(): void
+    {
+        config(['shoot_3d_plans.sandbox_mode' => 'landlock', 'shoot_3d_plans.python_path' => sys_get_temp_dir()]);
+
+        $this->assertFalse(app(ThreeDPlanConverter::class)->verifyRuntime());
+    }
 }

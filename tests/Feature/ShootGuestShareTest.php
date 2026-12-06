@@ -363,6 +363,53 @@ class ShootGuestShareTest extends TestCase
         }
     }
 
+    public function test_the_reviewed_plan_can_be_previewed_in_staff_and_enabled_for_tours(): void
+    {
+        [$shoot, $client, , , , , $floorplan] = $this->fixture(withPlan3d: true);
+        $shoot->update(['status' => 'delivered', 'workflow_status' => 'delivered', 'total_quote' => 0]);
+        $oldStorage = storage_path();
+        $newStorage = sys_get_temp_dir().'/reviewed-3d-plan-'.Str::random(16);
+        $this->app->useStoragePath($newStorage);
+
+        try {
+            $model = ['floors' => [[
+                'key' => '1', 'name' => 'Measured floor', 'hFt' => 8.5, 'pdfArea' => 1200,
+                'solid' => [[[[0, 0], [5, 0], [5, 5], [0, 5]]]],
+            ]]];
+            $html = '<script id="model-data" type="application/json">'.json_encode($model).'</script>'
+                .'<p>guest-only viewer shell</p>';
+            $hash = hash('sha256', $html);
+            config([
+                'shoot_guest_3d_plan.sha256' => $hash,
+                'shoot_3d_plans.enabled' => true,
+                'shoot_3d_plans.shoot_ids' => [6044],
+            ]);
+            $path = storage_path('app/private/shoots/6044/guest/3d-plan-floor-navigator-mobile.html');
+            File::ensureDirectoryExists(dirname($path));
+            File::put($path, $html);
+            $staff = '/api/shoots/6044/3d-plan';
+            $public = '/api/public/shoots/6044/branded';
+
+            $this->getJson($staff)->assertUnauthorized();
+            $this->actingAs($client)->getJson($staff)->assertOk()
+                ->assertJsonPath('data.status', 'ready')->assertJsonPath('data.revision', $hash)
+                ->assertJsonPath('data.preview_url', $staff.'/preview');
+            $this->get($staff.'/preview')->assertOk()->assertSee('Measured floor')->assertDontSee('guest-only viewer shell');
+            $this->getJson($public)->assertOk()->assertJsonMissingPath('plan_3d');
+            $this->patchJson('/api/shoots/6044/tour-visibility', ['show_3d_plan_on_branded' => true])->assertOk();
+            $this->getJson($public)->assertOk()->assertJsonPath('plan_3d.url', $public.'/3d-plan/'.$hash);
+            $this->get($public.'/3d-plan/'.$hash)->assertOk()->assertSee('Measured floor')->assertDontSee('guest-only viewer shell');
+            $this->getJson('/api/public/shoots/6044/mls')->assertOk()->assertJsonMissingPath('plan_3d');
+
+            $floorplan->update(['content_version' => 2]);
+            $this->getJson($staff)->assertOk()->assertJsonPath('data', null);
+            $this->get($public.'/3d-plan/'.$hash)->assertNotFound();
+        } finally {
+            $this->app->useStoragePath($oldStorage);
+            File::deleteDirectory($newStorage);
+        }
+    }
+
     public function test_a_generated_plan_follows_guest_verification_source_release_and_model_status(): void
     {
         [$shoot, , , $share, $token, , $floorplan] = $this->fixture(withGeneratedPlan: true);

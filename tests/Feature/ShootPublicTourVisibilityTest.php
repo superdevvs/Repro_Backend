@@ -307,6 +307,7 @@ class ShootPublicTourVisibilityTest extends TestCase
         $reader = $this->mock(GeneratedThreeDPlans::class);
         $reader->shouldReceive('enabledFor')->andReturn(true);
         $reader->shouldReceive('current')->andReturn($plan);
+        $reader->shouldReceive('refreshAfterCommit')->once()->with((int) $shoot->id);
         $reader->shouldReceive('read')->once()->with($plan)->andReturn([
             'sourceType' => 'iguide-vector-pdf', 'defaultFloorId' => '1',
             'floors' => [['id' => '1', 'name' => 'Main Floor']],

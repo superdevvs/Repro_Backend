@@ -143,9 +143,9 @@ class GeneratedThreeDPlans
             return;
         }
 
-        [$plan, $source] = $claim;
+        [$plan, $source, $svg] = $claim;
         try {
-            $result = $converter->convert($source);
+            $result = $svg === null ? $converter->convert($source) : $converter->convert($source, $svg);
             $hash = $this->store($plan, $result);
             $published = false;
             try {
@@ -242,7 +242,7 @@ class GeneratedThreeDPlans
 
         $plan->fill(['status' => ShootThreeDPlan::PROCESSING, 'error_code' => null])->save();
 
-        return [$plan, $selection['files'][0]];
+        return [$plan, $selection['files'][0], $selection['svg']];
     }
 
     private function publish(ShootThreeDPlan $plan, string $status, ?string $error, ?string $hash): bool
