@@ -304,7 +304,7 @@ class ShootGuestShareTest extends TestCase
         $this->app->useStoragePath($fixtureStorage);
 
         try {
-            $path = storage_path('app/private/shoots/6044/guest/3d-plan-floor-navigator.html');
+            $path = storage_path('app/private/shoots/6044/guest/3d-plan-floor-navigator-mobile.html');
             File::ensureDirectoryExists(dirname($path));
             $html = '<!doctype html><title>Approved 3D Plan</title>';
             config(['shoot_guest_3d_plan.sha256' => hash('sha256', $html)]);
