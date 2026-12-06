@@ -8,6 +8,7 @@ use App\Models\ShootService;
 use App\Models\User;
 use App\Models\PaymentServiceAllocation;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 /** A bounded, request-local snapshot used only while presenting one shoot-list page. */
 final class ShootListReadContext
@@ -23,6 +24,8 @@ final class ShootListReadContext
     private array $editingRequired = [];
     private array $raw = [];
     private array $edited = [];
+    private ?Collection $deliveryShoots = null;
+    private ?Collection $deliveryReceipts = null;
 
     public static function current(): ?self
     {
@@ -46,6 +49,26 @@ final class ShootListReadContext
     public function serviceItems(Shoot $shoot): ?Collection
     {
         return isset($this->shoots[$shoot->id]) ? $this->items->get($shoot->id, collect()) : null;
+    }
+
+    public function deliveryShoot(Shoot $shoot): ?Shoot
+    {
+        if (! isset($this->shoots[$shoot->id])) return null;
+        // Presentation mutates the list models. Delivery reads use unmodified
+        // root state, including the provider fields required by the planner.
+        $this->deliveryShoots ??= $shoot->newQueryWithoutScopes()
+            ->whereKey(array_keys($this->shoots))->with('photographer:id,timezone')->get()->keyBy('id');
+
+        return $this->deliveryShoots->get($shoot->id);
+    }
+
+    public function deliveryReceipts(Shoot $shoot): ?Collection
+    {
+        if (! isset($this->shoots[$shoot->id])) return null;
+        $this->deliveryReceipts ??= DB::table('shoot_delivery_receipts')->whereIn('shoot_id', array_keys($this->shoots))
+            ->whereNull('revoked_at')->orderBy('id')->get()->groupBy('shoot_id');
+
+        return $this->deliveryReceipts->get($shoot->id, collect());
     }
 
     public function requiresEditing(int|string $itemId): ?bool

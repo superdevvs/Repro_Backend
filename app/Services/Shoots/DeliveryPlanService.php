@@ -24,7 +24,9 @@ class DeliveryPlanService
     public function usesComponents(Shoot $shoot): bool
     {
         if (! $shoot->id || ! $this->ledgerExists()) return false;
-        return $this->managedCache[$shoot->id] ??= $this->hasManagedRequirements($shoot->serviceItems()->with('service.category')->get());
+        return $this->managedCache[$shoot->id] ??= $this->hasManagedRequirements(
+            ShootListReadContext::current()?->serviceItems($shoot) ?? $shoot->serviceItems()->with('service.category')->get()
+        );
     }
     /** Only the full authorized batch loader may prime this root-wide fact. */
     public function primeRequirements(Shoot $shoot, iterable $fullItems): void
@@ -77,11 +79,26 @@ class DeliveryPlanService
         if (! $actor && isset($this->readPlanCache[$shoot->id])) return $this->readPlanCache[$shoot->id];
         // Client and unit projections are not authoritative provider state.
         // Actor preflight and queued validation always read the persisted root.
-        $shoot = $shoot->fresh() ?? $shoot;
-        $items = $shoot->serviceItems()->with(['service.category', 'unit'])->get();
-        $all = $shoot->files()->get();
-        $current = app(ServiceDeliveryEligibility::class)->currentCycleFiles($shoot, $all)->keyBy('id');
-        $receipts = DB::table('shoot_delivery_receipts')->where('shoot_id', $shoot->id)->whereNull('revoked_at')->orderByDesc('id')->get();
+        $page = ! $actor ? ShootListReadContext::current() : null;
+        $root = $page?->deliveryShoot($shoot);
+        $shoot = $root ?? $shoot->fresh() ?? $shoot;
+        $items = $root
+            ? $page->serviceItems($shoot)->sortBy('id')->values()
+            : $shoot->serviceItems()->with(['service.category', 'unit'])->get();
+        $all = $root
+            ? $shoot->files()->get(['id', 'shoot_id', 'shoot_service_id', 'filename', 'stored_filename', 'file_type',
+                'mime_type', 'media_type', 'workflow_stage', 'is_hidden', 'is_extra', 'scan_status', 'flag_reason',
+                'content_version', 'metadata', 'created_at'])
+            : $shoot->files()->get();
+        $allById = $all->keyBy('id');
+        $current = app(ServiceDeliveryEligibility::class)->currentCycleFiles($shoot, $all, $items)->keyBy('id');
+        $receipts = $root
+            ? $page->deliveryReceipts($shoot)->sortByDesc('id')
+            : DB::table('shoot_delivery_receipts')->where('shoot_id', $shoot->id)->whereNull('revoked_at')->orderByDesc('id')->get();
+        $receiptsByItem = $receipts->groupBy('shoot_service_id');
+        $availableByKind = $all->groupBy(fn (ShootFile $file) => $this->contentKind($file));
+        $safeOutputByKind = $current->filter(fn (ShootFile $file) => in_array($file->workflow_stage, ['completed', 'verified'], true)
+            && $this->safe($file))->groupBy(fn (ShootFile $file) => $this->contentKind($file));
         $suspended = collect([$shoot->status, $shoot->workflow_status])->contains(fn ($state) => in_array(strtolower((string) $state), ['on_hold', 'hold_on', 'cancelled', 'canceled', 'declined', 'requested', 'import_draft'], true));
         $components = [];
         foreach ($items as $item) {
@@ -90,14 +107,14 @@ class DeliveryPlanService
             foreach (app(DeliveryComponentRequirements::class)->forItem($item) as $requirement) {
                 $kind = $requirement['kind'];
                 $componentExecution = $requirement['execution_key'] ?? $this->executionKey($shoot);
-                $files = $current->filter(fn ($file) => ((int) $file->shoot_service_id === (int) $item->id || (! $file->shoot_service_id && $items->count() === 1))
-                    && $this->contentKind($file) === $kind
-                    && in_array($file->workflow_stage, ['completed', 'verified'], true) && $this->safe($file));
-                $receipt = $receipts->first(fn ($row) => (int) $row->shoot_service_id === (int) $item->id && $row->component_key === $requirement['key']
+                $files = $safeOutputByKind->get($kind, new \Illuminate\Database\Eloquent\Collection)
+                    ->filter(fn (ShootFile $file) => (int) $file->shoot_service_id === (int) $item->id
+                        || (! $file->shoot_service_id && $items->count() === 1));
+                $receipt = $receiptsByItem->get($item->id, collect())->first(fn ($row) => $row->component_key === $requirement['key']
                     && ($row->execution_key === $componentExecution || (empty($requirement['execution_key']) && $item->workflow_status === 'delivered' && $item->delivery_status === 'delivered')));
                 $external = $this->externalEvidence($shoot, $item, $kind, $items);
                 $resolved = $cancelled || ($kind === 'legacy' && $item->workflow_status === 'delivered' && $item->delivery_status === 'delivered')
-                    || ($receipt && $this->validReceipt($receipt, $all->keyBy('id'), $external,
+                    || ($receipt && $this->validReceipt($receipt, $allById, $external,
                         $receipt->execution_key !== $componentExecution && $item->workflow_status === 'delivered' && $item->delivery_status === 'delivered' ? null : $current));
                 // A receipt approves exact file versions, not every future upload
                 // to this service. Keep old releases available while exposing the
@@ -113,8 +130,11 @@ class DeliveryPlanService
                 if (! $resolved) {
                     if ($suspended) $reasons[] = 'work_suspended';
                     if ($future) $reasons[] = 'future_appointment';
-                    if ($files->isEmpty() && $all->contains(fn ($file) => (int) $file->shoot_service_id === (int) $item->id && $this->contentKind($file) === $kind && $file->isBlockedFromDelivery())) $reasons[] = 'unsafe_scan';
-                    if ($files->isEmpty() && $items->count() > 1 && $all->contains(fn ($file) => ! $file->shoot_service_id && $this->contentKind($file) === $kind)) $reasons[] = 'unassigned_media';
+                    if ($files->isEmpty()) {
+                        $available = $availableByKind->get($kind, collect());
+                        if ($available->contains(fn ($file) => (int) $file->shoot_service_id === (int) $item->id && $file->isBlockedFromDelivery())) $reasons[] = 'unsafe_scan';
+                        if ($items->count() > 1 && $available->contains(fn ($file) => ! $file->shoot_service_id)) $reasons[] = 'unassigned_media';
+                    }
                     if ($files->isEmpty()) {
                         if ($external && ($external['readiness'] ?? null) === 'not_ready') $reasons[] = 'provider_not_ready';
                         elseif ($external && ($external['readiness'] ?? null) !== 'ready') $reasons[] = 'external_review_required';
@@ -392,7 +412,9 @@ class DeliveryPlanService
         $requirements = app(DeliveryComponentRequirements::class)->forItem($item);
         if ($requirements === []) return true;
         if (count($requirements) === 1 && $requirements[0]['kind'] === 'legacy') return $item->workflow_status === 'delivered' && $item->delivery_status === 'delivered';
-        if (! DB::table('shoot_delivery_receipts')->where('shoot_service_id', $item->id)->whereNull('revoked_at')->exists()) return false;
+        $hasReceipt = ShootListReadContext::current()?->deliveryReceipts($shoot)?->contains('shoot_service_id', $item->id)
+            ?? DB::table('shoot_delivery_receipts')->where('shoot_service_id', $item->id)->whereNull('revoked_at')->exists();
+        if (! $hasReceipt) return false;
         return collect($this->plan($shoot, null)['components'])->where('shoot_service_id', $item->id)->every(fn ($c) => $c['resolved']);
     }
 

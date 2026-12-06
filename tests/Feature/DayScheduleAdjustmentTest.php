@@ -9,6 +9,7 @@ use App\Models\Service;
 use App\Models\Shoot;
 use App\Models\User;
 use App\Services\Scheduling\ScheduleCommitGuard;
+use App\Services\Scheduling\ScheduleVisitRepository;
 use App\Services\Scheduling\TravelLocationResolver;
 use App\Services\Scheduling\TravelTimeEstimator;
 use App\Services\Shoots\ShootManagementAccess;
@@ -159,7 +160,9 @@ class DayScheduleAdjustmentTest extends TestCase
         $this->admin->update(['role' => $role]);
         $today = $this->booked(); $this->booked('2026-10-08'); $this->booked('2026-10-10');
         $query = '/api/photographer/availability/day-schedule?photographer_id='.$this->photographer->id.'&date=2026-10-09&timezone=America%2FNew_York';
-        $this->getJson($query)->assertOk()->assertJsonCount(1, 'data.bookings')->assertJsonPath('data.bookings.0.can_adjust', true);
+        $version = app(ScheduleVisitRepository::class)->fingerprint([$this->photographer->id]);
+        $this->getJson($query)->assertOk()->assertJsonCount(1, 'data.bookings')
+            ->assertJsonPath('data.bookings.0.can_adjust', true)->assertJsonPath('data.schedule_version', $version);
         Sanctum::actingAs(User::factory()->create(['role' => 'client', 'email_verification_required_at' => null]));
         $this->getJson($query)->assertOk()->assertJsonPath('data.bookings.0.label', 'Booked')->assertJsonPath('data.bookings.0.shoot_id', null)->assertJsonPath('data.bookings.0.expected_edit_version', null)->assertJsonPath('data.bookings.0.can_adjust', false);
         $this->postJson('/api/photographer/availability/feasibility', $this->payload($today))->assertForbidden();

@@ -4,16 +4,48 @@ namespace Tests\Feature;
 
 use App\Http\Resources\ShootResource;
 use App\Models\Shoot;
+use App\Models\ShootFile;
 use App\Models\User;
 use App\Services\Shoots\ShootPresenter;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Queue;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
 class ShootPresenterCapabilityParityTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_summary_skips_file_payload_and_matches_authorized_raw_list(): void
+    {
+        Queue::fake();
+        $admin = User::factory()->create(['role' => 'admin']);
+        $shoot = Shoot::factory()->create();
+        foreach ([
+            ['source.jpg', ShootFile::STAGE_TODO, false, false],
+            ['optional.jpg', ShootFile::STAGE_TODO, true, false],
+            ['required.jpg', ShootFile::STAGE_TODO, true, true],
+            ['final.jpg', ShootFile::STAGE_VERIFIED, false, false],
+        ] as [$filename, $stage, $extra, $required]) {
+            $shoot->files()->create([
+                'filename' => $filename, 'stored_filename' => $filename, 'path' => $filename,
+                'file_type' => 'image/jpeg', 'file_size' => 100, 'uploaded_by' => $admin->id,
+                'scan_status' => ShootFile::SCAN_STATUS_CLEAN, 'workflow_stage' => $stage,
+                'is_extra' => $extra, 'required_for_editing' => $required,
+            ]);
+        }
+        Sanctum::actingAs($admin);
+        $path = '/api/shoots/'.$shoot->id;
+        $raw = $this->getJson($path.'/files?type=raw')->assertOk()->json('data');
+        $legacy = $this->getJson($path)->assertOk()->assertJsonCount(4, 'data.files')->json('data');
+        $summary = $this->getJson($path.'?include_files=false')->assertOk()
+            ->assertJsonMissingPath('data.files')->assertJsonPath('data.raw_download_count', 2)->json('data');
+
+        $this->assertCount($summary['raw_download_count'], $raw);
+        $this->assertSame($legacy['media_summary'], $summary['media_summary']);
+        $this->assertSame($legacy['hero_image'], $summary['hero_image']);
+    }
 
     #[\PHPUnit\Framework\Attributes\Test]
     public function list_and_detail_presenter_payloads_share_verification_and_raw_submit_capability(): void

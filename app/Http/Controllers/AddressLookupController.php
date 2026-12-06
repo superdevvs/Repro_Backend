@@ -198,7 +198,8 @@ class AddressLookupController extends Controller
             ], 422);
         }
 
-        $coordinates = $this->addressService->geocodeAddress($validator->validated());
+        // The address and locality fallbacks share the interactive request budget.
+        $coordinates = $this->addressService->geocodeAddress($validator->validated(), ['deadline' => microtime(true) + 5]);
 
         return response()->json([
             'success' => $coordinates !== null,

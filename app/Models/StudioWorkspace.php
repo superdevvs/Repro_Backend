@@ -60,6 +60,22 @@ class StudioWorkspace extends Model
         return $config;
     }
 
+    public function presentSummary(): array
+    {
+        $media = $this->media ?? [];
+        $firstImage = collect($this->outputs ?? [])->firstWhere('kind', 'image');
+        $firstMedia = isset($media[0]) ? \App\Services\Studio\WorkspaceMediaService::withUploadPreview($media[0]) : [];
+
+        return [
+            'id' => $this->id, 'shootId' => $this->shoot_id, 'parentWorkspaceId' => $this->parent_workspace_id,
+            'name' => $this->name, 'presetId' => $this->preset_id, 'status' => $this->status,
+            'progress' => $this->generationProgress()['progress'] ?? $this->progress,
+            'mediaCount' => count($media),
+            'thumbnailUrl' => ($firstImage['url'] ?? '') ?: ($firstMedia['thumbnailUrl'] ?? null),
+            'updatedAt' => $this->updated_at?->toIso8601String(),
+        ];
+    }
+
     public function present(): array
     {
         $generation = $this->generationProgress();

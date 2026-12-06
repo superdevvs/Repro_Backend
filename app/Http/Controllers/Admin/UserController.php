@@ -45,11 +45,6 @@ class UserController extends Controller
             return response()->json(['message' => 'Unauthorized'], 403);
         }
 
-        $primarySuperAdmin = User::whereRaw('LOWER(email) = ?', [self::PRIMARY_SUPERADMIN_EMAIL])->first();
-        if ($primarySuperAdmin && $primarySuperAdmin->role === 'superadmin') {
-            $this->demoteOtherSuperAdmins($primarySuperAdmin);
-        }
-
         // Optimize: Eager load relationships and batch queries
         if ($this->isSalesRepUser($user)) {
             $users = $this->getSalesRepVisibleAccounts($user);
@@ -69,11 +64,14 @@ class UserController extends Controller
         $useLightPayload = $request->boolean('light');
         if ($useLightPayload) {
             $emptyLinks = collect();
-            $emptyCounts = collect();
             $emptyTotals = collect();
+            $activity = $request->boolean('include_shoot_activity') ? $this->directoryShootActivity($users, $user) : [];
+            $counts = collect($activity)->map(fn ($row) => (int) $row->shoot_count);
 
-            $users = $users->map(function (User $record) use ($user, $emptyLinks, $emptyCounts, $emptyTotals) {
-                return $this->presentUserForViewerOptimized($record, $user, $emptyLinks, $emptyCounts, $emptyTotals);
+            $users = $users->map(function (User $record) use ($user, $emptyLinks, $counts, $emptyTotals, $activity) {
+                $payload = $this->presentUserForViewerOptimized($record, $user, $emptyLinks, $counts, $emptyTotals);
+                if (isset($activity[$record->id])) $payload['lastShootDate'] = $activity[$record->id]->last_date;
+                return $payload;
             });
 
             return response()->json(['users' => $users]);
@@ -124,15 +122,64 @@ class UserController extends Controller
     {
         $request->validate(['search' => 'nullable|string|max:200', 'page' => 'nullable|integer|min:1', 'per_page' => 'nullable|integer|min:1|max:100']);
         $filters = $request->only(['role', 'rep', 'status']);
-        $query = app(\App\Services\Search\AccountSearchQuery::class)->forViewer($request->user(), (string) $request->query('search', ''), $filters);
+        $directory = app(\App\Services\Search\AccountSearchQuery::class);
+        $viewer = $request->user();
+        $includeDirectoryMeta = $request->boolean('include_directory_meta');
+        $query = $directory->forViewer($viewer, (string) $request->query('search', ''), $filters, $includeDirectoryMeta);
         if ($this->serviceGroupsFeatureAvailable()) $query->with('serviceGroups');
         $sorts = ['default' => 'id', 'name' => 'name', 'email' => 'email', 'company' => 'company_name', 'role' => 'role', 'accountStatus' => 'account_status'];
         $sort = $sorts[$request->query('sort', 'default')] ?? 'id';
         $direction = $request->query('direction') === 'desc' ? 'desc' : 'asc';
+        if ($includeDirectoryMeta) {
+            $query->select('users.*')->selectRaw($directory->representativeName().' AS directory_rep_name');
+            if ($sort === 'id' && $this->isSalesRepUser($viewer)) {
+                $query->orderByRaw("CASE WHEN role = 'client' THEN 0 ELSE 1 END");
+            }
+        }
         $page = $query->orderBy($sort, $direction)->orderBy('id')->paginate((int) $request->query('per_page', 16));
         $empty = collect();
-        $users = $page->getCollection()->map(fn ($record) => $this->presentUserForViewerOptimized($record, $request->user(), $empty, $empty, $empty));
-        return response()->json(['users' => $users, 'meta' => ['total' => $page->total(), 'last_page' => $page->lastPage(), 'current_page' => $page->currentPage()]]);
+        $activity = $includeDirectoryMeta ? $this->directoryShootActivity($page->getCollection(), $viewer) : [];
+        $users = $page->getCollection()->map(function ($record) use ($viewer, $empty, $activity) {
+            $payload = $this->presentUserForViewerOptimized($record, $viewer, $empty, $empty, $empty);
+            if (isset($activity[$record->id])) {
+                $payload['lastShootDate'] = $activity[$record->id]->last_date;
+                $payload['totalShoots'] = (int) $activity[$record->id]->shoot_count;
+            }
+            return $payload;
+        });
+        $meta = ['total' => $page->total(), 'last_page' => $page->lastPage(), 'current_page' => $page->currentPage()];
+        if ($includeDirectoryMeta) {
+            $directoryScope = $directory->forViewer($viewer, '', legacyDirectoryScope: true);
+            $meta['role_counts'] = (clone $directoryScope)->select('role')->selectRaw('COUNT(*) AS account_count')
+                ->groupBy('role')->pluck('account_count', 'role')->map(fn ($count) => (int) $count);
+            $meta['representatives'] = $directoryScope->toBase()->selectRaw('DISTINCT '.$directory->representativeName().' AS name')
+                ->pluck('name')->filter(fn ($name) => is_string($name) && trim($name) !== '')
+                ->map(fn ($name) => trim($name))->unique(fn ($name) => mb_strtolower($name))->values();
+        }
+
+        return response()->json(['users' => $users, 'meta' => $meta]);
+    }
+
+    private function directoryShootActivity($accounts, User $viewer): array
+    {
+        $activity = [];
+        $shoots = app(\App\Services\Shoots\ShootAuthorizationSupport::class)
+            ->scopeAccessibleShootMedia(\App\Models\Shoot::query(), $viewer);
+        $columns = ['client' => 'client_id', 'photographer' => 'photographer_id', 'editor' => 'editor_id', 'salesRep' => 'rep_id'];
+        foreach ($accounts->groupBy('role') as $role => $members) {
+            $column = $columns[$role] ?? 'created_by';
+            $keys = $column === 'created_by'
+                ? $members->flatMap(fn (User $user) => [(string) $user->id, $user->name])->unique()->values()
+                : $members->pluck('id');
+            $grouped = (clone $shoots)->whereIn($column, $keys)->toBase()
+                ->select($column)->selectRaw('MAX(COALESCE(completed_at, scheduled_date)) AS last_date, COUNT(*) AS shoot_count')
+                ->groupBy($column)->get()->keyBy($column);
+            foreach ($members as $member) {
+                $row = $grouped->get($member->id) ?? ($column === 'created_by' ? $grouped->get($member->name) : null);
+                if ($row) $activity[$member->id] = $row;
+            }
+        }
+        return $activity;
     }
 
     public function show(Request $request, $id)

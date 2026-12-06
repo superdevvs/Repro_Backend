@@ -49,6 +49,23 @@ class StudioWorkspaceLibraryTest extends TestCase
         $this->assertEqualsCanonicalizing([$photo->id, $otherPhoto->id], [$first, $second]);
     }
 
+    public function test_history_projection_preserves_cards_and_omits_workspace_state(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $workspace = $this->workspace($admin, 'listing-ready', [
+            ['id' => 'photo', 'thumbnailUrl' => '/fixture-thumb.jpg'],
+        ]);
+        Sanctum::actingAs($admin);
+
+        $this->getJson('/api/studio/workspaces?view=summary')->assertOk()
+            ->assertJsonPath('data.0.id', $workspace->id)
+            ->assertJsonPath('data.0.mediaCount', 1)
+            ->assertJsonPath('data.0.thumbnailUrl', '/fixture-thumb.jpg')
+            ->assertJsonMissingPath('data.0.media')
+            ->assertJsonMissingPath('data.0.config');
+        $this->getJson('/api/studio/workspaces/'.$workspace->id)->assertOk()->assertJsonCount(1, 'data.media');
+    }
+
     public function test_shoot_filter_finds_booked_and_multishoot_edits_but_preserves_team_scope(): void
     {
         $manager = User::factory()->create(['role' => 'editing_manager']);

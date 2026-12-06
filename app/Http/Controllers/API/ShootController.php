@@ -63,10 +63,10 @@ class ShootController extends Controller
         return $this->shootHistoryService->exportHistory($request, auth()->user());
     }
 
-    public function show($id)
+    public function show(Request $request, $id)
     {
         $shoot = Shoot::with([
-            'client', 'photographer', 'service', 'services.category', 'files', 'payments',
+            'client', 'photographer', 'service', 'services.category', 'payments',
             'dropboxFolders', 'workflowLogs.user', 'verifiedBy', 'reshootOf', 'reshootChildren',
             'rootReshootDescendants', 'rootShoot.rootReshootDescendants',
         ])->findOrFail($id);
@@ -75,7 +75,10 @@ class ShootController extends Controller
             return response()->json(['message' => 'Forbidden'], 403);
         }
 
-        $details = $this->shootPresenter->transformShoot($shoot);
+        // Import review renders the original file list inside the detail screen.
+        $includeFilePayload = $shoot->isImportDraft() || $request->boolean('include_files', true);
+        $shoot->load('files');
+        $details = $this->shootPresenter->transformShoot($shoot, includeFilePayload: $includeFilePayload);
         $attachments = app(ShootDeliveryAttachments::class);
         $actor = auth()->user();
         $details->setAttribute('has_released_delivery_attachments', ($attachments->isOwner($shoot, $actor) || $attachments->canManage($shoot, $actor))

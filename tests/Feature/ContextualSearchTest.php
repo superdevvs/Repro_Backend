@@ -148,6 +148,37 @@ class ContextualSearchTest extends TestCase
         $this->getJson('/api/admin/users/search?search=Needle&rep=unassigned')->assertOk()->assertJsonPath('meta.total', 1);
     }
 
+    public function test_account_directory_projects_role_counts_and_rep_names_without_full_directory_rows(): void
+    {
+        Sanctum::actingAs(User::factory()->create(['role' => 'admin']));
+        $rep = User::factory()->create(['role' => 'salesRep', 'name' => 'Directory Rep']);
+        $client = User::factory()->create(['role' => 'client', 'name' => 'Directory Client', 'created_by_id' => $rep->id]);
+        User::factory()->create(['role' => 'client']);
+        Shoot::withoutEvents(fn () => Shoot::factory()->create(['client_id' => $client->id, 'scheduled_date' => '2026-11-16', 'completed_at' => null]));
+
+        $this->getJson('/api/admin/users/search?search=Directory%20Client&include_directory_meta=1&per_page=1')
+            ->assertOk()
+            ->assertJsonCount(1, 'users')
+            ->assertJsonPath('users.0.directory_rep_name', 'Directory Rep')
+            ->assertJsonPath('users.0.totalShoots', 1)
+            ->assertJsonPath('meta.role_counts.client', 2)
+            ->assertJsonPath('meta.representatives.0', 'Directory Rep');
+    }
+
+    public function test_mixed_rep_directory_keeps_the_legacy_viewer_scope(): void
+    {
+        $viewer = User::factory()->create(['role' => 'admin', 'secondary_roles' => ['salesRep']]);
+        $client = User::factory()->create(['role' => 'client']);
+        User::factory()->create(['role' => 'editor']);
+        Sanctum::actingAs($viewer);
+
+        $this->getJson('/api/admin/users/search?include_directory_meta=1')
+            ->assertOk()
+            ->assertJsonCount(1, 'users')
+            ->assertJsonPath('users.0.id', $client->id)
+            ->assertJsonPath('meta.role_counts.client', 1);
+    }
+
     public function test_photo_editor_matching_cannot_reveal_hidden_client_fields(): void
     {
         $editor = User::factory()->create(['role' => 'editor', 'metadata' => ['editing_capabilities' => ['photo']]]);

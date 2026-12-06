@@ -3,7 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\{Payment, PaymentRefund, PaymentServiceAllocation, Service, Shoot, ShootFile, ShootService, User};
-use App\Services\Shoots\{ShootEditingAssignmentService, ShootListReadContext, ShootServiceItemSupport, ShootSubmissionCapabilityService};
+use App\Services\Shoots\{DeliveryPlanService, ShootEditingAssignmentService, ShootListReadContext, ShootServiceItemSupport, ShootSubmissionCapabilityService};
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\{DB, Queue};
 use Laravel\Sanctum\Sanctum;
@@ -149,6 +149,44 @@ class ShootListReadPerformanceTest extends TestCase
         $fullCard->assertJsonCount(6, 'data.0.delivery_card_media.preview_images');
         $this->assertLessThanOrEqual(count($firstQueries), count($fullQueries),
             'Linked and legacy files must share the page-local service lookup and editing requirements.');
+    }
+
+    public function test_delivery_plans_batch_receipt_queries_and_match_unbatched_reads(): void
+    {
+        Queue::fake();
+        $this->freezeTime();
+        $admin = User::factory()->create(['role' => 'admin']);
+        $service = Service::factory()->unbracketedPhoto()->create();
+        $shoots = Shoot::factory()->count(3)->create(['completed_at' => now()->subDay()]);
+        foreach ($shoots as $index => $shoot) {
+            $item = ShootService::create([
+                'shoot_id' => $shoot->id, 'service_id' => $service->id, 'quantity' => 1, 'price' => 100,
+            ]);
+            $this->file($shoot, $admin, [
+                'shoot_service_id' => $item->id, 'workflow_stage' => ShootFile::STAGE_COMPLETED,
+                'media_type' => 'edited', 'scan_status' => $index === 1 ? 'infected' : ShootFile::SCAN_STATUS_CLEAN,
+            ]);
+        }
+
+        $planner = app(DeliveryPlanService::class);
+        $read = fn () => $shoots->map(fn (Shoot $shoot) => $planner->plan($shoot, null))->all();
+        $expected = $read();
+        $planner->forgetReleasedFiles();
+
+        DB::enableQueryLog();
+        DB::flushQueryLog();
+        try {
+            $actual = ShootListReadContext::run($shoots, $read);
+            $receiptQueries = collect(DB::getQueryLog())->pluck('query')->filter(
+                fn (string $sql) => str_contains($sql, 'from "shoot_delivery_receipts"') && str_contains($sql, '"revoked_at" is null')
+            );
+        } finally {
+            DB::disableQueryLog();
+        }
+
+        $this->assertSame($expected, $actual);
+        $this->assertCount(1, $receiptQueries);
+        $this->assertStringContainsString('"shoot_id" in', $receiptQueries->first());
     }
 
     public function test_sqlite_media_lookups_use_indexes_instead_of_full_table_scans(): void
