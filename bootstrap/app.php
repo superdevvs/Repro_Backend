@@ -51,7 +51,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // A short, dedicated drain also supports hosts where installing a
         // system service requires escalated permissions.
         $schedule->command('queue:work database', [
-            '--queue' => config('shoot_3d_plans.queue'), '--stop-when-empty' => true,
+            '--queue' => config('shoot_3d_plans.queue'), '--stop-when-empty',
             '--max-jobs' => 2, '--max-time' => 150, '--timeout' => 150,
         ])->name('shoots:3d-plan-worker')->everyMinute()
             ->when(fn () => config('shoot_3d_plans.enabled') && config('shoot_3d_plans.scheduler_worker'))

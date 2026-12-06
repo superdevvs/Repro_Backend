@@ -61,6 +61,21 @@ class GeneratedThreeDPlansTest extends TestCase
             ]]], JSON_THROW_ON_ERROR);
     }
 
+    public function test_scheduler_drains_only_the_dedicated_queue_with_valid_worker_flags(): void
+    {
+        app(\Illuminate\Contracts\Console\Kernel::class)->all();
+        $event = collect(app(\Illuminate\Console\Scheduling\Schedule::class)->events())
+            ->first(fn ($event) => $event->description === 'shoots:3d-plan-worker');
+        $this->assertNotNull($event);
+        $this->assertStringContainsString('floorplan-3d', $event->command);
+        $this->assertStringContainsString('--stop-when-empty', $event->command);
+        $this->assertStringNotContainsString('--stop-when-empty=', $event->command);
+        config(['shoot_3d_plans.enabled' => false, 'shoot_3d_plans.scheduler_worker' => true]);
+        $this->assertFalse($event->filtersPass(app()));
+        config(['shoot_3d_plans.enabled' => true, 'shoot_3d_plans.scheduler_worker' => true]);
+        $this->assertTrue($event->filtersPass(app()));
+    }
+
     public function test_a_clean_scan_queues_after_commit_and_a_rolled_back_scan_does_not(): void
     {
         $shoot = $this->shoot();
