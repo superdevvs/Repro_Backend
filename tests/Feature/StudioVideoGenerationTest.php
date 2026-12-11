@@ -6,8 +6,10 @@ use App\Jobs\ProcessStudioVideo;
 use App\Models\StudioVideoEffectPreset;
 use App\Models\StudioVideoRender;
 use App\Models\StudioWorkspace;
+use App\Services\StudioVideo\VideoPricing;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Process\PendingProcess;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Queue;
 use Tests\Feature\Concerns\StudioVideoFixtures;
@@ -77,6 +79,49 @@ class StudioVideoGenerationTest extends TestCase
         $this->runJob($id);
         $this->assertSame('completed', StudioWorkspace::findOrFail($id)->status);
         $this->assertCount(2, $this->submits);
+    }
+
+    public function test_render_only_effects_use_project_references_without_an_ai_clip_charge(): void
+    {
+        $workspace = $this->workspace($this->actor());
+        $id = $workspace->id;
+        $timeline = $workspace->config['timeline'];
+        $timeline['branding'] = 'unbranded';
+        $timeline['variants'][0]['clips'] = [[
+            'id' => 'c1', 'mediaId' => 'm1', 'duration' => 6,
+            'effect' => ['preset' => 'finish-triptych', 'referenceMediaIds' => ['m2', 'm3']],
+        ]];
+        $timeline['variants'][0]['transitions'] = [];
+        $this->patchJson("/api/studio/workspaces/{$id}", ['version' => 1, 'config' => ['timeline' => $timeline]])->assertOk();
+        $quote = app(VideoPricing::class)->quote($workspace->fresh());
+        $this->assertSame(0, $quote['aiClips']);
+        $this->assertSame(0, $quote['reusedClips']);
+
+        $received = [];
+        Process::fake(function (PendingProcess $process) use (&$received) {
+            $arg = fn (string $name) => $process->command[array_search('--'.$name, $process->command, true) + 1];
+            $props = json_decode(File::get($arg('props')), true);
+            $received = [
+                'photoIds' => array_keys($props['media']),
+                'effect' => $props['variant']['clips'][0]['effect'],
+                'clipMedia' => $props['clipMedia'],
+                'assetCount' => count(File::files($arg('assets'))),
+            ];
+            File::put($arg('out'), 'fake-mp4');
+
+            return Process::result(json_encode(['ok' => true, 'frames' => 180, 'width' => 1920, 'height' => 1080]));
+        });
+
+        $this->postJson("/api/studio/workspaces/{$id}/generate", ['version' => 2, 'requestId' => 'triptych'])->assertAccepted();
+        $this->runJob($id);
+        $this->assertSame('completed', $workspace->fresh()->status);
+        $this->assertSame([
+            'photoIds' => ['m1', 'm2', 'm3'],
+            'effect' => ['preset' => 'finish-triptych', 'referenceMediaIds' => ['m2', 'm3']],
+            'clipMedia' => [],
+            'assetCount' => 3,
+        ], $received);
+        $this->assertSame([], $this->submits);
     }
 
     public function test_a_reel_generates_every_clip_and_reveal_frame_in_the_vertical_shape(): void

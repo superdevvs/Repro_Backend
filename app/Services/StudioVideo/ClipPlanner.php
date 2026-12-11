@@ -106,7 +106,7 @@ class ClipPlanner
 
         if (is_array($effect) && isset($effect['preset'])) {
             $preset = $presets[$effect['preset']] ?? null;
-            if (! $preset) {
+            if (! $preset || $preset->isRenderOnly()) {
                 return null;
             }
             $slug = $preset->slug;

@@ -10,10 +10,17 @@ class StudioVideoEffectPreset extends Model
 
     protected $casts = ['scene_types' => 'array', 'recipe' => 'array', 'enabled' => 'boolean', 'sort_order' => 'integer'];
 
-    /** Effects that already pin the clip's last frame cannot also end on the next photo. */
+    public function isRenderOnly(): bool
+    {
+        return ($this->recipe['renderMode'] ?? null) === 'render';
+    }
+
+    /** Effects with their own composition or pinned frames cannot use AI linking. */
     public function blocksLinking(): bool
     {
-        return ($this->recipe['endFrame'] ?? 'none') !== 'none';
+        return $this->isRenderOnly()
+            || ($this->recipe['blocksLinking'] ?? false)
+            || ($this->recipe['endFrame'] ?? 'none') !== 'none';
     }
 
     public function allowsScene(?string $scene): bool

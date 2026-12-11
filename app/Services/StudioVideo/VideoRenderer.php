@@ -89,8 +89,13 @@ class VideoRenderer
     private function props(StudioWorkspace $workspace, StudioVideoRender $render, array $variant, string $format, string $assets): array
     {
         $items = collect($workspace->media ?? [])->keyBy('id');
+        $mediaIds = [];
+        foreach ($variant['clips'] as $clip) {
+            $mediaIds[] = $clip['mediaId'];
+            array_push($mediaIds, ...($clip['effect']['referenceMediaIds'] ?? []));
+        }
         $media = [];
-        foreach (array_values(array_unique(array_column($variant['clips'], 'mediaId'))) as $i => $mediaId) {
+        foreach (array_values(array_unique($mediaIds)) as $i => $mediaId) {
             $item = $items[$mediaId] ?? null;
             if (! $item) {
                 throw new StudioProviderException('A photo used in the video is no longer in this project. Add it back or remove it from the timeline.');
@@ -131,8 +136,7 @@ class VideoRenderer
         $source = null;
         if (! empty($audio['trackId'])) {
             $track = StudioMusicTrack::query()->where('slug', $audio['trackId'])->where('enabled', true)->first();
-            $disk = Storage::disk('studio_audio');
-            $source = $track && $track->path && $disk->exists($track->path) ? $disk->path($track->path) : null;
+            $source = $track ? $this->audio->catalogTrackPath($track) : null;
         } elseif (! empty($audio['uploadId'])) {
             $source = $this->audio->path($workspace, (string) $audio['uploadId']);
         }

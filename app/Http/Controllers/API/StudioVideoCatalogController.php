@@ -6,14 +6,16 @@ use App\Http\Controllers\Controller;
 use App\Models\StudioAvatarTemplate;
 use App\Models\StudioMusicTrack;
 use App\Models\StudioVideoEffectPreset;
+use App\Services\Studio\WorkspaceVideoAudio;
 use App\Services\StudioVideo\TimelineValidator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 /** Listing Studio videos: what the editor may offer, and timeline preflight. */
 class StudioVideoCatalogController extends Controller
 {
-    public function index(): JsonResponse
+    public function index(WorkspaceVideoAudio $audio): JsonResponse
     {
         $this->ensureEnabled();
 
@@ -23,11 +25,17 @@ class StudioVideoCatalogController extends Controller
                 ->map(fn (StudioVideoEffectPreset $e) => [
                     'slug' => $e->slug, 'name' => $e->name, 'category' => $e->category, 'description' => $e->description,
                     'sceneTypes' => $e->scene_types, 'blocksLinking' => $e->blocksLinking(), 'hasSample' => $e->sample_path !== null,
+                    'renderMode' => $e->isRenderOnly() ? 'render' : 'ai',
+                    'sourceHint' => $e->recipe['sourceHint'] ?? null,
+                    'collection' => $e->recipe['collection'] ?? null,
+                    'illustrative' => (bool) ($e->recipe['illustrative'] ?? false),
+                    'input' => (object) ($e->recipe['input'] ?? []),
                 ])->values(),
             'music' => StudioMusicTrack::query()->where('enabled', true)->orderBy('sort_order')->get()
                 ->map(fn (StudioMusicTrack $t) => [
                     'slug' => $t->slug, 'name' => $t->name, 'mood' => $t->mood,
                     'durationSeconds' => $t->duration_seconds, 'bpm' => $t->bpm, 'beatCount' => count($t->beats ?? []),
+                    'previewUrl' => $audio->catalogTrackPath($t) ? route('studio.videos.music-preview', ['slug' => $t->slug], false) : null,
                 ])->values(),
             'avatarTemplates' => StudioAvatarTemplate::query()->where('enabled', true)->orderBy('sort_order')->get()
                 ->map(fn (StudioAvatarTemplate $t) => [
@@ -44,6 +52,23 @@ class StudioVideoCatalogController extends Controller
             'textPositions' => config('studio_videos.text_positions'),
             'creation' => ['enabled' => (bool) config('studio_videos.generation_enabled') && \App\Services\StudioVideo\VideoRenderer::configured()],
         ]]);
+    }
+
+    public function previewMusic(string $slug, WorkspaceVideoAudio $audio): BinaryFileResponse
+    {
+        $this->ensureEnabled();
+        $track = StudioMusicTrack::query()->where('slug', $slug)->where('enabled', true)->firstOrFail();
+        $path = $audio->catalogTrackPath($track);
+        abort_unless($path, 404);
+        $type = match (strtolower(pathinfo($path, PATHINFO_EXTENSION))) {
+            'mp3' => 'audio/mpeg',
+            'm4a' => 'audio/mp4',
+            'aac' => 'audio/aac',
+            'wav' => 'audio/wav',
+            'flac' => 'audio/flac',
+        };
+
+        return response()->file($path, ['Content-Type' => $type, 'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff']);
     }
 
     public function validateTimeline(Request $request, TimelineValidator $validator): JsonResponse

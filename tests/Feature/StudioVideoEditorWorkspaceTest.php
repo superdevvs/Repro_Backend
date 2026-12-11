@@ -7,6 +7,7 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -56,6 +57,39 @@ class StudioVideoEditorWorkspaceTest extends TestCase
         $bad = $this->timeline();
         $bad['variants'][0]['clips'][0]['mediaId'] = 'not-in-project';
         $this->patchJson("/api/studio/workspaces/{$id}", ['version' => 2, 'config' => ['timeline' => $bad]])->assertUnprocessable();
+    }
+
+    public function test_video_audio_uploads_can_only_be_selected_in_their_own_project(): void
+    {
+        Storage::fake('studio_audio');
+        $user = $this->actor();
+        $id = $this->postJson('/api/studio/workspaces', $this->payload($user))->assertCreated()->json('data.id');
+        $other = $this->postJson('/api/studio/workspaces', $this->payload($user))->assertCreated()->json('data.id');
+        $audio = (string) Str::uuid();
+        $outside = (string) Str::uuid();
+        $disk = Storage::disk('studio_audio');
+        foreach ([$id => $audio, $other => $outside] as $workspace => $upload) {
+            $disk->put("$workspace/$upload.m4a", 'audio fixture');
+            $disk->put("$workspace/$upload.json", json_encode(['id' => $upload, 'workspaceId' => $workspace], JSON_THROW_ON_ERROR));
+        }
+
+        $timeline = $this->timeline();
+        $timeline['variants'][0]['audio'] = ['uploadId' => $outside, 'volume' => 0.7, 'beatSync' => false, 'loop' => false];
+        $this->patchJson("/api/studio/workspaces/{$id}", ['version' => 1, 'config' => ['timeline' => $timeline]])
+            ->assertUnprocessable()->assertJsonValidationErrors('variants.0.audio.uploadId');
+
+        $timeline['variants'][0]['audio']['uploadId'] = $audio;
+        $this->patchJson("/api/studio/workspaces/{$id}", ['version' => 1, 'config' => ['timeline' => $timeline]])
+            ->assertOk()->assertJsonPath('data.config.timeline.variants.0.audio.uploadId', $audio)
+            ->assertJsonPath('data.config.timeline.variants.0.audio.volume', 0.7)
+            ->assertJsonPath('data.config.timeline.variants.0.audio.loop', false);
+        $this->deleteJson("/api/studio/workspaces/{$id}/audio/{$audio}", ['version' => 2])->assertConflict();
+        $disk->assertExists("$id/$audio.m4a");
+
+        $timeline['variants'][0]['audio'] = null;
+        $this->patchJson("/api/studio/workspaces/{$id}", ['version' => 2, 'config' => ['timeline' => $timeline]])->assertOk();
+        $this->deleteJson("/api/studio/workspaces/{$id}/audio/{$audio}", ['version' => 3])->assertOk();
+        $disk->assertMissing("$id/$audio.m4a");
     }
 
     public function test_generation_is_refused_honestly_until_rendering_ships(): void

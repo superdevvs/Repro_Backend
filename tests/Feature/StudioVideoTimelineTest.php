@@ -7,6 +7,8 @@ use App\Models\StudioVideoEffectPreset;
 use App\Models\User;
 use App\Services\StudioVideo\EffectPresetDefinitions;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -41,17 +43,47 @@ class StudioVideoTimelineTest extends TestCase
         $this->getJson('/api/studio/videos/catalog')->assertOk();
     }
 
-    public function test_catalog_lists_twenty_effects_in_three_categories_and_hides_storage_paths(): void
+    public function test_catalog_preserves_legacy_effects_and_lists_render_and_ai_recipes(): void
     {
         $response = $this->getJson('/api/studio/videos/catalog')->assertOk();
         $effects = collect($response->json('data.effects'));
-        $this->assertCount(20, $effects);
-        $this->assertSame(['exterior_vfx' => 12, 'interior_vfx' => 3, 'motion' => 5], $effects->countBy('category')->all());
+        $this->assertCount(62, $effects);
+        $this->assertSame(['exterior_vfx' => 12, 'interior_vfx' => 3, 'motion' => 5], $effects->take(20)->countBy('category')->all());
+        $this->assertCount(31, $effects->where('renderMode', 'render'));
+        $this->assertCount(31, $effects->where('renderMode', 'ai'));
+        $this->assertSame([
+            'Camera and framing' => 7, 'Outdoor living' => 7, 'Interior and atmosphere' => 7,
+            'Property details' => 7, 'Cuts and transitions' => 7, 'Creative treatments' => 7,
+        ], $effects->slice(20)->countBy('collection')->all());
+        $this->assertSame(['referenceCount' => 1, 'anchor' => 'required'], $effects->firstWhere('slug', 'floor-plan-locator')['input']);
+        $this->assertTrue($effects->firstWhere('slug', 'staging-compare')['illustrative']);
+        $this->assertTrue($effects->firstWhere('slug', 'porch-swing')['blocksLinking']);
         $this->assertTrue($effects->firstWhere('slug', 'sky-lift-reveal')['blocksLinking']);
         $this->assertFalse($effects->firstWhere('slug', 'gentle-breeze')['blocksLinking']);
         $this->assertSame(['exterior'], $effects->firstWhere('slug', 'for-sale-drop')['sceneTypes']);
         $this->assertSame('calm-cottage', $response->json('data.music.0.slug'));
         $this->assertStringNotContainsString('library/', $response->getContent());
+    }
+
+    public function test_catalog_music_preview_only_serves_available_approved_library_audio(): void
+    {
+        $disk = Storage::fake('studio_audio');
+        $url = '/api/studio/videos/music/calm-cottage/preview';
+        $this->getJson('/api/studio/videos/catalog')->assertOk()->assertJsonPath('data.music.0.previewUrl', null);
+        $this->get($url)->assertNotFound();
+
+        $track = StudioMusicTrack::where('slug', 'calm-cottage')->firstOrFail();
+        $disk->put($track->path, 'approved audio fixture');
+        $this->getJson('/api/studio/videos/catalog')->assertOk()->assertJsonPath('data.music.0.previewUrl', $url);
+        $this->get($url)->assertOk()->assertHeader('Content-Type', 'audio/mp4');
+
+        $privatePath = Str::uuid().'/'.Str::uuid().'.m4a';
+        $disk->put($privatePath, 'workspace audio fixture');
+        $track->update(['path' => $privatePath]);
+        $this->get($url)->assertNotFound();
+
+        $track->update(['path' => 'library/calm-cottage.m4a', 'enabled' => false]);
+        $this->get($url)->assertNotFound();
     }
 
     public function test_sync_keeps_staff_choices(): void
@@ -61,14 +93,15 @@ class StudioVideoTimelineTest extends TestCase
         $bunny = StudioVideoEffectPreset::where('slug', 'lawn-bunny')->first();
         $this->assertFalse($bunny->enabled);
         $this->assertSame('samples/bunny.mp4', $bunny->sample_path);
-        $this->assertSame(20, StudioVideoEffectPreset::count());
-        $this->getJson('/api/studio/videos/catalog')->assertJsonCount(19, 'data.effects');
+        $this->assertSame(62, StudioVideoEffectPreset::count());
+        $this->getJson('/api/studio/videos/catalog')->assertJsonCount(61, 'data.effects');
     }
 
     public function test_valid_timeline_is_normalised(): void
     {
         $timeline = $this->timeline();
         $timeline['variants'][0]['clips'][0]['unexpected'] = 'dropped';
+        $timeline['variants'][0]['look'] = 'luxury-editorial';
         $timeline['variants'][0]['clips'][1]['linkedToNext'] = true;
         $timeline['variants'][0]['clips'][1]['effect'] = ['preset' => 'gentle-breeze'];
         $timeline['variants'][0]['transitions'][] = ['afterClipId' => 'c2', 'type' => 'whip-pan', 'duration' => 0.5];
@@ -77,6 +110,7 @@ class StudioVideoTimelineTest extends TestCase
 
         $this->assertSame(2, $data['version']);
         $this->assertSame('portrait', $data['format']);
+        $this->assertSame('luxury-editorial', $data['variants'][0]['look']);
         $this->assertArrayNotHasKey('unexpected', $data['variants'][0]['clips'][0]);
         // A linked pair is one continuous shot, so its seam is forced to a cut.
         $this->assertEquals(['afterClipId' => 'c2', 'type' => 'cut', 'duration' => 0], $data['variants'][0]['transitions'][1]);
@@ -97,6 +131,35 @@ class StudioVideoTimelineTest extends TestCase
             ->assertJsonPath('errors', fn ($e) => str_contains($e['variants.0.clips.0.linkedToNext'][0], 'Remove this effect'));
     }
 
+    public function test_effect_options_are_validated_and_normalised_against_project_photos(): void
+    {
+        $timeline = $this->timeline();
+        $timeline['variants'][0]['clips'][0]['effect'] = [
+            'preset' => 'floor-plan-locator', 'referenceMediaIds' => ['file:2'], 'anchor' => ['x' => 0.2, 'y' => 0.7895], 'unknown' => 'drop',
+        ];
+        $this->validateTimeline($timeline)->assertOk()
+            ->assertJsonPath('data.variants.0.clips.0.effect', ['preset' => 'floor-plan-locator', 'referenceMediaIds' => ['file:2'], 'anchor' => ['x' => 0.2, 'y' => 0.79]]);
+
+        $prefix = 'variants.0.clips.0.effect.';
+        $cases = [
+            'referenceMediaIds.0' => ['preset' => 'dual-angle-split', 'referenceMediaIds' => ['file:999']],
+            'referenceMediaIds' => ['preset' => 'finish-triptych', 'referenceMediaIds' => ['file:2']],
+            'referenceMediaIds.1' => ['preset' => 'finish-triptych', 'referenceMediaIds' => ['file:2', 'file:2']],
+            'anchor' => ['preset' => 'feature-pin', 'label' => 'Tile wall'],
+            'anchor.x' => ['preset' => 'feature-pin', 'label' => 'Tile wall', 'anchor' => ['x' => 1.1, 'y' => 0.4]],
+            'label' => ['preset' => 'feature-pin', 'anchor' => ['x' => 0.1, 'y' => 0.4]],
+            'path' => ['preset' => 'lot-boundary-overlay', 'path' => [['x' => 0.2, 'y' => 0.3], ['x' => 0.7, 'y' => 0.6]]],
+        ];
+        foreach ($cases as $key => $effect) {
+            $timeline['variants'][0]['clips'][0]['effect'] = $effect;
+            $this->validateTimeline($timeline)->assertUnprocessable()->assertJsonValidationErrors($prefix.$key);
+        }
+
+        $timeline['variants'][0]['clips'][0]['effect'] = ['preset' => 'facade-push-in'];
+        $timeline['variants'][0]['clips'][0]['linkedToNext'] = true;
+        $this->validateTimeline($timeline)->assertUnprocessable()->assertJsonValidationErrors('variants.0.clips.0.linkedToNext');
+    }
+
     public function test_rejects_bad_effects_media_duration_text_and_audio(): void
     {
         $cases = [
@@ -107,6 +170,8 @@ class StudioVideoTimelineTest extends TestCase
             'variants.0.text.0.duration' => fn (&$t) => $t['variants'][0]['text'][0]['start'] = 10,
             'variants.0.text.0.style' => fn (&$t) => $t['variants'][0]['text'][0]['style'] = 'comic-sans',
             'variants.0.audio' => fn (&$t) => $t['variants'][0]['audio']['uploadId'] = 'abc',
+            'variants.0.look' => fn (&$t) => $t['variants'][0]['look'] = 'unsupported',
+            'variants.0.audio.loop' => fn (&$t) => $t['variants'][0]['audio']['loop'] = 'invalid',
             'variants.0.clips.1.id' => fn (&$t) => $t['variants'][0]['clips'][1]['id'] = 'c1',
             'variants' => fn (&$t) => $t['variants'] = array_fill(0, 4, $t['variants'][0]),
             'resolution' => fn (&$t) => $t['resolution'] = '8K',
