@@ -44,8 +44,6 @@ class ScheduleShootAction
         $scheduledAt = $this->resolveScheduleInstant($validated, $shoot);
 
         $isMultiUnit = $shoot->units()->exists();
-        $wasOnHold = in_array(strtolower((string) $shoot->status), ['hold_on', 'on_hold'], true)
-            || in_array(strtolower((string) $shoot->workflow_status), ['hold_on', 'on_hold'], true);
         $targetPhotographer = $validated['photographer_id'] ?? $shoot->photographer_id;
         $plannedServices = $this->plannedAvailabilityServices($shoot, $scheduledAt);
         if ($isMultiUnit) {
@@ -65,7 +63,7 @@ class ScheduleShootAction
             $validated, $plannedServices, $scheduledAt, $targetPhotographer ? (int) $targetPhotographer : null,
             $shoot->timezone, 'schedule'
         ), $shoot, $user);
-        $travelGuard->commit($travelPrepared, function () use ($shoot, $scheduledAt, $validated, $user, $isMultiUnit, $wasOnHold, $onlyDigitalServices, $plannedServices) {
+        $travelGuard->commit($travelPrepared, function () use ($shoot, $scheduledAt, $validated, $user, $isMultiUnit, $onlyDigitalServices, $plannedServices) {
             if ($isMultiUnit) {
                 $this->resumeUnitPlan($shoot, $scheduledAt, $validated, $user, $plannedServices);
             }
@@ -103,18 +101,6 @@ class ScheduleShootAction
                 if ($photographerId && $photographerId !== $shoot->photographer_id) {
                     $this->support->persistResolvedPhotographerAssignments($shoot, $targetServices, $user);
                     $shoot->photographer_id = $photographerId;
-                    $shoot->save();
-                }
-            }
-
-            if ($wasOnHold) {
-                $cancellationFee = 60;
-                $currentBase = $shoot->base_quote ?? 0;
-                $currentTotal = $shoot->total_quote ?? 0;
-
-                if ($currentBase >= $cancellationFee && $currentTotal >= $cancellationFee) {
-                    $shoot->base_quote = max(0, $currentBase - $cancellationFee);
-                    $shoot->total_quote = max(0, $currentTotal - $cancellationFee);
                     $shoot->save();
                 }
             }
