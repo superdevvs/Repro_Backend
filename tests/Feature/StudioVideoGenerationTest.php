@@ -87,6 +87,7 @@ class StudioVideoGenerationTest extends TestCase
         $id = $workspace->id;
         $timeline = $workspace->config['timeline'];
         $timeline['branding'] = 'unbranded';
+        $timeline['resolution'] = '720p';
         $timeline['variants'][0]['clips'] = [[
             'id' => 'c1', 'mediaId' => 'm1', 'duration' => 6,
             'effect' => ['preset' => 'finish-triptych', 'referenceMediaIds' => ['m2', 'm3']],
@@ -106,10 +107,11 @@ class StudioVideoGenerationTest extends TestCase
                 'effect' => $props['variant']['clips'][0]['effect'],
                 'clipMedia' => $props['clipMedia'],
                 'assetCount' => count(File::files($arg('assets'))),
+                'scale' => $arg('scale'),
             ];
             File::put($arg('out'), 'fake-mp4');
 
-            return Process::result(json_encode(['ok' => true, 'frames' => 180, 'width' => 1920, 'height' => 1080]));
+            return Process::result(json_encode(['ok' => true, 'frames' => 180, 'width' => 1280, 'height' => 720]));
         });
 
         $this->postJson("/api/studio/workspaces/{$id}/generate", ['version' => 2, 'requestId' => 'triptych'])->assertAccepted();
@@ -120,6 +122,7 @@ class StudioVideoGenerationTest extends TestCase
             'effect' => ['preset' => 'finish-triptych', 'referenceMediaIds' => ['m2', 'm3']],
             'clipMedia' => [],
             'assetCount' => 3,
+            'scale' => '0.6666666666666666',
         ], $received);
         $this->assertSame([], $this->submits);
     }
