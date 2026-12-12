@@ -21,6 +21,7 @@ class StudioVideoCatalogController extends Controller
 
         return response()->json(['data' => [
             'version' => TimelineValidator::VERSION,
+            'libraryVersion' => 1,
             'effects' => StudioVideoEffectPreset::query()->where('enabled', true)->orderBy('sort_order')->get()
                 ->map(fn (StudioVideoEffectPreset $e) => [
                     'slug' => $e->slug, 'name' => $e->name, 'category' => $e->category, 'description' => $e->description,
@@ -29,7 +30,7 @@ class StudioVideoCatalogController extends Controller
                     'sourceHint' => $e->recipe['sourceHint'] ?? null,
                     'collection' => $e->recipe['collection'] ?? null,
                     'illustrative' => (bool) ($e->recipe['illustrative'] ?? false),
-                    'input' => (object) ($e->recipe['input'] ?? []),
+                    'input' => ($e->recipe['input'] ?? []) ?: null,
                 ])->values(),
             'music' => StudioMusicTrack::query()->where('enabled', true)->orderBy('sort_order')->get()
                 ->map(fn (StudioMusicTrack $t) => [

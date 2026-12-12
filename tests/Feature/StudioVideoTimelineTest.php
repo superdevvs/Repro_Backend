@@ -45,7 +45,7 @@ class StudioVideoTimelineTest extends TestCase
 
     public function test_catalog_preserves_legacy_effects_and_lists_render_and_ai_recipes(): void
     {
-        $response = $this->getJson('/api/studio/videos/catalog')->assertOk();
+        $response = $this->getJson('/api/studio/videos/catalog')->assertOk()->assertJsonPath('data.libraryVersion', 1);
         $effects = collect($response->json('data.effects'));
         $this->assertCount(62, $effects);
         $this->assertSame(['exterior_vfx' => 12, 'interior_vfx' => 3, 'motion' => 5], $effects->take(20)->countBy('category')->all());
@@ -56,6 +56,8 @@ class StudioVideoTimelineTest extends TestCase
             'Property details' => 7, 'Cuts and transitions' => 7, 'Creative treatments' => 7,
         ], $effects->slice(20)->countBy('collection')->all());
         $this->assertSame(['referenceCount' => 1, 'anchor' => 'required'], $effects->firstWhere('slug', 'floor-plan-locator')['input']);
+        $this->assertNull($effects->firstWhere('slug', 'sky-lift-reveal')['input']);
+        $this->assertNull($effects->firstWhere('slug', 'cloud-shadow-pass')['input']);
         $this->assertTrue($effects->firstWhere('slug', 'staging-compare')['illustrative']);
         $this->assertTrue($effects->firstWhere('slug', 'porch-swing')['blocksLinking']);
         $this->assertTrue($effects->firstWhere('slug', 'sky-lift-reveal')['blocksLinking']);
