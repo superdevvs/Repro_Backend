@@ -12,6 +12,7 @@ use App\Models\StudioVideoEffectPreset;
  *                'none' lets the motion model finish freely. Any pinned end frame blocks linking.
  *  - model:      'start-end' (first + last frame) or 'image-to-video'.
  *  - camera:     'locked' keeps the frame still so only the subject moves.
+ *  - styles:     optional looks of the same effect (id => name + the prompts it replaces); a clip picks one.
  */
 final class EffectPresetDefinitions
 {
@@ -31,11 +32,18 @@ final class EffectPresetDefinitions
             'startFrame' => 'photo', 'endFrame' => 'none', 'motionPrompt' => $prompt,
             'model' => 'image-to-video', 'seconds' => 5, 'camera' => $camera,
         ];
-        // The camera is left free so it can shake on each impact.
-        $signDrop = fn (string $words) => ['camera' => 'free'] + $overlay(
-            "Add huge, chunky, heavy three-dimensional block letters reading \"{$words}\" standing upright on the lawn in front of the house, bright white faces with deep red sides, slightly sunk into the turf, with strong contact shadows that match the photo's light. The letters are large, about a third of the width of the image per word. Change nothing else.",
-            "Giant heavy 3D block letters spelling {$words} plummet fast from the sky one after another and slam into the lawn with real weight. Every impact throws up a burst of dust, soil and grass, the ground visibly jolts, and the letter bounces once and rocks before settling. The camera is fixed but shakes briefly on each impact. The house does not change.",
-        );
+        // Text drops come in five materials; 'solid' is the default. The camera is left free so it can shake on impact.
+        $signDrop = function (string $words) use ($overlay) {
+            $styles = [
+                'solid' => ['name' => 'Stone', 'endFramePrompt' => "Add huge chunky block letters of solid white stone with deep red sides, slightly sunk into the turf, reading \"{$words}\", standing upright low on the grass near the bottom of the image, entirely below the house, so the whole house stays fully visible above them, with contact shadows that match the photo's light. Change nothing else.", 'motionPrompt' => "Giant heavy stone block letters spelling {$words} plummet from the sky one after another and slam into the lawn with real weight. Each impact throws up dust, soil and grass and the letter rocks once before settling. The camera shakes briefly on each impact. The house does not change."],
+                'metal' => ['name' => 'Steel', 'endFramePrompt' => "Add huge thick letters of solid, opaque brushed stainless steel with polished bevelled edges (heavy metal, not glass, not transparent), reading \"{$words}\", standing upright low on the grass near the bottom of the image, entirely below the house, so the whole house stays fully visible above them, with contact shadows that match the photo's light. Change nothing else.", 'motionPrompt' => "Massive solid steel letters spelling {$words} drop straight down from the sky, each letter upright and intact, and hit the lawn with a hard metallic clang. They bounce stiffly once, ring and settle in a straight row. Sunlight glints off the metal. The camera shakes briefly on each impact. The house does not change."],
+                'rubber' => ['name' => 'Rubber', 'endFramePrompt' => "Add huge soft inflatable rubber letters in glossy bright red, rounded and bouncy, reading \"{$words}\", standing upright low on the grass near the bottom of the image, entirely below the house, so the whole house stays fully visible above them, with contact shadows that match the photo's light. Change nothing else.", 'motionPrompt' => "Big soft rubber letters spelling {$words} drop from the sky, squash flat as they hit the lawn, spring back and bounce high several times with clear squash and stretch, wobbling like jelly before they settle upright. The house does not change."],
+                'wood' => ['name' => 'Wood', 'endFramePrompt' => "Add huge letters built from chunky natural oak timber with visible grain and joinery, reading \"{$words}\", standing upright low on the grass near the bottom of the image, entirely below the house, so the whole house stays fully visible above them, with contact shadows that match the photo's light. Change nothing else.", 'motionPrompt' => "Heavy oak timber letters spelling {$words} tumble down from the sky like giant wooden blocks, land on the lawn with a deep thud, knock against each other, throw up puffs of sawdust and settle upright. The house does not change."],
+                'liquid' => ['name' => 'Water', 'endFramePrompt' => "Add huge letters made entirely of clear blue water, glossy and translucent, holding their shape with small droplets around them, reading \"{$words}\", standing upright low on the grass near the bottom of the image, entirely below the house, so the whole house stays fully visible above them, with contact shadows that match the photo's light. Change nothing else.", 'motionPrompt' => "A thick stream of clear water pours down from the sky and splashes onto the lawn. The splash rises and gathers itself into letters spelling {$words} made of rippling liquid water that hold their shape, with droplets falling away around them. The house does not change."],
+            ];
+
+            return ['camera' => 'free', 'styles' => $styles] + $overlay($styles['solid']['endFramePrompt'], $styles['solid']['motionPrompt']);
+        };
 
         return [
             ['sky-lift-reveal', 'Sky Lift Reveal', 'exterior_vfx', ['exterior'], 'A helicopter lifts a giant white cloth away to unveil the home.', $reveal(
@@ -69,9 +77,9 @@ final class EffectPresetDefinitions
             ['front-door-welcome', 'Front Door Welcome', 'exterior_vfx', ['exterior'], 'The front door swings open in welcome.', $motion(
                 'The front door swings all the way open inward within the first two seconds and stays open, warm light spilling out onto the steps; gentle push toward the entrance.', 'push-in',
             )],
-            ['orbit-drop-in', 'Orbit Drop-In', 'exterior_vfx', ['exterior'], 'Dives from orbit straight down to the property.', $reveal(
-                'Replace the whole image with a realistic satellite photograph looking straight down from high orbit over a green inland region of towns, roads, forests and fields with scattered clouds. No house or building is shown close up.',
-                'One seamless fast camera dive from orbit straight down through the clouds toward a neighbourhood, the ground rushing closer, then levelling out in front of the house in the final frame.',
+            ['orbit-drop-in', 'Orbit Drop-In', 'exterior_vfx', ['exterior'], 'A drone drops from high above the neighbourhood down to the front of the home.', $reveal(
+                'Show this same property from a drone very high above, looking almost straight down: the same house is small in the centre of the image, seen from above with its roof, lawn and driveway, surrounded by neighbouring streets, rooftops and trees. Same time of day, same sky colours and the same lighting as the photo. Photorealistic aerial photograph.',
+                'One continuous, smooth drone descent in real footage: the camera drops from high above the house, tilting up as it comes down, and settles at ground level in front of the house exactly as in the final frame. Steady speed, no cuts, no morphing, the house and its surroundings stay the same throughout.',
             )],
             ['evening-fireworks', 'Evening Fireworks', 'exterior_vfx', ['exterior'], 'Fireworks burst in the sky above the home.', $overlay(
                 'Add several large colourful fireworks bursting in the sky high above and behind the house. Keep the house, lawn, lighting and framing exactly unchanged.',
@@ -80,11 +88,11 @@ final class EffectPresetDefinitions
             ['balloon-release', 'Balloon Release', 'exterior_vfx', ['exterior'], 'Colourful balloons rise into the sky behind the home.', $motion(
                 'Dozens of colourful party balloons float up from behind the house and drift up into the sky, filling the upper part of the frame; the house and lawn stay exactly as they are.',
             )],
-            ['puppy-dash', 'Puppy Dash', 'exterior_vfx', ['exterior'], 'A happy puppy runs across the yard to the home.', $motion(
-                'A golden retriever puppy runs joyfully across the front yard toward the house; camera still.',
+            ['puppy-dash', 'Puppy Dash', 'exterior_vfx', ['exterior'], 'A happy puppy runs up across the lawn.', $motion(
+                'A golden retriever puppy bounds into the frame from the right in the foreground, close to the camera and large in the frame, runs playfully across the lawn with its ears flapping, then stops and looks at the camera with its tail wagging. Realistic fur, natural running gait, a soft shadow on the grass. The house does not change and the camera holds still.', 'free',
             )],
             ['lawn-bunny', 'Lawn Bunny', 'exterior_vfx', ['exterior'], 'A rabbit hops across the front lawn.', $motion(
-                'A brown rabbit hops across the lawn in the foreground, close to the camera and clearly visible, then pauses and looks around; camera still.',
+                'A wild cottontail rabbit sits in the grass in the foreground, close to the camera and large in the frame. It nibbles the grass, twitches its ears and nose, then takes three natural hops across the lawn, its body stretching and landing with each hop, and sits up to look around. Realistic fur and a soft shadow on the grass. The house does not change and the camera holds still.', 'free',
             )],
             ['for-sale-drop', 'For Sale Drop', 'exterior_vfx', ['exterior'], '3D FOR SALE letters land on the lawn.', $signDrop('FOR SALE')],
             ['just-listed-drop', 'Just Listed Drop', 'exterior_vfx', ['exterior'], '3D JUST LISTED letters land on the lawn.', $signDrop('JUST LISTED')],
@@ -93,13 +101,13 @@ final class EffectPresetDefinitions
                 'Warm sunlight beams move slowly across the room, window shadows sliding over floor and walls; camera still.',
             )],
             ['lights-on', 'Lights On', 'interior_vfx', ['interior'], 'A dark room lights up, lamp by lamp.', $reveal(
-                'Show this same room at night with every light switched off: dark, only faint blue moonlight from the window. Keep the furniture, walls and framing exactly unchanged.',
-                'The ceiling lights and lamps switch on one after another, each one brightening its part of the room, until the room is fully lit as in the final frame.',
+                'Show this same room at night with every light switched off: dark, only faint blue moonlight from the window. The lamps and ceiling lights are visible but off. Keep the furniture, walls and framing exactly unchanged.',
+                'The room goes from dark to lit: first the table lamps switch on, then the ceiling lights come on one after another. The room only ever gets brighter, smoothly, with no flicker and no dimming, until it is fully lit as in the final frame. Nothing else in the room moves or changes.',
                 'locked',
             )],
             ['furniture-glide', 'Furniture Glide-In', 'interior_vfx', ['interior'], 'Furniture slides into place on its own.', $reveal(
-                'Remove all furniture, rugs and decor from this room, leaving the empty room with identical walls, floor and windows.',
-                'The room starts empty. Furniture slides in across the floor from outside the frame one piece at a time: the rug first, then the sofa, the chair and the table. Every piece is a solid rigid object that keeps its shape and stops exactly where it stands in the final frame.',
+                'Make this room completely empty: remove every piece of furniture including the sofa, armchair, tables, lamps, rug, plants, television stand and wall art. Only the bare floor, walls, windows and ceiling lights remain, exactly as they are.',
+                'The room starts empty. One piece at a time, the furniture glides in smoothly across the floor from the left and right edges of the frame, as if on invisible rails, and stops precisely in place: the rug rolls out flat first, then the sofa slides in, then the armchair, then the coffee table, then the lamps and plants. Every piece is fully solid from the moment it enters the frame; nothing fades in or appears from nowhere.',
                 'locked',
             )],
             ['staging-reveal', 'Staging Reveal', 'interior_vfx', ['interior'], 'An empty room furnishes itself.', $overlay(
@@ -110,11 +118,11 @@ final class EffectPresetDefinitions
                 'Smooth, steady cinematic dolly forward into the room at eye level, with gentle parallax between the furniture and the walls; nothing in the room moves or changes.', 'free',
             )],
             ['gentle-breeze', 'Gentle Breeze', 'motion', ['any'], 'Trees and plants sway softly in the wind.', $motion(
-                'Trees, shrubs and tall plants sway gently in a soft breeze; everything else still; camera still.',
+                'A steady breeze blows through the scene: every tree sways clearly, branches bend, leaves flutter and shimmer, the shrubs rustle, the grass ripples in travelling waves and small clouds drift across the sky. The house is perfectly still and the camera holds still.', 'free',
             )],
-            ['live-tv', 'Live TV', 'motion', ['interior'], 'The television plays a calm nature scene.', $overlay(
-                'Turn the television on: its screen shows a bright, vivid nature scene of a mountain lake. Change nothing else in the room.',
-                'The television switches on and plays a moving nature scene of a mountain lake with drifting clouds; the rest of the room is perfectly still.',
+            ['live-tv', 'Live TV', 'motion', ['interior'], 'The camera moves in on the television as it plays a calm nature scene.', ['camera' => 'free'] + $overlay(
+                'Move the camera in close to the television on the wall so the television fills about half of the frame, and turn it on: its screen shows a bright, vivid nature scene of a mountain lake. Same room, same wall, same television and mantel, photorealistic.',
+                'The camera pushes in slowly and smoothly toward the television while it switches on and plays a moving nature scene of a mountain lake with drifting clouds. The room itself does not change.',
             )],
             ['running-tap', 'Running Tap', 'motion', ['interior'], 'Water flows from the faucet.', $motion(
                 'Clear water runs smoothly from the faucet into the sink; camera still.',
@@ -123,7 +131,7 @@ final class EffectPresetDefinitions
                 'Flames flicker naturally in the fireplace, casting a warm moving glow; camera still.',
             )],
             ['water-shimmer', 'Water Shimmer', 'motion', ['any'], 'Ripples move across pools and ponds.', $motion(
-                'Small ripples move across the water surface with sparkling reflections; camera still.',
+                'The pool water is alive: wind ripples travel across the whole surface, the reflections of the lights wobble and break up, bright caustic light patterns dance on the pool floor and small waves lap at the pool edge. The camera glides forward very slowly toward the pool.', 'free',
             )],
         ];
     }

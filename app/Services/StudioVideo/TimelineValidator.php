@@ -126,7 +126,17 @@ final class TimelineValidator
                 return null;
             }
 
-            return ['preset' => $slug];
+            $style = $effect['style'] ?? null;
+            if ($style === null) {
+                return ['preset' => $slug];
+            }
+            if (! is_string($style) || ! isset(($this->effects[$slug]->recipe['styles'] ?? [])[$style])) {
+                $this->fail("$p.style", 'This effect does not have that style.');
+
+                return ['preset' => $slug];
+            }
+
+            return ['preset' => $slug, 'style' => $style];
         }
         $prompt = trim((string) ($effect['prompt'] ?? ''));
         if ($prompt === '' || mb_strlen($prompt) > $limits['motion_prompt_chars']) {

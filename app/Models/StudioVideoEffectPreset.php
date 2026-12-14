@@ -16,6 +16,22 @@ class StudioVideoEffectPreset extends Model
         return ($this->recipe['endFrame'] ?? 'none') !== 'none';
     }
 
+    /** The looks this effect offers, as [{id, name}]; empty when it has only one. */
+    public function styles(): array
+    {
+        return collect($this->recipe['styles'] ?? [])->map(fn (array $style, string $id) => ['id' => $id, 'name' => $style['name'] ?? ucfirst($id)])->values()->all();
+    }
+
+    /** The recipe with one look's prompts applied; an unknown or missing look keeps the default. */
+    public function recipeFor(?string $style): array
+    {
+        $recipe = $this->recipe ?? [];
+        $picked = $style !== null ? ($recipe['styles'][$style] ?? []) : [];
+        unset($recipe['styles'], $picked['name']);
+
+        return $picked + $recipe;
+    }
+
     public function allowsScene(?string $scene): bool
     {
         $types = $this->scene_types ?? ['any'];

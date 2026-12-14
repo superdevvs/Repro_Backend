@@ -131,7 +131,7 @@ class ClipPlanner
                 return null;
             }
             $slug = $preset->slug;
-            $recipe = $preset->recipe ?? [];
+            $recipe = $preset->recipeFor(isset($effect['style']) ? (string) $effect['style'] : null);
             $prompt = trim(($recipe['motionPrompt'] ?? '').(self::CAMERA[$recipe['camera'] ?? 'free'] ?? ''));
             if (($recipe['startFrame'] ?? 'photo') === 'generated') {
                 $start['frame'] = $this->frame($source, (string) $recipe['startFramePrompt'], $format, $crop, $start['fit']['key'] ?? null);

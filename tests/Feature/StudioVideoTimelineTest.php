@@ -84,6 +84,30 @@ class StudioVideoTimelineTest extends TestCase
         $this->assertTrue($data['variants'][0]['audio']['beatSync']);
     }
 
+    public function test_text_drops_offer_material_styles_and_a_clip_may_pick_one(): void
+    {
+        $effect = collect($this->getJson('/api/studio/videos/catalog')->assertOk()->json('data.effects'))->firstWhere('slug', 'for-sale-drop');
+        $this->assertSame(['solid', 'metal', 'rubber', 'wood', 'liquid'], array_column($effect['styles'], 'id'));
+        $this->assertSame([], collect($this->getJson('/api/studio/videos/catalog')->json('data.effects'))->firstWhere('slug', 'gentle-breeze')['styles']);
+
+        $timeline = $this->timeline();
+        $timeline['variants'][0]['clips'][0]['effect'] = ['preset' => 'for-sale-drop', 'style' => 'metal'];
+        $data = $this->validateTimeline($timeline)->assertOk()->json('data');
+        $this->assertSame(['preset' => 'for-sale-drop', 'style' => 'metal'], $data['variants'][0]['clips'][0]['effect']);
+
+        $timeline['variants'][0]['clips'][0]['effect']['style'] = 'glass';
+        $this->validateTimeline($timeline)->assertStatus(422)->assertJsonValidationErrors(['variants.0.clips.0.effect.style']);
+
+        // Each style has its own frame and motion; the wording is filled in.
+        $preset = StudioVideoEffectPreset::where('slug', 'for-sale-drop')->first();
+        $steel = $preset->recipeFor('metal');
+        $this->assertStringContainsString('stainless steel', $steel['endFramePrompt']);
+        $this->assertStringContainsString('FOR SALE', $steel['motionPrompt']);
+        $this->assertNotSame($steel['motionPrompt'], $preset->recipeFor(null)['motionPrompt']);
+        $this->assertArrayNotHasKey('styles', $steel);
+        $this->assertSame('locked', StudioVideoEffectPreset::where('slug', 'lights-on')->first()->recipeFor('metal')['camera']);
+    }
+
     public function test_link_rules(): void
     {
         $lastLinked = $this->timeline();

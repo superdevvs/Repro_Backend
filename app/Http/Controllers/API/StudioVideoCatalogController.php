@@ -22,7 +22,7 @@ class StudioVideoCatalogController extends Controller
             'effects' => StudioVideoEffectPreset::query()->where('enabled', true)->orderBy('sort_order')->get()
                 ->map(fn (StudioVideoEffectPreset $e) => [
                     'slug' => $e->slug, 'name' => $e->name, 'category' => $e->category, 'description' => $e->description,
-                    'sceneTypes' => $e->scene_types, 'blocksLinking' => $e->blocksLinking(), 'hasSample' => $e->sample_path !== null,
+                    'sceneTypes' => $e->scene_types, 'blocksLinking' => $e->blocksLinking(), 'hasSample' => $e->sample_path !== null, 'styles' => $e->styles(),
                 ])->values(),
             'music' => StudioMusicTrack::query()->where('enabled', true)->orderBy('sort_order')->get()
                 ->map(fn (StudioMusicTrack $t) => [
