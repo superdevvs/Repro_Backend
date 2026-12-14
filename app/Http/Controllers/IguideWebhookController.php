@@ -134,7 +134,9 @@ class IguideWebhookController extends Controller
                 $iguideData['work_order_id'] = (string) $workOrderId;
             }
 
-            $this->iguideService->applyShootData($shoot, $iguideData);
+            $this->iguideService->applyShootData($shoot, $iguideData,
+                trustedProvider: $autoDeliveryAuthenticated,
+                eventRevision: $autoDeliveryAuthenticated ? hash('sha256', $rawBody) : null);
             if ($autoDeliveryAuthenticated) app(\App\Services\Shoots\ProviderAutoDeliveryService::class)
                 ->observe($shoot, 'iguide', $iguideData, 'authenticated_webhook', app(\App\Services\Shoots\ProviderAutoDeliveryService::class)->webhookFingerprint($data));
 

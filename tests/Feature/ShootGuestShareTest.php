@@ -3,11 +3,11 @@
 namespace Tests\Feature;
 
 use App\Jobs\FinalizeShootJob;
-use App\Models\{Message, Service, Shoot, ShootFile, ShootGuestShare, User};
+use App\Models\{Message, Service, Shoot, ShootFile, ShootGuestShare, ShootThreeDPlan, User};
 use App\Services\Messaging\MessagingService;
 use App\Services\Messaging\EmailNotificationPermissions;
 use App\Services\ShootActivityLogger;
-use App\Services\Shoots\{DeliveryPlanService, ShootGuestShareService};
+use App\Services\Shoots\{DeliveryPlanService, GeneratedThreeDPlans, ShootGuestShareService};
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\{Cache, DB, File, Http, Notification, Queue, Storage};
 use Illuminate\Support\Str;
@@ -33,7 +33,7 @@ class ShootGuestShareTest extends TestCase
         });
     }
 
-    private function fixture(string $kind = 'photo', bool $withPlan3d = false): array
+    private function fixture(string $kind = 'photo', bool $withPlan3d = false, bool $withGeneratedPlan = false): array
     {
         $client = User::factory()->create(['role' => 'client']);
         $actor = User::factory()->create(['role' => 'superadmin']);
@@ -60,13 +60,13 @@ class ShootGuestShareTest extends TestCase
         Storage::disk('public')->put($file->path, 'photo');
         $selected = [$item->id.':'.$kind];
         $floorplan = null;
-        if ($withPlan3d) {
+        if ($withPlan3d || $withGeneratedPlan) {
             $floorplan = $file->replicate();
             $floorplan->forceFill([
-                'id' => 263086, 'filename' => 'imperial.pdf', 'stored_filename' => 'imperial.pdf',
+                'filename' => 'imperial.pdf', 'stored_filename' => 'imperial.pdf',
                 'path' => 'shoots/'.$shoot->id.'/imperial.pdf', 'web_path' => null, 'thumbnail_path' => null,
                 'file_type' => 'application/pdf', 'mime_type' => 'application/pdf', 'media_type' => 'floorplan',
-            ])->save();
+            ] + ($withPlan3d ? ['id' => 263086] : []))->save();
             Storage::disk('public')->put($floorplan->path, 'floor plan');
             $selected[] = $item->id.':floorplan';
         }
@@ -304,7 +304,7 @@ class ShootGuestShareTest extends TestCase
         $this->app->useStoragePath($fixtureStorage);
 
         try {
-            $path = storage_path('app/private/shoots/6044/guest/3d-plan.html');
+            $path = storage_path('app/private/shoots/6044/guest/3d-plan-floor-navigator-mobile.html');
             File::ensureDirectoryExists(dirname($path));
             $html = '<!doctype html><title>Approved 3D Plan</title>';
             config(['shoot_guest_3d_plan.sha256' => hash('sha256', $html)]);
@@ -346,8 +346,11 @@ class ShootGuestShareTest extends TestCase
             app(DeliveryPlanService::class)->forgetReleasedFiles($shoot);
             $this->getJson($base)->assertOk()->assertJsonMissingPath('data.plan_3d');
             $this->getJson($base.'/3d-plan')->assertNotFound();
-            $floorplan->update(['is_hidden' => false]);
+            $floorplan->update(['is_hidden' => false, 'content_version' => 2]);
+            $this->getJson($base)->assertOk()->assertJsonMissingPath('data.plan_3d');
+            $this->getJson($base.'/3d-plan')->assertNotFound();
 
+            $floorplan->update(['content_version' => 1]);
             $shoot->update(['require_full_payment_before_downloads' => true]);
             $this->getJson($base)->assertOk()->assertJsonMissingPath('data.plan_3d');
             $this->getJson($base.'/3d-plan')->assertNotFound();
@@ -358,6 +361,100 @@ class ShootGuestShareTest extends TestCase
             $this->app->useStoragePath($originalStorage);
             File::deleteDirectory($fixtureStorage);
         }
+    }
+
+    public function test_the_reviewed_plan_can_be_previewed_in_staff_and_enabled_for_tours(): void
+    {
+        [$shoot, $client, , , , , $floorplan] = $this->fixture(withPlan3d: true);
+        $shoot->update(['status' => 'delivered', 'workflow_status' => 'delivered', 'total_quote' => 0]);
+        $oldStorage = storage_path();
+        $newStorage = sys_get_temp_dir().'/reviewed-3d-plan-'.Str::random(16);
+        $this->app->useStoragePath($newStorage);
+
+        try {
+            $model = ['floors' => [[
+                'key' => '1', 'name' => 'Measured floor', 'hFt' => 8.5, 'pdfArea' => 1200,
+                'solid' => [[[[0, 0], [5, 0], [5, 5], [0, 5]]]],
+            ]]];
+            $html = '<script id="model-data" type="application/json">'.json_encode($model).'</script>'
+                .'<p>guest-only viewer shell</p>';
+            $hash = hash('sha256', $html);
+            config([
+                'shoot_guest_3d_plan.sha256' => $hash,
+                'shoot_3d_plans.enabled' => true,
+                'shoot_3d_plans.shoot_ids' => [6044],
+            ]);
+            $path = storage_path('app/private/shoots/6044/guest/3d-plan-floor-navigator-mobile.html');
+            File::ensureDirectoryExists(dirname($path));
+            File::put($path, $html);
+            $staff = '/api/shoots/6044/3d-plan';
+            $public = '/api/public/shoots/6044/branded';
+
+            $this->getJson($staff)->assertUnauthorized();
+            $this->actingAs($client)->getJson($staff)->assertOk()
+                ->assertJsonPath('data.status', 'ready')->assertJsonPath('data.revision', $hash)
+                ->assertJsonPath('data.preview_url', $staff.'/preview');
+            $this->get($staff.'/preview')->assertOk()->assertSee('Measured floor')->assertDontSee('guest-only viewer shell');
+            $this->getJson($public)->assertOk()->assertJsonMissingPath('plan_3d');
+            $this->patchJson('/api/shoots/6044/tour-visibility', ['show_3d_plan_on_branded' => true])->assertOk();
+            $this->getJson($public)->assertOk()->assertJsonPath('plan_3d.url', $public.'/3d-plan/'.$hash);
+            $this->get($public.'/3d-plan/'.$hash)->assertOk()->assertSee('Measured floor')->assertDontSee('guest-only viewer shell');
+            $this->getJson('/api/public/shoots/6044/mls')->assertOk()->assertJsonMissingPath('plan_3d');
+
+            $floorplan->update(['content_version' => 2]);
+            $this->getJson($staff)->assertOk()->assertJsonPath('data', null);
+            $this->get($public.'/3d-plan/'.$hash)->assertNotFound();
+        } finally {
+            $this->app->useStoragePath($oldStorage);
+            File::deleteDirectory($newStorage);
+        }
+    }
+
+    public function test_a_generated_plan_follows_guest_verification_source_release_and_model_status(): void
+    {
+        [$shoot, , , $share, $token, , $floorplan] = $this->fixture(withGeneratedPlan: true);
+        $revision = str_repeat('a', 64);
+        $plan = new ShootThreeDPlan([
+            'source_file_ids' => [$floorplan->id], 'fingerprint' => $revision, 'status' => 'queued',
+        ]);
+        $sourceTitle = '</script><script>unexpected-source-script</script>';
+        $reader = $this->mock(GeneratedThreeDPlans::class);
+        $reader->shouldReceive('current')->andReturn($plan);
+        $reader->shouldReceive('refreshAfterCommit')->once()->with((int) $shoot->id);
+        $reader->shouldReceive('read')->once()->with($plan)->andReturn([
+            'sourceType' => 'iguide-vector-pdf',
+            'defaultFloorId' => '1',
+            'private_provider_id' => 'PRIVATE-PROVIDER-KEY',
+            'floors' => [['id' => '1', 'name' => $sourceTitle]],
+        ]);
+
+        $base = '/api/public/guest-shares/'.$token;
+        $this->getJson($base)->assertJsonPath('data', null);
+        $this->get($base.'/3d-plan')->assertUnauthorized();
+        $service = app(ShootGuestShareService::class);
+        $this->withUnencryptedCookie($service->cookieName($share), $this->verifiedSession($share));
+        $this->getJson($base)->assertJsonPath('data.plan_3d.status', 'generating')->assertJsonMissingPath('data.plan_3d.url');
+        $this->get($base.'/3d-plan')->assertNotFound();
+
+        $plan->status = 'ready';
+        $this->getJson($base)->assertJsonPath('data.plan_3d', [
+            'status' => 'ready', 'url' => $base.'/3d-plan', 'revision' => $revision,
+        ]);
+        $response = $this->get($base.'/3d-plan')->assertOk()->assertHeader('Cache-Control', 'no-store, private');
+        $this->assertStringNotContainsString('PRIVATE-PROVIDER-KEY', $response->getContent());
+        $this->assertStringNotContainsString($sourceTitle, $response->getContent());
+        $this->assertStringContainsString('unexpected-source-script', $response->getContent());
+        $this->assertStringContainsString('sandbox allow-scripts', $response->headers->get('Content-Security-Policy'));
+
+        $plan->status = 'failed';
+        $this->getJson($base)->assertJsonMissingPath('data.plan_3d');
+        $this->get($base.'/3d-plan')->assertNotFound();
+
+        $plan->status = 'ready';
+        $floorplan->update(['is_hidden' => true]);
+        app(DeliveryPlanService::class)->forgetReleasedFiles($shoot);
+        $this->getJson($base)->assertJsonMissingPath('data.plan_3d');
+        $this->get($base.'/3d-plan')->assertNotFound();
     }
 
     public function test_codes_expire_and_failed_attempts_are_bounded_and_sessions_are_share_scoped(): void

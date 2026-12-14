@@ -21,9 +21,15 @@ use Illuminate\Support\Facades\Storage;
  */
 class VideoRenderer
 {
-    private const SCALE = ['720p' => 2 / 3, '1080p' => 1.0, '4K' => 2.0];
+    // Remotion multiplies the scale by the frame dimensions and requires exact integers.
+    private const SCALE_ARGUMENTS = ['720p' => '0.6666666666666666', '1080p' => '1', '4K' => '2'];
 
     public function __construct(private WorkspaceMediaService $media, private ClipPlanner $planner, private WorkspaceVideoAudio $audio) {}
+
+    public static function scaleArgument(?string $resolution): ?string
+    {
+        return self::SCALE_ARGUMENTS[$resolution] ?? null;
+    }
 
     public static function configured(): bool
     {
@@ -55,7 +61,7 @@ class VideoRenderer
                 (string) config('studio_videos.render.node', 'node'), (string) config('studio_videos.render.script'),
                 '--bundle', (string) config('studio_videos.render.bundle'), '--assets', $work.'/assets', '--work', $work,
                 '--props', $work.'/props.json', '--out', $work.'/video.mp4', '--poster-out', $work.'/poster.jpg',
-                '--scale', (string) (self::SCALE[$render->resolution] ?? 1.0),
+                '--scale', self::scaleArgument($render->resolution) ?? '1',
             ];
             if ($concurrency = config('studio_videos.render.concurrency')) {
                 array_push($command, '--concurrency', (string) $concurrency);
@@ -89,8 +95,13 @@ class VideoRenderer
     private function props(StudioWorkspace $workspace, StudioVideoRender $render, array $variant, string $format, string $assets): array
     {
         $items = collect($workspace->media ?? [])->keyBy('id');
+        $mediaIds = [];
+        foreach ($variant['clips'] as $clip) {
+            $mediaIds[] = $clip['mediaId'];
+            array_push($mediaIds, ...($clip['effect']['referenceMediaIds'] ?? []));
+        }
         $media = [];
-        foreach (array_values(array_unique(array_column($variant['clips'], 'mediaId'))) as $i => $mediaId) {
+        foreach (array_values(array_unique($mediaIds)) as $i => $mediaId) {
             $item = $items[$mediaId] ?? null;
             if (! $item) {
                 throw new StudioProviderException('A photo used in the video is no longer in this project. Add it back or remove it from the timeline.');
@@ -131,8 +142,7 @@ class VideoRenderer
         $source = null;
         if (! empty($audio['trackId'])) {
             $track = StudioMusicTrack::query()->where('slug', $audio['trackId'])->where('enabled', true)->first();
-            $disk = Storage::disk('studio_audio');
-            $source = $track && $track->path && $disk->exists($track->path) ? $disk->path($track->path) : null;
+            $source = $track ? $this->audio->catalogTrackPath($track) : null;
         } elseif (! empty($audio['uploadId'])) {
             $source = $this->audio->path($workspace, (string) $audio['uploadId']);
         }

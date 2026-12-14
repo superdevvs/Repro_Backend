@@ -33,11 +33,11 @@ class PythonProcessesWriteNoBytecodeTest extends TestCase
     private const PYTHON_SITES_FLOOR = 35;
 
     /**
-     * Interpreter paths that come from .env in the iGUIDE and lightbox configurations. The scan sees only the
-     * argv the app builds, so each of these must be a real Python interpreter (or a venv link to one), never a
-     * wrapper script that adds -E or -I or rebuilds the environment: that would make Python ignore
-     * PYTHONDONTWRITEBYTECODE again, and no test here could see it (review W2V-1). The operator checks them on the
-     * host, read-only, before the cutover (P2).
+     * Environment settings for Python executables and the floor plan runtime's dependency directory.
+     * The scan sees only the argv the app builds, so each executable setting must name a real Python
+     * interpreter (or a venv link), never a wrapper that adds -E or -I or rebuilds the environment
+     * (review W2V-1). SHOOT_3D_PLANS_PYTHON_PATH names the pinned dependency directory, not an executable.
+     * The operator checks these paths read-only on the host before cutover (P2).
      */
     private const ENVIRONMENT_INTERPRETERS = [
         'IGUIDE_LAB_INTERIOR_MATERIAL_PYTHON',
@@ -45,6 +45,8 @@ class PythonProcessesWriteNoBytecodeTest extends TestCase
         'IGUIDE_LAB_LIFESTYLE_SUPPORT_PYTHON',
         'IGUIDE_LAB_STAGING_SUPPORT_PYTHON',
         'LIGHTBOX_AI_COMPOSITE_PYTHON',
+        'SHOOT_3D_PLANS_PYTHON',
+        'SHOOT_3D_PLANS_PYTHON_PATH',
     ];
 
     private const COMMAND_FUNCTIONS = ['proc_open', 'exec', 'shell_exec', 'system', 'passthru', 'popen'];

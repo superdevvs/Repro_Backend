@@ -4,6 +4,7 @@ namespace App\Services\StudioVideo;
 
 use App\Models\StudioMusicTrack;
 use App\Models\StudioVideoEffectPreset;
+use Closure;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -13,6 +14,10 @@ use Illuminate\Validation\ValidationException;
 final class TimelineValidator
 {
     public const VERSION = 2;
+
+    private const EFFECT_PATH_MAX_POINTS = 12;
+
+    private const EFFECT_LABEL_MAX_CHARS = 100;
 
     private array $errors = [];
 
@@ -24,9 +29,9 @@ final class TimelineValidator
 
     /**
      * @param  list<string>  $mediaIds  media the workspace may use
-     * @param  list<string>  $uploadIds  audio uploads stored for this workspace
+     * @param  list<string>|Closure(string): bool  $uploadIds  authenticated audio uploads for this workspace
      */
-    public function validate(mixed $timeline, array $mediaIds, array $uploadIds = []): array
+    public function validate(mixed $timeline, array $mediaIds, array|Closure $uploadIds = []): array
     {
         $this->errors = [];
         $this->effects = StudioVideoEffectPreset::query()->where('enabled', true)->get()->keyBy('slug')->all();
@@ -49,8 +54,9 @@ final class TimelineValidator
             $this->fail('variants', "Provide between 1 and {$limits['variants']} videos.");
             $variants = [];
         }
+        $hasUpload = $uploadIds instanceof Closure ? $uploadIds : fn (string $id): bool => in_array($id, $uploadIds, true);
         foreach ($variants as $i => $variant) {
-            $out['variants'][] = $this->variant(is_array($variant) ? $variant : [], "variants.$i", $mediaIds, $uploadIds, $limits);
+            $out['variants'][] = $this->variant(is_array($variant) ? $variant : [], "variants.$i", $mediaIds, $hasUpload, $limits);
         }
         if ($this->errors !== []) {
             throw ValidationException::withMessages($this->errors);
@@ -59,7 +65,7 @@ final class TimelineValidator
         return $out;
     }
 
-    private function variant(array $v, string $path, array $mediaIds, array $uploadIds, array $limits): array
+    private function variant(array $v, string $path, array $mediaIds, Closure $hasUpload, array $limits): array
     {
         $clips = is_array($v['clips'] ?? null) && array_is_list($v['clips']) ? $v['clips'] : [];
         if ($clips === [] || count($clips) > $limits['clips']) {
@@ -79,7 +85,7 @@ final class TimelineValidator
             if (! in_array($mediaId, $mediaIds, true)) {
                 $this->fail("$p.mediaId", 'Choose a photo from this project.');
             }
-            $effect = $this->effect($clip['effect'] ?? null, "$p.effect", $limits);
+            $effect = $this->effect($clip['effect'] ?? null, "$p.effect", $limits, $mediaIds, $mediaId);
             $linked = (bool) ($clip['linkedToNext'] ?? false);
             if ($linked && $c === count($clips) - 1) {
                 $this->fail("$p.linkedToNext", 'The last clip has no next photo to link to.');
@@ -99,16 +105,21 @@ final class TimelineValidator
             $this->fail("$path.clips", "The video must run between {$limits['total_seconds']['min']} and {$limits['total_seconds']['max']} seconds.");
         }
 
-        return [
+        $variant = [
             'name' => mb_substr(trim((string) ($v['name'] ?? '')), 0, 60),
             'clips' => $outClips,
             'transitions' => $this->transitions($v['transitions'] ?? [], "$path.transitions", $ids, $outClips, $limits),
             'text' => $this->texts($v['text'] ?? [], "$path.text", $total, $limits),
-            'audio' => $this->audio($v['audio'] ?? null, "$path.audio", $uploadIds),
+            'audio' => $this->audio($v['audio'] ?? null, "$path.audio", $hasUpload),
         ];
+        if (isset($v['look'])) {
+            $variant['look'] = $this->oneOf($v, 'look', ['bright-airy', 'luxury-editorial'], 'bright-airy', "$path.look");
+        }
+
+        return $variant;
     }
 
-    private function effect(mixed $effect, string $p, array $limits): ?array
+    private function effect(mixed $effect, string $p, array $limits, array $mediaIds, string $mediaId): ?array
     {
         if ($effect === null) {
             return null;
@@ -119,24 +130,25 @@ final class TimelineValidator
             return null;
         }
         if (isset($effect['preset'])) {
-            $slug = (string) $effect['preset'];
-            if (! isset($this->effects[$slug])) {
+            $slug = $effect['preset'];
+            if (! is_string($slug) || ! isset($this->effects[$slug])) {
                 $this->fail("$p.preset", 'This effect is not available.');
 
                 return null;
             }
 
+            $input = $this->effects[$slug]->recipe['input'] ?? [];
+            $clean = ['preset' => $slug];
             $style = $effect['style'] ?? null;
-            if ($style === null) {
-                return ['preset' => $slug];
+            if ($style !== null) {
+                if (is_string($style) && isset(($this->effects[$slug]->recipe['styles'] ?? [])[$style])) {
+                    $clean['style'] = $style;
+                } else {
+                    $this->fail("$p.style", 'This effect does not have that style.');
+                }
             }
-            if (! is_string($style) || ! isset(($this->effects[$slug]->recipe['styles'] ?? [])[$style])) {
-                $this->fail("$p.style", 'This effect does not have that style.');
 
-                return ['preset' => $slug];
-            }
-
-            return ['preset' => $slug, 'style' => $style];
+            return $clean + $this->effectInputs($effect, $input, $p, $mediaIds, $mediaId);
         }
         $prompt = trim((string) ($effect['prompt'] ?? ''));
         if ($prompt === '' || mb_strlen($prompt) > $limits['motion_prompt_chars']) {
@@ -146,6 +158,80 @@ final class TimelineValidator
         }
 
         return ['prompt' => $prompt];
+    }
+
+    private function effectInputs(array $effect, array $input, string $p, array $mediaIds, string $mediaId): array
+    {
+        $out = [];
+        if ($count = $input['referenceCount'] ?? null) {
+            $out['referenceMediaIds'] = $this->effectReferences($effect['referenceMediaIds'] ?? null, "$p.referenceMediaIds", $count, $mediaIds, $mediaId);
+        }
+        foreach (['anchor', 'endAnchor'] as $key) {
+            if (isset($input[$key]) && ($input[$key] === 'required' || isset($effect[$key]))) {
+                $out[$key] = $this->effectPoint($effect[$key] ?? null, "$p.$key");
+            }
+        }
+        if ($minimum = $input['pathMinPoints'] ?? null) {
+            $out['path'] = $this->effectPath($effect['path'] ?? null, "$p.path", $minimum);
+        }
+        if (isset($input['label']) && ($input['label'] === 'required' || isset($effect['label']))) {
+            $label = is_string($effect['label'] ?? null) ? trim($effect['label']) : '';
+            if ($label === '' || mb_strlen($label) > self::EFFECT_LABEL_MAX_CHARS) {
+                $this->fail("$p.label", 'Enter a label of up to '.self::EFFECT_LABEL_MAX_CHARS.' characters.');
+            }
+            $out['label'] = $label;
+        }
+
+        return $out;
+    }
+
+    private function effectReferences(mixed $value, string $p, int $count, array $mediaIds, string $mediaId): array
+    {
+        if (! is_array($value) || ! array_is_list($value) || count($value) !== $count) {
+            $this->fail($p, $count === 1 ? 'Choose one additional photo from this project.' : 'Choose two additional photos from this project.');
+
+            return [];
+        }
+        $used = [$mediaId];
+        foreach ($value as $i => $id) {
+            if (! is_string($id) || ! in_array($id, $mediaIds, true) || in_array($id, $used, true)) {
+                $this->fail("$p.$i", 'Choose a different photo from this project.');
+
+                continue;
+            }
+            $used[] = $id;
+        }
+
+        return array_slice($used, 1);
+    }
+
+    private function effectPoint(mixed $point, string $p): ?array
+    {
+        if (! is_array($point) || ! isset($point['x'], $point['y'])) {
+            $this->fail($p, 'Place this point on the selected photo.');
+
+            return null;
+        }
+
+        return ['x' => $this->number($point['x'], "$p.x", 0, 1), 'y' => $this->number($point['y'], "$p.y", 0, 1)];
+    }
+
+    private function effectPath(mixed $path, string $p, int $minimum): array
+    {
+        if (! is_array($path) || ! array_is_list($path) || count($path) < $minimum || count($path) > self::EFFECT_PATH_MAX_POINTS) {
+            $this->fail($p, "Place between $minimum and ".self::EFFECT_PATH_MAX_POINTS.' points on the photo.');
+
+            return [];
+        }
+        $points = [];
+        foreach ($path as $i => $point) {
+            $points[] = $this->effectPoint($point, "$p.$i");
+        }
+        if (count(array_unique($points, SORT_REGULAR)) !== count($points)) {
+            $this->fail($p, 'Each point must have a different position on the photo.');
+        }
+
+        return $points;
     }
 
     private function transitions(mixed $list, string $p, array $ids, array $clips, array $limits): array
@@ -206,28 +292,36 @@ final class TimelineValidator
         return $out;
     }
 
-    private function audio(mixed $a, string $p, array $uploadIds): ?array
+    private function audio(mixed $a, string $p, Closure $hasUpload): ?array
     {
         if ($a === null) {
             return null;
         }
         $a = is_array($a) ? $a : [];
-        $track = isset($a['trackId']) ? (string) $a['trackId'] : null;
-        $upload = isset($a['uploadId']) ? (string) $a['uploadId'] : null;
+        $track = $a['trackId'] ?? null;
+        $upload = $a['uploadId'] ?? null;
         if (($track === null) === ($upload === null)) {
             $this->fail($p, 'Choose one music track or one uploaded file.');
-        } elseif ($track !== null && ! isset($this->tracks[$track])) {
+        } elseif ($track !== null && (! is_string($track) || ! isset($this->tracks[$track]))) {
             $this->fail("$p.trackId", 'This music track is not available.');
-        } elseif ($upload !== null && ! in_array($upload, $uploadIds, true)) {
+        } elseif ($upload !== null && (! is_string($upload) || ! $hasUpload($upload))) {
             $this->fail("$p.uploadId", 'Upload this audio to the project first.');
         }
 
-        return [
+        $audio = [
             'trackId' => $track, 'uploadId' => $upload,
             'volume' => $this->number($a['volume'] ?? 0.8, "$p.volume", 0, 1),
             'fadeIn' => (bool) ($a['fadeIn'] ?? true), 'fadeOut' => (bool) ($a['fadeOut'] ?? true),
             'beatSync' => (bool) ($a['beatSync'] ?? true),
         ];
+        if (array_key_exists('loop', $a)) {
+            if (! is_bool($a['loop'])) {
+                $this->fail("$p.loop", 'Choose whether to loop the audio.');
+            }
+            $audio['loop'] = (bool) $a['loop'];
+        }
+
+        return $audio;
     }
 
     private function crop(mixed $crop, string $p): ?array

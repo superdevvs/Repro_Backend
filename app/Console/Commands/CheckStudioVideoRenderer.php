@@ -21,8 +21,6 @@ class CheckStudioVideoRenderer extends Command
 
     protected $description = 'Render a short test video with the Listing Studio video renderer and report timing.';
 
-    private const SCALE = ['720p' => 2 / 3, '1080p' => 1.0, '4K' => 2.0];
-
     /** 16x9 slate-grey PNG; every clip uses it, so the check needs no stored media. */
     private const PHOTO = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAE0lEQVR4nGNIyKshCTGMahgUGgDdmrmhUQ5MFgAAAABJRU5ErkJggg==';
 
@@ -36,7 +34,8 @@ class CheckStudioVideoRenderer extends Command
             return self::FAILURE;
         }
         $resolution = (string) $this->option('resolution');
-        if (! isset(self::SCALE[$resolution])) {
+        $scale = VideoRenderer::scaleArgument($resolution);
+        if ($scale === null) {
             $this->error('Resolution must be 720p, 1080p or 4K.');
 
             return self::INVALID;
@@ -52,7 +51,7 @@ class CheckStudioVideoRenderer extends Command
                 (string) config('studio_videos.render.node', 'node'), (string) config('studio_videos.render.script'),
                 '--bundle', (string) config('studio_videos.render.bundle'), '--assets', $work.'/assets', '--work', $work,
                 '--props', $work.'/props.json', '--out', $work.'/video.mp4', '--poster-out', $work.'/poster.jpg',
-                '--scale', (string) self::SCALE[$resolution],
+                '--scale', $scale,
             ];
             if ($concurrency = config('studio_videos.render.concurrency')) {
                 array_push($command, '--concurrency', (string) $concurrency);

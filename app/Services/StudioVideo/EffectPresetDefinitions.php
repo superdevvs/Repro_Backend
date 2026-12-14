@@ -133,13 +133,15 @@ final class EffectPresetDefinitions
             ['water-shimmer', 'Water Shimmer', 'motion', ['any'], 'Ripples move across pools and ponds.', $motion(
                 'The pool water is alive: wind ripples travel across the whole surface, the reflections of the lights wobble and break up, bright caustic light patterns dance on the pool floor and small waves lap at the pool edge. The camera glides forward very slowly toward the pool.', 'free',
             )],
+            ...EffectLibraryDefinitions::all(),
         ];
     }
 
     /** Upsert the definitions; enabled flags and sample assets set by staff are preserved. */
     public static function sync(): int
     {
-        foreach (self::all() as $order => [$slug, $name, $category, $scenes, $description, $recipe]) {
+        $definitions = self::all();
+        foreach ($definitions as $order => [$slug, $name, $category, $scenes, $description, $recipe]) {
             $preset = StudioVideoEffectPreset::firstOrNew(['slug' => $slug]);
             $preset->fill([
                 'name' => $name, 'category' => $category, 'description' => $description,
@@ -149,6 +151,6 @@ final class EffectPresetDefinitions
             $preset->save();
         }
 
-        return count(self::all());
+        return count($definitions);
     }
 }

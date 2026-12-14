@@ -415,7 +415,8 @@ class StudioWorkspaceController extends StudioController
                 ->whereNotIn('status', ['preparing', 'generating'])->increment('version');
             abort_unless($changed === 1, 409, 'The workspace changed. Refresh before removing audio.');
             $record = $record->fresh();
-            abort_if(data_get($record->config, 'audio.musicId') === $audio, 409, 'Remove this audio from Sound before deleting it.');
+            abort_if(data_get($record->config, 'audio.musicId') === $audio
+                || in_array($audio, data_get($record->config, 'timeline.variants.*.audio.uploadId', []), true), 409, 'Remove this audio from Sound before deleting it.');
             $assets->metadata($record, $audio);
             $assets->delete($record, $audio);
 
@@ -849,7 +850,11 @@ class StudioWorkspaceController extends StudioController
             abort_unless(config('studio_videos.enabled'), 404);
             // The editor's whole draft lives in one validated timeline; other presets never carry one.
             $config['timeline'] = isset($config['timeline']) && is_array($config['timeline'])
-                ? app(\App\Services\StudioVideo\TimelineValidator::class)->validate($config['timeline'], $ids)
+                ? app(\App\Services\StudioVideo\TimelineValidator::class)->validate(
+                    $config['timeline'],
+                    $ids,
+                    $workspace ? fn (string $id): bool => app(WorkspaceVideoAudio::class)->has($workspace, $id) : [],
+                )
                 : null;
         } else {
             unset($config['timeline']);

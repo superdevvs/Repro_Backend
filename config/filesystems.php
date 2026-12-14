@@ -29,6 +29,13 @@ return [
     */
 
     'disks' => [
+        'shoot_3d_plans' => [
+            'driver' => 'local', 'root' => storage_path('app/private/shoot-3d-plans'),
+            'visibility' => 'private', 'directory_visibility' => 'private',
+            'permissions' => ['file' => ['public' => 0660, 'private' => 0660], 'dir' => ['public' => 02770, 'private' => 02770]],
+            'serve' => false, 'throw' => true, 'report' => false,
+        ],
+
         'studio_media_enhancements' => [
             'driver' => 'local', 'root' => storage_path('app/private/studio/media-enhancements'),
             'visibility' => 'private', 'directory_visibility' => 'private',

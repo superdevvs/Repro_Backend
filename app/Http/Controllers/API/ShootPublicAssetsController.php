@@ -7,8 +7,11 @@ use App\Models\Shoot;
 use App\Models\User;
 use App\Services\Shoots\PropertyDescriptionPolicy;
 use App\Services\Shoots\ShootPublicAssetsService;
+use App\Services\Shoots\ShootThreeDPlanAccess;
+use App\Services\Shoots\ShootThreeDPlanViewer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Log;
 
 class ShootPublicAssetsController extends Controller
@@ -48,6 +51,18 @@ class ShootPublicAssetsController extends Controller
         return $this->publicAssetsResponse($request, $this->buildVisiblePublicAssets($request, $shoot, 'generic-mls'));
     }
 
+    public function publicPlan3d(Request $request, int $shootId, string $audience, string $revision,
+        ShootThreeDPlanAccess $access, ShootThreeDPlanViewer $viewer): Response
+    {
+        $headers = ShootThreeDPlanViewer::NO_STORE;
+        abort_if($request->has('unitId'), 404, '', $headers);
+        $shoot = $this->shootPublicAssetsService->resolvePublicShoot($request, $shootId);
+        $model = $shoot ? $access->tourModel($shoot, $audience, $revision) : null;
+        abort_if($model === null, 404, '', $headers);
+
+        return $viewer->generated($model, $shoot);
+    }
+
     private function publicAssetsResponse(Request $request, array $assets): JsonResponse
     {
         $response = response()->json($assets);
@@ -73,6 +88,13 @@ class ShootPublicAssetsController extends Controller
     {
         $unit = $request->has('unitId') ? app(\App\Services\Shoots\ShootUnitTourScope::class)->requestedUnit($shoot, $request->query('unitId')) : null;
         $assets = $this->shootPublicAssetsService->buildTypedPublicAssets($shoot, $type, true, $unit);
+        if (! $unit) {
+            $audience = $type === 'generic-mls' ? 'g-mls' : $type;
+            $plan = app(ShootThreeDPlanAccess::class)->tourDescriptor($shoot, $audience);
+            if ($plan !== null) {
+                $assets['plan_3d'] = $plan;
+            }
+        }
 
         if ($unit || $this->canViewVideoAssets($request, $shoot)) {
             return $assets;

@@ -1,0 +1,27 @@
+[Unit]
+Description=R/E Pro 3D Plan generation queue (one worker)
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/backend
+ExecStart=/usr/bin/php /var/www/backend/artisan queue:work database --queue=floorplan-3d --sleep=2 --tries=3 --timeout=150 --max-time=3600
+Restart=always
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=165
+UMask=0007
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/www/backend/database /var/www/backend/storage
+MemoryMax=768M
+CPUQuota=100%
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

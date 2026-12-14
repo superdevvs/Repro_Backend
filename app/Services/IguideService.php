@@ -118,7 +118,7 @@ class IguideService
             return null;
         }
 
-        $this->applyShootData($shoot, $iguideData);
+        $this->applyShootData($shoot, $iguideData, trustedProvider: true);
         $autoDelivery = app(\App\Services\Shoots\ProviderAutoDeliveryService::class);
         $autoDelivery->observe($shoot, 'iguide', $iguideData, 'provider_api', $autoDelivery->canonicalFingerprint('iguide', $iguideData));
 
@@ -254,7 +254,9 @@ class IguideService
         }
     }
 
-    public function applyShootData(Shoot $shoot, array $iguideData): Shoot
+    public function applyShootData(
+        Shoot $shoot, array $iguideData, bool $trustedProvider = false, ?string $eventRevision = null,
+    ): Shoot
     {
         if (! $shoot->relationLoaded('tourUnit') && $shoot->units()->exists()) return $shoot;
         $sameProperty = empty($shoot->iguide_property_id) || empty($iguideData['property_id'])
@@ -319,6 +321,16 @@ class IguideService
 
         $shoot->iguide_last_synced_at = now();
         app(\App\Services\Shoots\ShootUnitTourScope::class)->persistProvider($shoot);
+
+        if ($trustedProvider && ! empty($iguideData['svg_zip_url']) && ! empty($iguideData['summary'])) {
+            DB::afterCommit(function () use ($shoot, $iguideData, $eventRevision) {
+                try {
+                    app(\App\Services\Shoots\IguideThreeDArchive::class)->observe($shoot, $iguideData, $eventRevision);
+                } catch (\Throwable $error) {
+                    Log::warning('iGUIDE SVG source could not be scheduled.', ['shoot_id' => $shoot->id, 'exception' => $error::class]);
+                }
+            });
+        }
 
         return $shoot;
     }

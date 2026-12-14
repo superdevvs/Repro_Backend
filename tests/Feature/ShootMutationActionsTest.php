@@ -229,9 +229,10 @@ class ShootMutationActionsTest extends TestCase
     }
 
     #[\PHPUnit\Framework\Attributes\Test]
-    public function admin_can_schedule_a_hold_shoot_after_refactor(): void
+    public function scheduling_a_shoot_from_hold_preserves_its_quote_and_invoice(): void
     {
         Sanctum::actingAs($this->admin);
+        $this->app->forgetInstance(InvoiceService::class);
 
         $shoot = Shoot::factory()->create([
             'client_id' => $this->client->id,
@@ -239,15 +240,18 @@ class ShootMutationActionsTest extends TestCase
             'service_id' => $this->service->id,
             'status' => 'hold_on',
             'workflow_status' => Shoot::STATUS_ON_HOLD,
-            'base_quote' => 180,
-            'tax_amount' => 10.80,
-            'total_quote' => 190.80,
+            'base_quote' => 450,
+            'tax_amount' => 27,
+            'tax_percent' => 6,
+            'total_quote' => 477,
             'address' => '10 Hold Lane',
             'city' => 'Baltimore',
             'state' => 'MD',
             'zip' => '21201',
         ]);
         $this->attachPrimaryService($shoot);
+        $shoot->services()->updateExistingPivot($this->service->id, ['price' => 450]);
+        $invoice = app(InvoiceService::class)->generateForShoot($shoot);
 
         $scheduledAt = now()->addDays(3)->setTime(10, 30)->format('Y-m-d H:i:s');
 
@@ -264,6 +268,16 @@ class ShootMutationActionsTest extends TestCase
         $this->assertSame(Shoot::STATUS_SCHEDULED, $shoot->status);
         $this->assertSame(Shoot::STATUS_SCHEDULED, $shoot->workflow_status);
         $this->assertSame($scheduledAt, $shoot->scheduled_at?->format('Y-m-d H:i:s'));
+        $this->assertSame('450.00', $shoot->base_quote);
+        $this->assertSame('27.00', $shoot->tax_amount);
+        $this->assertSame('477.00', $shoot->total_quote);
+        $this->assertDatabaseHas('invoices', [
+            'id' => $invoice->id,
+            'subtotal' => 450,
+            'tax' => 27,
+            'total' => 477,
+            'balance_due' => 477,
+        ]);
         $this->assertDatabaseHas('shoot_activity_logs', [
             'shoot_id' => $shoot->id,
             'action' => 'shoot_resumed_from_hold',

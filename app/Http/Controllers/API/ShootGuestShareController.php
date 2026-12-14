@@ -7,9 +7,12 @@ use App\Models\Shoot;
 use App\Models\ShootFile;
 use App\Models\ShootGuestShare;
 use App\Services\Media\MediaStorage;
+use App\Services\Shoots\GeneratedThreeDPlans;
 use App\Services\Shoots\ShootClientReleaseAccessService;
 use App\Services\Shoots\ShootGuestOverview;
 use App\Services\Shoots\ShootGuestShareService;
+use App\Services\Shoots\ShootThreeDPlanAccess;
+use App\Services\Shoots\ShootThreeDPlanViewer;
 use App\Support\LockedWrite;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -115,38 +118,22 @@ class ShootGuestShareController extends Controller
                 null, $request->isSecure(), true, false, 'strict');
     }
 
-    public function plan3d(Request $request, string $token): Response
+    public function plan3d(Request $request, string $token, ShootThreeDPlanAccess $access,
+        ShootThreeDPlanViewer $viewer, GeneratedThreeDPlans $plans): Response
     {
-        $headers = [
-            'Cache-Control' => 'private, no-store',
-            'Referrer-Policy' => 'no-referrer',
-        ];
+        $headers = ShootThreeDPlanViewer::NO_STORE;
         $share = $this->shares->resolve($token);
         abort_unless($this->shares->verified($request, $share), 401, 'Verify your email to continue.', $headers);
-        $html = $this->overview->plan3dHtml($share->shoot);
-        abort_if($html === null, 404, '', $headers);
 
-        $scriptSources = implode(' ', config('shoot_guest_3d_plan.script_sources'));
-        $policy = implode('; ', [
-            "default-src 'none'",
-            "script-src {$scriptSources}",
-            "style-src 'unsafe-inline'",
-            'img-src data: blob:',
-            'font-src data:',
-            "base-uri 'none'",
-            "form-action 'none'",
-            "frame-ancestors 'self'",
-            'sandbox allow-scripts',
-        ]);
+        $shoot = $share->shoot;
+        if (($html = $access->reviewedGuestHtml($shoot)) !== null) {
+            return $viewer->response($html, config('shoot_guest_3d_plan.script_sources'));
+        }
+        $plan = $access->guestPlan($shoot);
+        $model = $plan?->status === 'ready' ? $plans->read($plan) : null;
+        abort_if($model === null, 404, '', $headers);
 
-        return response($html, 200, $headers + [
-            'Content-Type' => 'text/html; charset=UTF-8',
-            'Content-Security-Policy' => $policy,
-            'Cross-Origin-Resource-Policy' => 'same-origin',
-            'X-Content-Type-Options' => 'nosniff',
-            'X-Frame-Options' => 'SAMEORIGIN',
-            'X-Robots-Tag' => 'noindex, nofollow, noarchive',
-        ]);
+        return $viewer->generated($model, $shoot);
     }
 
     public function file(Request $request, string $token, ShootFile $file)

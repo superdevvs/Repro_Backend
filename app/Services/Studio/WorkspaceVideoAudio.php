@@ -3,11 +3,13 @@
 namespace App\Services\Studio;
 
 use App\Models\AiReelJob;
+use App\Models\StudioMusicTrack;
 use App\Models\StudioWorkspace;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use RuntimeException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\Process\Process;
 
 /** Private, normalized, immutable audio assets. IDs only work inside their owning workspace. */
@@ -91,6 +93,19 @@ class WorkspaceVideoAudio
         return collect($assets)->sortBy(fn ($asset) => ($asset['createdAt'] ?? '').'/'.$asset['id'])->values()->all();
     }
 
+    public function has(StudioWorkspace $workspace, string $id): bool
+    {
+        try {
+            return $this->path($workspace, $id) !== null;
+        } catch (HttpExceptionInterface $exception) {
+            if ($exception->getStatusCode() !== 422) {
+                throw $exception;
+            }
+
+            return false;
+        }
+    }
+
     public function path(StudioWorkspace $workspace, ?string $id): ?string
     {
         if (! $id) {
@@ -104,6 +119,27 @@ class WorkspaceVideoAudio
         abort_unless($root && $resolved && ! is_link($path) && str_starts_with($resolved, $root.DIRECTORY_SEPARATOR), 422, 'This audio file is unavailable.');
 
         return $resolved;
+    }
+
+    /** The approved library is distinct from private workspace uploads on the same disk. */
+    public function catalogTrackPath(StudioMusicTrack $track): ?string
+    {
+        if (! $track->enabled || ! $track->path) {
+            return null;
+        }
+        $disk = Storage::disk(self::DISK);
+        $root = realpath($disk->path(''));
+        $path = realpath($disk->path($track->path));
+        if (! $root || ! $path || ! is_file($path) || ! str_starts_with($path, $root.DIRECTORY_SEPARATOR)) {
+            return null;
+        }
+        $relative = substr($path, strlen($root) + 1);
+        $directory = explode(DIRECTORY_SEPARATOR, $relative, 2)[0];
+        if (Str::isUuid($directory) || ! in_array(strtolower(pathinfo($path, PATHINFO_EXTENSION)), self::EXTENSIONS, true)) {
+            return null;
+        }
+
+        return $path;
     }
 
     public const BUNDLED_TRACKS = [

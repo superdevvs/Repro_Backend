@@ -65,7 +65,7 @@ class StudioVideoRendererCheckTest extends TestCase
 
         $this->assertSame('/opt/node', $seen->command[0]);
         $this->assertContains('--concurrency', $seen->command);
-        $this->assertSame((string) (2 / 3), $seen->command[array_search('--scale', $seen->command, true) + 1]);
+        $this->assertSame('0.6666666666666666', $seen->command[array_search('--scale', $seen->command, true) + 1]);
         $this->assertSame([], glob(storage_path('app/studio-video-work/check-*')) ?: [], 'the work folder is removed');
     }
 
