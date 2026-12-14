@@ -6,6 +6,8 @@ use App\Jobs\ProcessStudioVideo;
 use App\Models\StudioVideoEffectPreset;
 use App\Models\StudioVideoRender;
 use App\Models\StudioWorkspace;
+use App\Services\ReproAi\LlmClient;
+use App\Services\StudioVideo\FitFrameCheck;
 use App\Services\StudioVideo\VideoPricing;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Process\PendingProcess;
@@ -156,6 +158,75 @@ class StudioVideoGenerationTest extends TestCase
         }
         $this->assertSame(3, $whole);
         $this->assertGreaterThanOrEqual(8, count($this->uploads));
+    }
+
+    public function test_a_wrong_extended_frame_is_made_again_and_a_plain_reel_photo_renders_full_width(): void
+    {
+        $user = $this->actor();
+        $workspace = $this->workspace($user, 'portrait');
+        $quote = app(VideoPricing::class)->quote($workspace);
+        $this->assertSame(3, $quote['extendedPhotos']);
+        $this->assertNotContains('Extended photo', array_column($quote['lines'], 'label'));
+        config(['listing-studio.video_pricing.extended_photo_cents' => 50]);
+        $this->assertContains(['label' => 'Extended photo', 'quantity' => 3, 'unitCents' => 50, 'cents' => 150], app(VideoPricing::class)->quote($workspace)['lines']);
+
+        // The first extension comes back as a different picture (white instead of the dark photo): thrown away, made again.
+        $this->frames = [$this->jpeg(768, 1344, 255)];
+        $clipMedia = null;
+        Process::fake(function (PendingProcess $process) use (&$clipMedia) {
+            $arg = fn (string $name) => $process->command[array_search('--'.$name, $process->command, true) + 1];
+            $clipMedia = json_decode(File::get($arg('props')), true)['clipMedia'];
+            foreach ($clipMedia as $media) {
+                $this->assertFileExists($arg('assets').'/'.substr($media['src'], 7));
+            }
+            File::put($arg('out'), 'fake-mp4');
+
+            return Process::result(json_encode(['ok' => true, 'frames' => 300, 'width' => 1080, 'height' => 1920]));
+        });
+        $this->postJson("/api/studio/workspaces/{$workspace->id}/generate", ['version' => 1, 'requestId' => 'checked'])->assertAccepted();
+        $this->runJob($workspace->id);
+        $this->assertSame('completed', StudioWorkspace::findOrFail($workspace->id)->status);
+
+        $this->assertCount(4, array_filter($this->submits, fn (array $payload) => ($payload['aspect_ratio'] ?? null) === '9:16'));
+        // The last photo has no effect and no link of its own: it shows its extended frame instead of a centre cut.
+        $this->assertSame(['c1' => 'video', 'c2' => 'video', 'c3' => 'image'], array_map(fn (array $media) => $media['kind'], $clipMedia));
+        $this->assertSame(0, app(VideoPricing::class)->quote($workspace->fresh())['extendedPhotos']);
+    }
+
+    public function test_a_photo_that_cannot_be_extended_well_is_cut_to_the_frame_instead(): void
+    {
+        $user = $this->actor();
+        $workspace = $this->workspace($user, 'portrait');
+        config(['studio_videos.fit.attempts' => 2]);
+        $this->frames = [$this->jpeg(768, 1344, 255), $this->jpeg(768, 1344, 255), $this->jpeg(768, 1344, 255), $this->jpeg(768, 1344, 255)];
+        $this->postJson("/api/studio/workspaces/{$workspace->id}/generate", ['version' => 1, 'requestId' => 'fallback'])->assertAccepted();
+        $this->runJob($workspace->id);
+        $this->assertSame('completed', StudioWorkspace::findOrFail($workspace->id)->status);
+
+        // All three photos fail once; the first fails again and is given up on, the other two extend on their second attempt.
+        $this->assertCount(6, array_filter($this->submits, fn (array $payload) => ($payload['aspect_ratio'] ?? null) === '9:16'));
+        $this->assertCount(2, File::files($this->root.'/frames/'.$workspace->id));
+    }
+
+    public function test_the_extended_frame_review_rejects_invented_objects_and_never_blocks_when_it_fails(): void
+    {
+        $photo = $this->jpeg(600, 400);
+        $frame = $this->jpeg(768, 1344);
+        config(['studio_videos.fit.review' => true, 'services.openai.api_key' => 'test-key']);
+        $answer = fn (array $verdict) => ['choices' => [['message' => ['content' => json_encode($verdict)]]]];
+        $this->mock(LlmClient::class, fn ($mock) => $mock->shouldReceive('chatCompletion')->times(4)->andReturn(
+            $answer(['sameScene' => true, 'addedObjects' => [], 'seam' => false]),
+            $answer(['sameScene' => true, 'addedObjects' => ['rug'], 'seam' => false]),
+            $answer(['sameScene' => true, 'addedObjects' => [], 'seam' => true]),
+            ['choices' => [['message' => ['content' => '']]]],
+        ));
+        $check = app(FitFrameCheck::class);
+        $this->assertNull($check->problem($photo, $frame));
+        $this->assertSame('something was added', $check->problem($photo, $frame));
+        $this->assertSame('a seam shows', $check->problem($photo, $frame));
+        $this->assertNull($check->problem($photo, $frame));
+        // A changed photo is caught by the pixel check before any review is paid for.
+        $this->assertSame('the photo was changed', $check->problem($photo, $this->jpeg(768, 1344, 255)));
     }
 
     public function test_a_reel_set_to_fill_the_frame_cuts_the_photo_instead_of_extending_it(): void

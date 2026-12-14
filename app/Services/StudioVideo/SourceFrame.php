@@ -78,6 +78,59 @@ class SourceFrame
         return (string) ob_get_clean();
     }
 
+    /**
+     * How well an extended frame still contains the original photo, edge to edge: the smallest average
+     * brightness difference (0 to 255) between the photo and any full-width band of the frame. Small means
+     * the photo is in there unchanged; large means the model redrew, zoomed or cut the scene.
+     */
+    public static function extensionDifference(string $original, string $extended): float
+    {
+        $photo = @imagecreatefromstring($original);
+        $frame = @imagecreatefromstring($extended);
+        if (! $photo || ! $frame) {
+            return 255.0;
+        }
+        $photo = self::upright($photo, $original);
+        $width = 64;
+        $band = max(1, (int) round($width * imagesy($photo) / imagesx($photo)));
+        $height = max(1, (int) round($width * imagesy($frame) / imagesx($frame)));
+        if ($height < $band) {
+            return 255.0;
+        }
+        $a = self::luma($photo, $width, $band);
+        $b = self::luma($frame, $width, $height);
+        $count = $width * $band;
+        $best = 255.0;
+        for ($y = 0; $y <= $height - $band; $y++) {
+            $sum = 0;
+            $offset = $y * $width;
+            for ($i = 0; $i < $count; $i++) {
+                $sum += abs($a[$i] - $b[$offset + $i]);
+            }
+            $best = min($best, $sum / $count);
+        }
+
+        return $best;
+    }
+
+    /** @return list<int> brightness of the image scaled to the given size, row by row */
+    private static function luma(\GdImage $image, int $width, int $height): array
+    {
+        $small = imagecreatetruecolor($width, $height);
+        imagecopyresampled($small, $image, 0, 0, 0, 0, $width, $height, imagesx($image), imagesy($image));
+        imagedestroy($image);
+        $out = [];
+        for ($y = 0; $y < $height; $y++) {
+            for ($x = 0; $x < $width; $x++) {
+                $rgb = imagecolorat($small, $x, $y);
+                $out[] = (int) (0.299 * (($rgb >> 16) & 0xFF) + 0.587 * (($rgb >> 8) & 0xFF) + 0.114 * ($rgb & 0xFF));
+            }
+        }
+        imagedestroy($small);
+
+        return $out;
+    }
+
     private static function sideways(string $bytes): bool
     {
         if (! function_exists('exif_read_data') || ! str_starts_with($bytes, "\xFF\xD8")) {

@@ -29,6 +29,9 @@ trait StudioVideoFixtures
     /** What the fake moderation endpoint answers for AI Motion text. */
     protected bool $flagMotion = false;
 
+    /** Images the fake image model answers with, in order; after these it answers with a plain dark frame. */
+    protected array $frames = [];
+
     protected function setUpStudioVideos(): void
     {
         Queue::fake();
@@ -41,7 +44,7 @@ trait StudioVideoFixtures
             'studio_uploads.disk' => 'public', 'studio_videos.enabled' => true, 'studio_videos.generation_enabled' => true,
             'filesystems.disks.studio_videos.root' => $this->root,
             'studio_videos.render.script' => $render.'/render.mjs', 'studio_videos.render.bundle' => $render.'/bundle',
-            'services.fal.key' => 'test-key',
+            'services.fal.key' => 'test-key', 'studio_videos.fit.review' => false,
         ]);
         $this->beforeApplicationDestroyed(fn () => File::deleteDirectory($this->root) && File::deleteDirectory($render));
         EffectPresetDefinitions::sync();
@@ -88,7 +91,7 @@ trait StudioVideoFixtures
             }
             if (str_ends_with($url, '/frame.jpg')) {
                 // The image model answers near the shape it was given, not exactly.
-                return Http::response($this->jpeg(1024, 1024), 200);
+                return Http::response(array_shift($this->frames) ?? $this->jpeg(1024, 1024), 200);
             }
             if (str_starts_with($url, 'https://v3.fal.media/')) {
                 return Http::response('fake-media-bytes', 200);
@@ -120,9 +123,10 @@ trait StudioVideoFixtures
         return $user;
     }
 
-    protected function jpeg(int $width, int $height): string
+    protected function jpeg(int $width, int $height, int $gray = 0): string
     {
         $image = imagecreatetruecolor($width, $height);
+        imagefill($image, 0, 0, imagecolorallocate($image, $gray, $gray, $gray));
         ob_start();
         imagejpeg($image);
 

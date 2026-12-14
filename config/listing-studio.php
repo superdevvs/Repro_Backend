@@ -35,6 +35,8 @@ return [
         'base_cents' => (int) env('LISTING_STUDIO_VIDEO_BASE_CENTS', 1900),
         'extra_version_cents' => (int) env('LISTING_STUDIO_VIDEO_EXTRA_VERSION_CENTS', 900),
         'ai_clip_cents' => (int) env('LISTING_STUDIO_VIDEO_AI_CLIP_CENTS', 300),
+        // Each photo a full-width reel extends above and below. 0 keeps it included in the base price.
+        'extended_photo_cents' => (int) env('LISTING_STUDIO_VIDEO_EXTENDED_PHOTO_CENTS', 0),
     ],
     // Enable after the matching account, webhook subscriptions and queue are configured.
     'stripe_enabled' => (bool) env('LISTING_STUDIO_STRIPE_ENABLED', false),

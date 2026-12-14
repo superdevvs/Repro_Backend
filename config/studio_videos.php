@@ -12,6 +12,17 @@ return [
     'frame_model' => env('STUDIO_VIDEOS_FRAME_MODEL', 'fal-ai/nano-banana/edit'),
     'clip_seconds' => 5,
 
+    // Full-width reel frames: each extended photo is checked, made again when wrong, then cut to the frame instead.
+    'fit' => [
+        'attempts' => (int) env('STUDIO_VIDEOS_FIT_ATTEMPTS', 3),
+        // Largest average brightness difference (0 to 255) between the photo and its place in the extended frame.
+        // On 16 real test frames the good ones scored 2 to 12 and the wrong ones 17 to 38.
+        'max_difference' => (float) env('STUDIO_VIDEOS_FIT_MAX_DIFFERENCE', 14),
+        // A small vision review for invented objects and seams; needs the OpenAI key.
+        'review' => (bool) env('STUDIO_VIDEOS_FIT_REVIEW', true),
+        'review_model' => env('STUDIO_VIDEOS_FIT_REVIEW_MODEL', 'gpt-6.1-terra'),
+    ],
+
     // Output files (private) and the Remotion renderer: frontend scripts/studio-video/render.mjs with
     // the bundle from `npm run studio-video:bundle`, deployed together so preview and render match.
     'disk' => 'studio_videos',

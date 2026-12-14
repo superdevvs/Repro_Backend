@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\Storage;
  */
 class ClipGenerator
 {
-    public function __construct(private FalService $fal, private WorkspaceMediaService $media, private ClipPlanner $planner) {}
+    public function __construct(private FalService $fal, private WorkspaceMediaService $media, private ClipPlanner $planner, private FitFrameCheck $fitCheck) {}
 
     /** @return array{done: bool, total: int, submitted: int, completed: int} */
     public function advance(StudioWorkspace $workspace, WorkspaceProviderState $state): array
@@ -66,6 +66,22 @@ class ClipGenerator
             }
         }
 
+        // Plain photos in a full-width reel: one extended frame per photo, however many clips show it.
+        $stills = [];
+        foreach ($this->planner->stills($workspace) as $side) {
+            $stills[$side['fit']['key']] ??= $side;
+        }
+        foreach ($stills as $side) {
+            $total++;
+            $number++;
+            if ($this->fitReady($workspace, $state, $side, $number)) {
+                $submitted++;
+                $completed++;
+            } elseif ($state->requestId('fit-'.$side['fit']['key'])) {
+                $submitted++;
+            }
+        }
+
         return ['done' => $completed === $total, 'total' => $total, 'submitted' => $submitted, 'completed' => $completed];
     }
 
@@ -96,7 +112,8 @@ class ClipGenerator
 
     /**
      * A reel's full-width frame: the image model extends the whole photo above and below. Photos that
-     * are already tall are left alone (decided once and remembered).
+     * are already tall are left alone (decided once and remembered). Each result is checked; a wrong one
+     * is thrown away and made again, and after the last attempt the photo is cut to the frame instead.
      */
     private function fitReady(StudioWorkspace $workspace, WorkspaceProviderState $state, array $side, int $number): bool
     {
@@ -127,10 +144,23 @@ class ClipGenerator
             return false;
         }
         $url = $this->guard($state, $key, $number, fn () => $this->fal->modelImageResult($model, $id));
-        $disk->put($path, $this->download($url, $number));
+        $frame = $this->download($url, $number);
         $state->saveRequest($key, null);
+        $problem = $this->fitCheck->problem($bytes ?? $this->original($workspace, $side), $frame);
+        if ($problem === null) {
+            $disk->put($path, $frame);
 
-        return true;
+            return true;
+        }
+        $tries = (int) ($state->get('tries-'.$key) ?? 0) + 1;
+        if ($tries >= max(1, (int) config('studio_videos.fit.attempts', 3))) {
+            $state->put('skip-'.$key, $problem);
+
+            return true;
+        }
+        $state->put('tries-'.$key, $tries);
+
+        return false;
     }
 
     /** Submit at most once per checkpoint key. */

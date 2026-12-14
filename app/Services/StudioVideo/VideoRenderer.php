@@ -112,10 +112,21 @@ class VideoRenderer
 
         $disk = Storage::disk(config('studio_videos.disk', 'studio_videos'));
         $fingerprints = $this->planner->clipFingerprints($workspace);
+        $stills = $this->planner->stills($workspace);
         $clipMedia = [];
         foreach ($variant['clips'] as $clip) {
             $fingerprint = $fingerprints[$clip['id']] ?? null;
             if (! $fingerprint) {
+                // A plain photo in a full-width reel shows its extended frame; without one it is cut to the frame as before.
+                $frame = isset($stills[$clip['id']]) ? ClipPlanner::framePath($workspace, $stills[$clip['id']]['fit']['key']) : null;
+                if ($frame && $disk->exists($frame)) {
+                    $name = 'still-'.substr($stills[$clip['id']]['fit']['key'], 0, 16).'.jpg';
+                    if (! is_file("{$assets}/{$name}")) {
+                        File::put("{$assets}/{$name}", SourceFrame::cut($disk->get($frame), $format));
+                    }
+                    $clipMedia[$clip['id']] = ['src' => "static:{$name}", 'kind' => 'image'];
+                }
+
                 continue;
             }
             $path = ClipPlanner::clipPath($workspace, $fingerprint);

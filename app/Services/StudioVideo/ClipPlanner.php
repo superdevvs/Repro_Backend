@@ -67,6 +67,53 @@ class ClipPlanner
         return $specs;
     }
 
+    /**
+     * Reel clips shown as a plain photo (no effect, no link, no crop of their own) when the reel keeps
+     * the full width: clipId => {mediaId, crop, fit}. Their photo is extended like an AI clip's.
+     *
+     * @return array<string, array{mediaId: string, crop: null, fit: array{key: string, prompt: string}}>
+     */
+    public function stills(StudioWorkspace $workspace): array
+    {
+        $timeline = $workspace->config['timeline'] ?? null;
+        if (! is_array($timeline) || ($timeline['format'] ?? null) !== 'portrait' || ($timeline['framing'] ?? 'full') !== 'full') {
+            return [];
+        }
+        $media = collect($workspace->media ?? [])->keyBy('id')->all();
+        $presets = StudioVideoEffectPreset::query()->get()->keyBy('slug');
+        $stills = [];
+        foreach ($timeline['variants'] ?? [] as $variant) {
+            $clips = array_values($variant['clips'] ?? []);
+            foreach ($clips as $i => $clip) {
+                if (! empty($clip['effect']) || is_array($clip['crop'] ?? null) || ! isset($media[$clip['mediaId'] ?? ''])
+                    || $this->spec($clip, ! empty($clip['linkedToNext']) ? ($clips[$i + 1] ?? null) : null, $presets, $media, 'portrait', true)) {
+                    continue;
+                }
+                $stills[(string) $clip['id']] = self::side($clip, $media, true);
+            }
+        }
+
+        return $stills;
+    }
+
+    /** Full-width frames this video still has to make: every fit key used by an AI clip or a plain photo. */
+    public function fitKeys(StudioWorkspace $workspace): array
+    {
+        $keys = [];
+        foreach ($this->plan($workspace) as $spec) {
+            foreach ([$spec['start'], $spec['end']] as $side) {
+                if (isset($side['fit'])) {
+                    $keys[$side['fit']['key']] = true;
+                }
+            }
+        }
+        foreach ($this->stills($workspace) as $side) {
+            $keys[$side['fit']['key']] = true;
+        }
+
+        return array_keys($keys);
+    }
+
     /** clipId => fingerprint for every clip that has (or will have) an AI clip. */
     public function clipFingerprints(StudioWorkspace $workspace): array
     {
@@ -110,17 +157,7 @@ class ClipPlanner
             return null;
         }
         $crop = is_array($clip['crop'] ?? null) ? $clip['crop'] : null;
-        $side = function (array $of) use ($media, $fit): array {
-            $crop = is_array($of['crop'] ?? null) ? $of['crop'] : null;
-            $side = ['mediaId' => (string) $of['mediaId'], 'crop' => $crop];
-            if ($fit && ! $crop) {
-                $side['fit'] = ['key' => hash('sha256', json_encode([
-                    'fit' => 1, 'model' => config('studio_videos.frame_model'), 'media' => self::identity($media[$of['mediaId']]), 'prompt' => self::FIT_PROMPT,
-                ], JSON_UNESCAPED_SLASHES)), 'prompt' => self::FIT_PROMPT];
-            }
-
-            return $side;
-        };
+        $side = fn (array $of): array => self::side($of, $media, $fit);
         $start = $side($clip);
         $end = $next ? $side($next) : null;
         $slug = null;
@@ -157,6 +194,20 @@ class ClipPlanner
         ], JSON_UNESCAPED_SLASHES));
 
         return ['fingerprint' => $fingerprint, 'format' => $format, 'start' => $start, 'end' => $end, 'prompt' => $prompt, 'effect' => $slug];
+    }
+
+    /** One end of a clip: the photo, its crop and, for a full-width reel without a crop, the frame that extends it. */
+    private static function side(array $of, array $media, bool $fit): array
+    {
+        $crop = is_array($of['crop'] ?? null) ? $of['crop'] : null;
+        $side = ['mediaId' => (string) $of['mediaId'], 'crop' => $crop];
+        if ($fit && ! $crop) {
+            $side['fit'] = ['key' => hash('sha256', json_encode([
+                'fit' => 1, 'model' => config('studio_videos.frame_model'), 'media' => self::identity($media[$of['mediaId']]), 'prompt' => self::FIT_PROMPT,
+            ], JSON_UNESCAPED_SLASHES)), 'prompt' => self::FIT_PROMPT];
+        }
+
+        return $side;
     }
 
     private function frame(array $source, string $prompt, string $format, ?array $crop, ?string $fit = null): array
