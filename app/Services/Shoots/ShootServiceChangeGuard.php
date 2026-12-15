@@ -31,6 +31,15 @@ class ShootServiceChangeGuard
         protected InvoiceAdjustmentService $invoiceAdjustments
     ) {}
 
+    public function removesAllocatedLine(Shoot $shoot, array $target): bool
+    {
+        $kept = collect($target)->flatMap(fn ($row) => [
+            $row['shoot_service_id'] ?? null, $row['replaces_shoot_service_id'] ?? null,
+        ])->filter()->all();
+
+        return $shoot->serviceItems()->whereNotIn('id', $kept)->whereHas('paymentAllocations')->exists();
+    }
+
     public function canRemoveAllServices(Shoot $shoot, ?User $actor): bool
     {
         $access = app(ShootManagementAccess::class);

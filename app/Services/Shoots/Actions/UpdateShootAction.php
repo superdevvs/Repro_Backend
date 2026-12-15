@@ -438,7 +438,8 @@ class UpdateShootAction
                 );
             }
 
-            $serviceDetachImpact = ($isMultiUnit && ! $deliveredCorrection) ? null : $this->serviceChangeGuard->assertChangeAllowed(
+            $serviceDetachImpact = ($isMultiUnit && ! $deliveredCorrection
+                && ! $this->serviceChangeGuard->removesAllocatedLine($shoot, $targetServicesForChange)) ? null : $this->serviceChangeGuard->assertChangeAllowed(
                 $shoot,
                 $targetServicesForChange,
                 $user,

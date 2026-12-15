@@ -322,6 +322,83 @@ class MultiUnitBookingTest extends TestCase
         $this->assertSame(2, $this->shoot->serviceItems()->count());
     }
 
+    public function test_paid_unit_removal_requires_confirmation_and_reassigns_payment(): void
+    {
+        $this->persist($this->payload());
+        $rep = User::factory()->create(['role' => 'salesRep']);
+        $this->shoot->update(['rep_id' => $rep->id, 'status' => 'scheduled', 'workflow_status' => 'scheduled',
+            'state' => 'NJ', 'tax_amount' => 0, 'tax_percent' => 0, 'payment_status' => 'partial']);
+        Sanctum::actingAs($rep);
+        [$removed, $kept] = $this->shoot->serviceItems;
+        $payment = \App\Models\Payment::factory()->create(['shoot_id' => $this->shoot->id, 'amount' => 75, 'status' => 'completed']);
+        $payment->serviceAllocations()->create(['shoot_service_id' => $removed->id, 'amount' => 75]);
+        $payload = $this->existingPayload();
+        array_shift($payload['service_lines']);
+        array_shift($payload['units']);
+        $url = '/api/shoots/'.$this->shoot->id;
+        $planner = app(MultiUnitBookingService::class);
+        try {
+            $planner->prepare($this->shoot, $payload, $this->client);
+            $this->fail('Client should not be allowed to release a payment.');
+        } catch (ValidationException $error) {
+            $this->assertArrayHasKey('service_lines', $error->errors());
+        }
+        try {
+            $planner->persist($this->shoot, $planner->prepare($this->shoot, $payload, $rep));
+            $this->fail('Direct persistence must require the confirmed removal IDs.');
+        } catch (ValidationException $error) {
+            $this->assertArrayHasKey('service_lines', $error->errors());
+        }
+        $preview = $this->patchJson($url, $payload)->assertConflict()->assertJsonPath('code', 'service_detach_confirmation_required');
+        $this->assertEquals(75, $preview->json('impact.payment_allocations_released'));
+        $this->assertEquals(25, $preview->json('impact.new_balance'));
+        $this->patchJson($url, $payload + ['confirm_service_detach' => true, 'service_detach_confirmation_token' => str_repeat('0', 64)])->assertConflict();
+        $this->assertSame($removed->id, $payment->serviceAllocations()->sole()->shoot_service_id);
+        $this->patchJson($url, $payload + ['confirm_service_detach' => true,
+            'service_detach_confirmation_token' => $preview->json('confirmation_token')])->assertOk();
+        $this->assertNull($removed->fresh());
+        $this->assertSame($kept->id, $payment->serviceAllocations()->sole()->shoot_service_id);
+        $this->assertEquals(75, $payment->serviceAllocations()->sole()->amount);
+        $this->assertEquals(75, $payment->fresh()->amount);
+    }
+
+    public function test_paid_unit_removal_reprices_one_visit_and_rechecks_discount(): void
+    {
+        config(['availability.hybrid_travel_enabled' => true]);
+        $booking = $this->payload(1);
+        foreach ([150, 125, 145] as $price) {
+            $service = Service::factory()->create(['price' => $price, 'pricing_type' => 'fixed']);
+            $booking['service_lines'][] = ['client_key' => 'line-'.$price, 'unit_client_key' => 'unit-1', 'service_id' => $service->id];
+        }
+        $this->persist($booking);
+        $rep = User::factory()->create(['role' => 'salesRep']);
+        $this->shoot->update(['rep_id' => $rep->id, 'state' => 'NJ', 'tax_amount' => 0, 'tax_percent' => 0,
+            'base_quote' => 520, 'total_quote' => 520, 'payment_status' => 'partial', 'status' => 'scheduled', 'workflow_status' => 'scheduled']);
+        Sanctum::actingAs($rep);
+        $payment = \App\Models\Payment::factory()->create(['shoot_id' => $this->shoot->id, 'amount' => 375, 'status' => 'completed']);
+        foreach ($this->shoot->serviceItems as $line) {
+            if ($line->price != 145) $payment->serviceAllocations()->create(['shoot_service_id' => $line->id, 'amount' => $line->price]);
+        }
+        $payload = $this->existingPayload();
+        $payload['service_lines'] = array_values(array_filter($payload['service_lines'], fn ($row) => $row['client_key'] !== 'line-1'));
+        $this->postJson('/api/photographer/availability/feasibility', $payload + [
+            'shoot_id' => $this->shoot->id, 'action_mode' => 'update', 'timezone' => 'America/New_York',
+        ])->assertOk();
+        $url = '/api/shoots/'.$this->shoot->id;
+        $first = $this->patchJson($url, $payload)->assertConflict();
+        $this->assertEquals(45, $first->json('impact.new_balance'));
+        $payload += ['discount_type' => 'percent', 'discount_value' => 5, 'confirm_service_detach' => true,
+            'service_detach_confirmation_token' => $first->json('confirmation_token')];
+        $second = $this->patchJson($url, $payload)->assertConflict();
+        $this->assertEquals(24, $second->json('impact.new_balance'));
+        $this->assertSame(4, $this->shoot->serviceItems()->count());
+        $payload['service_detach_confirmation_token'] = $second->json('confirmation_token');
+        $this->patchJson($url, $payload)->assertOk();
+        $this->assertEquals(399, $this->shoot->fresh()->total_quote);
+        $this->assertEquals(375, $payment->serviceAllocations()->sum('amount'));
+        $this->assertEquals(100, $this->shoot->serviceItems()->where('price', 145)->sole()->paymentAllocations()->sum('amount'));
+    }
+
     public function test_removal_with_media_is_rejected_atomically(): void
     {
         $this->persist($this->payload());

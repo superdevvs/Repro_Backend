@@ -240,6 +240,11 @@ class MultiUnitBookingService
         }
         foreach ($removed as $line) {
             $this->assertRemovable($line);
+            if ($line->paymentAllocations()->exists() && ($existingUnits->isEmpty()
+                || ! in_array($shoot->status, ['requested', 'scheduled', 'on_hold'], true)
+                || $shoot->active_work_started_at || ! app(ShootManagementAccess::class)->canEdit($shoot, $actor))) {
+                $this->fail('service_lines', 'Only booking staff can remove a paid service before work starts. Contact an administrator.');
+            }
         }
         // A missing unit can only be removed after every one of its lines was explicitly removed.
         foreach ($existingUnits as $unit) {
@@ -255,8 +260,13 @@ class MultiUnitBookingService
         return ['units' => $units, 'services' => $services, 'removed_ids' => $removed->pluck('id')->all()];
     }
 
-    public function persist(Shoot $shoot, array $prepared): void
+    public function persist(Shoot $shoot, array $prepared, array $confirmedRemovalIds = []): void
     {
+        $unconfirmed = array_diff($prepared['removed_ids'], $confirmedRemovalIds);
+        if ($unconfirmed && $shoot->serviceItems()->whereIn('id', $unconfirmed)->whereHas('paymentAllocations')->exists()) {
+            $this->fail('service_lines', 'Review and confirm the payment changes before removing this service.');
+        }
+
         $unitIds = [];
         foreach ($prepared['units'] as $unitData) {
             $unit = ! empty($unitData['id']) ? $shoot->units()->findOrFail($unitData['id']) : new ShootUnit(['shoot_id' => $shoot->id]);
@@ -291,7 +301,7 @@ class MultiUnitBookingService
     private function assertRemovable(ShootService $line): void
     {
         $blocked = ! in_array($line->workflow_status, [null, 'pending', 'scheduled'], true)
-            || $line->files()->exists() || $line->paymentAllocations()->exists()
+            || $line->files()->exists() || $line->delivered_at || $line->ready_at || $line->cancelled_at
             || $line->compensations()->exists() || $line->sourceForCompReshootItems()->exists();
         foreach (['shoot_media_albums', 'shoot_upload_attempts', 'editor_payouts'] as $table) {
             if (Schema::hasTable($table) && Schema::hasColumn($table, 'shoot_service_id')) {
@@ -308,7 +318,7 @@ class MultiUnitBookingService
             });
         }
         if ($blocked) {
-            $this->fail('service_lines', 'This line has media, work, payment, or audit history. Keep it and use its dedicated cancellation workflow.');
+            $this->fail('service_lines', ($line->service?->name ?? 'This service').' has work, media or accounting history. Keep it on the booking and contact an administrator for cancellation.');
         }
     }
 

@@ -224,8 +224,9 @@ class ShootEditablePayloadService
             }
 
             $deliveredCorrection = app(DeliveredSalesServicePlan::class)->applies($lockedShoot, $actor, $validated);
-            if ($serviceChangeRequested && (! $isMultiUnit || $deliveredCorrection)) {
-                $targetServices = $this->targetServicesFor($lockedShoot, $validated, $actor);
+            $targetServices = $serviceChangeRequested ? $this->targetServicesFor($lockedShoot, $validated, $actor) : [];
+            if ($serviceChangeRequested && (! $isMultiUnit || $deliveredCorrection
+                || $this->serviceChangeGuard->removesAllocatedLine($lockedShoot, $targetServices))) {
                 $serviceDetachImpact = $this->serviceChangeGuard->assertChangeAllowed(
                     $lockedShoot,
                     $targetServices,
@@ -251,7 +252,8 @@ class ShootEditablePayloadService
                 $removalAccounting->preserveEditorPayouts($lockedShoot, $accountingBefore,
                     $this->targetServicesFor($lockedShoot, $validated, $actor));
             }
-            $this->applyWithinTransaction($lockedShoot, $validated, $actor);
+            $this->applyWithinTransaction($lockedShoot, $validated, $actor,
+                array_column($serviceDetachImpact['removed_services'] ?? [], 'shoot_service_id'));
             if ($accountingBefore !== null) {
                 $removalAccounting->reconcile($lockedShoot->fresh(), $accountingBefore, $actor);
             }
@@ -277,7 +279,7 @@ class ShootEditablePayloadService
         $shoot->refresh();
     }
 
-    protected function applyWithinTransaction(Shoot $shoot, array $validated, ?User $actor = null): void
+    protected function applyWithinTransaction(Shoot $shoot, array $validated, ?User $actor = null, array $confirmedRemovalIds = []): void
     {
         app(ActiveVideoLinkOutput::class)->ensureBaseline($shoot);
         $shoot->loadMissing('services');
@@ -377,7 +379,7 @@ class ShootEditablePayloadService
             $invoiceNeedsRefresh = true;
         } elseif ($isMultiUnit && (array_key_exists('units', $validated) || array_key_exists('service_lines', $validated))) {
             $prepared = app(MultiUnitBookingService::class)->prepare($shoot, $validated, $actor);
-            app(MultiUnitBookingService::class)->persist($shoot, $prepared);
+            app(MultiUnitBookingService::class)->persist($shoot, $prepared, $confirmedRemovalIds);
             $shoot->service_id = $targetServices[0]['id'] ?? null;
             $invoiceNeedsRefresh = true;
         } elseif (! $isMultiUnit && (
