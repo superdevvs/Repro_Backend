@@ -99,6 +99,29 @@ class SupplementalDeliveryTest extends TestCase
         $this->assertSame(1, DB::table('shoot_delivery_receipts')->where('shoot_id', $shoot->id)->count());
     }
 
+    public function test_late_video_after_historical_no_content_receipt_requires_review(): void
+    {
+        $actor = User::factory()->create(['role' => 'admin']);
+        $shoot = Shoot::factory()->create(['status' => 'ready', 'workflow_status' => 'ready', 'scheduled_at' => now()->subDay()]);
+        $item = $shoot->serviceItems()->create(['service_id' => Service::factory()->videoIntake()->create()->id,
+            'quantity' => 1, 'price' => 50, 'workflow_status' => 'ready', 'delivery_status' => 'ready', 'scheduled_at' => now()->subDay()]);
+        $plans = app(DeliveryPlanService::class);
+        $this->finalize($shoot, $actor, $plans->validateSelection($shoot, $actor, [
+            'component_ids' => [$item->id.':video'], 'mode' => 'manual_no_content', 'confirmed' => true, 'reason' => 'Bundled video',
+        ]));
+        DB::table('shoot_delivery_receipts')->where('shoot_id', $shoot->id)->update(['evidence' => json_encode(['confirmed' => true, 'files' => []])]);
+        $this->travel(1)->day();
+        $file = ShootFile::forceCreate(['shoot_id' => $shoot->id, 'shoot_service_id' => $item->id, 'filename' => 'social.mp4',
+            'stored_filename' => 'social.mp4', 'path' => 'social.mp4', 'file_size' => 100, 'file_type' => 'video/mp4',
+            'mime_type' => 'video/mp4', 'media_type' => 'video', 'workflow_stage' => 'completed', 'scan_status' => 'clean', 'uploaded_by' => $actor->id]);
+        $plans->forgetReleasedFiles($shoot);
+        $this->assertTrue($plans->canFinalizeDelivery($shoot->fresh(), $actor));
+        $this->assertFalse($plans->releasedFile($file->fresh()));
+        $this->finalize($shoot, $actor);
+        $this->assertTrue($plans->releasedFile($file->fresh()));
+        $this->assertFalse($plans->canFinalizeDelivery($shoot->fresh(), $actor));
+    }
+
     public function test_manual_completion_does_not_accidentally_approve_or_require_local_media(): void
     {
         $actor = User::factory()->create(['role' => 'admin']);
@@ -116,5 +139,19 @@ class SupplementalDeliveryTest extends TestCase
         $this->assertSame('completed', $file->fresh()->workflow_stage);
         $this->assertFalse(app(DeliveryPlanService::class)->releasedFile($file->fresh()));
         $this->assertSame([], app(DeliveryPlanService::class)->plan($shoot->fresh(), $actor)['remaining_component_ids']);
+
+        $late = $file->replicate();
+        $late->filename = 'late.jpg';
+        $late->save();
+        $plans = app(DeliveryPlanService::class);
+        $plans->forgetReleasedFiles($shoot);
+        $plan = $plans->plan($shoot->fresh(), $actor);
+        $this->assertSame([$item->id.':photo'], $plan['ready_component_ids']);
+        $this->assertSame([$late->id], $plan['components'][0]['file_ids']);
+        $this->assertFalse($plans->releasedFile($late->fresh()));
+        $this->finalize($shoot, $actor);
+        $this->assertTrue($plans->releasedFile($late->fresh()));
+        $this->assertFalse($plans->releasedFile($file->fresh()));
+        $this->assertSame([], $plans->plan($shoot->fresh(), $actor)['remaining_component_ids']);
     }
 }

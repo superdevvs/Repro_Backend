@@ -112,6 +112,18 @@ class DeliveryPlanService
                         || (! $file->shoot_service_id && $items->count() === 1));
                 $receipt = $receiptsByItem->get($item->id, collect())->first(fn ($row) => $row->component_key === $requirement['key']
                     && ($row->execution_key === $componentExecution || (empty($requirement['execution_key']) && $item->workflow_status === 'delivered' && $item->delivery_status === 'delivered')));
+                // Keep files present at a no-content decision out of later approvals,
+                // even after a supplemental media receipt becomes the latest one.
+                $manual = $receiptsByItem->get($item->id, collect())->first(fn ($row) =>
+                    $row->method === 'manual_no_content' && $row->component_key === $requirement['key']
+                    && $row->execution_key === $componentExecution);
+                if ($manual && $kind !== 'legacy') {
+                    $lastId = json_decode($manual->evidence, true)['last_file_id'] ?? null;
+                    $files = $files->filter(fn (ShootFile $file) => $lastId !== null
+                        ? $file->id > $lastId
+                        : $file->getRawOriginal('created_at') > $manual->delivered_at);
+                }
+                $files = $files->values();
                 $external = $this->externalEvidence($shoot, $item, $kind, $items);
                 $resolved = $cancelled || ($kind === 'legacy' && $item->workflow_status === 'delivered' && $item->delivery_status === 'delivered')
                     || ($receipt && $this->validReceipt($receipt, $allById, $external,
@@ -121,7 +133,7 @@ class DeliveryPlanService
                 // added outputs to the ordinary reviewed finalization path.
                 // External/no-content completion does not approve local files.
                 $approvedVersions = collect($receipt ? (json_decode($receipt->evidence, true)['files'] ?? []) : []);
-                $additionalOutput = $resolved && ! $cancelled && $receipt?->method === 'media' && $kind !== 'legacy' && $files->contains(fn ($file) =>
+                $additionalOutput = $resolved && ! $cancelled && in_array($receipt?->method, ['media', 'manual_no_content'], true) && $kind !== 'legacy' && $files->contains(fn ($file) =>
                     ! $approvedVersions->contains(fn ($entry) =>
                         (int) $entry['id'] === (int) $file->id && (int) $entry['version'] === (int) ($file->content_version ?: 1))
                     && ! $this->releasedFile($file->setRelation('shoot', $shoot)));
@@ -288,6 +300,9 @@ class DeliveryPlanService
                 'missing_components' => in_array($method, ['manual_no_content', 'defer'], true) ? [$component['label']] : [], 'confirmed' => $intent['confirmed'],
                 'operation_mode' => $intent['mode'], 'allow_without_content' => $intent['allow_without_content'], 'complete_without_content' => $intent['complete_without_content'] ?? false,
                 'request_plan_revision' => $intent['request_plan_revision']];
+            if ($method === 'manual_no_content') {
+                $evidence['last_file_id'] = (int) $shoot->files()->max('id');
+            }
             // The historical single-line fallback is an explicit reviewed scope.
             // Bind its exact approved files atomically; never guess across lines.
             if ($method === 'media' && $shoot->serviceItems()->count() === 1) {
