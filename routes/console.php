@@ -121,3 +121,12 @@ Artisan::command('groundwire-sms:recover', function () {
 \Illuminate\Support\Facades\Schedule::command('provider:auto-deliver --limit=100')->everyFiveMinutes()->withoutOverlapping();
 \Illuminate\Support\Facades\Schedule::command('delivery-notifications:recover --limit=100')->everyMinute()->withoutOverlapping();
 \Illuminate\Support\Facades\Schedule::command('aryeo:monitor-api')->everyMinute()->withoutOverlapping();
+
+\Illuminate\Support\Facades\Artisan::command('checkins:weekly-summary', function (\App\Services\ClientCheckins $checkins) {
+    $settings = $checkins->settings();
+    if ($settings['enabled'] && $settings['automatic_summary']) {
+        $checkins->summary(now('America/New_York')->startOfWeek(\Carbon\Carbon::MONDAY)->subWeek()->toDateString());
+    }
+});
+\Illuminate\Support\Facades\Schedule::command('checkins:weekly-summary')
+    ->weeklyOn(1, '08:00')->timezone('America/New_York')->withoutOverlapping(30)->runInBackground();

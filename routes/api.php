@@ -1714,3 +1714,14 @@ Route::middleware(['auth:sanctum', 'role:admin,superadmin', 'permission:accounti
 
 require __DIR__.'/listing-studio-processing.php';
 require __DIR__.'/higgsfield-connection.php';
+
+Route::middleware(['auth:sanctum','throttle:30,1'])->prefix('checkins')->controller(\App\Http\Controllers\API\CheckinController::class)->group(function(){
+ Route::match(['get','put'],'preference','preference');
+ Route::post('offer','offer');
+ Route::post('{id}/respond','respond')->whereUuid('id');
+ Route::get('report','report');
+ Route::get('mine','mine');
+ Route::put('campaign','save');
+ Route::put('{id}/followup','followup')->whereUuid('id');
+ Route::post('summary','summary')->middleware('throttle:4,1');
+});

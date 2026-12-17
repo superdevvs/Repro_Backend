@@ -1,0 +1,248 @@
+[
+  {
+    "key": "01",
+    "title": "Overall experience",
+    "prompt": "How was your last shoot with us?",
+    "type": "faces",
+    "options": [],
+    "icons": [],
+    "art": 1
+  },
+  {
+    "key": "02",
+    "title": "Booking",
+    "prompt": "What would make booking easier?",
+    "type": "choice",
+    "options": [
+      "More time slots",
+      "Clearer pricing",
+      "Easier rescheduling",
+      "Choosing my photographer",
+      "Everything works well",
+      "Something else"
+    ],
+    "icons": [
+      "Calendar",
+      "Tag",
+      "RefreshCw",
+      "Camera",
+      "CheckCircle",
+      "MessageCircle"
+    ],
+    "art": 2
+  },
+  {
+    "key": "03",
+    "title": "Photo quality",
+    "prompt": "How satisfied are you with your latest photos?",
+    "type": "stars",
+    "options": [],
+    "icons": [],
+    "art": 3
+  },
+  {
+    "key": "04",
+    "title": "Suggestions",
+    "prompt": "What’s one thing you’d change about R/E Pro Photos?",
+    "type": "text",
+    "options": [],
+    "icons": [],
+    "art": 4
+  },
+  {
+    "key": "05",
+    "title": "Photographer",
+    "prompt": "How was your experience with {photographer}?",
+    "type": "faces",
+    "options": [],
+    "icons": [],
+    "art": 5
+  },
+  {
+    "key": "06",
+    "title": "Delivery",
+    "prompt": "How was our delivery speed?",
+    "type": "choice",
+    "options": [
+      "Faster than expected",
+      "Just right",
+      "Could be faster",
+      "Too slow",
+      "It varies between shoots"
+    ],
+    "icons": [
+      "Zap",
+      "CheckCircle",
+      "Timer",
+      "Clock",
+      "RefreshCw"
+    ],
+    "art": 6
+  },
+  {
+    "key": "07",
+    "title": "Services",
+    "prompt": "Which service would you like to see more of?",
+    "type": "choice",
+    "options": [
+      "Social media reels",
+      "Virtual staging",
+      "Cinematic property videos",
+      "Agent branding videos",
+      "AI marketing materials",
+      "Neighborhood highlights",
+      "Something else"
+    ],
+    "icons": [
+      "Clapperboard",
+      "Sofa",
+      "Film",
+      "User",
+      "Sparkles",
+      "MapPin",
+      "MessageCircle"
+    ],
+    "art": 7
+  },
+  {
+    "key": "08",
+    "title": "Editing style",
+    "prompt": "Which photo editing style do you prefer?",
+    "type": "photos",
+    "options": [],
+    "icons": [],
+    "art": 8
+  },
+  {
+    "key": "09",
+    "title": "Dashboard",
+    "prompt": "What could we improve in your dashboard?",
+    "type": "choice",
+    "options": [
+      "Booking a shoot",
+      "Finding past properties",
+      "Downloading photos",
+      "Managing invoices",
+      "Requesting edits",
+      "Mobile experience",
+      "Something else"
+    ],
+    "icons": [
+      "Calendar",
+      "Search",
+      "Download",
+      "Receipt",
+      "SlidersHorizontal",
+      "Smartphone",
+      "MessageCircle"
+    ],
+    "art": 9
+  },
+  {
+    "key": "10",
+    "title": "Communication",
+    "prompt": "How well do we keep you informed?",
+    "type": "choice",
+    "options": [
+      "Too many updates",
+      "Just the right amount",
+      "I’d like more updates",
+      "I sometimes miss important information"
+    ],
+    "icons": [
+      "BellOff",
+      "CheckCircle",
+      "BellPlus",
+      "MessageCircle"
+    ],
+    "art": 10
+  },
+  {
+    "key": "11",
+    "title": "Value",
+    "prompt": "How would you rate the value for money?",
+    "type": "stars",
+    "options": [],
+    "icons": [],
+    "art": 11
+  },
+  {
+    "key": "12",
+    "title": "Listing preparation",
+    "prompt": "What’s the hardest part of getting a listing ready?",
+    "type": "choice",
+    "options": [
+      "Preparing the property",
+      "Coordinating with homeowners",
+      "Scheduling photography",
+      "Meeting listing deadlines",
+      "Creating marketing materials",
+      "Managing multiple listings",
+      "Something else"
+    ],
+    "icons": [
+      "Home",
+      "Users",
+      "Calendar",
+      "Clock",
+      "Image",
+      "Layers",
+      "MessageCircle"
+    ],
+    "art": 12
+  },
+  {
+    "key": "13",
+    "title": "Recommendations",
+    "prompt": "How likely are you to recommend us to another agent?",
+    "type": "score",
+    "options": [],
+    "icons": [],
+    "art": 13
+  },
+  {
+    "key": "14",
+    "title": "Your ideas",
+    "prompt": "If you ran R/E Pro Photos for a day, what would you change first?",
+    "type": "text",
+    "options": [],
+    "icons": [],
+    "art": 14
+  },
+  {
+    "key": "welcome",
+    "title": "New accounts",
+    "prompt": "How easy was it to set up your account?",
+    "type": "faces",
+    "art": 9,
+    "options": [],
+    "icons": []
+  },
+  {
+    "key": "return",
+    "title": "Re-engagement",
+    "prompt": "What would help you book your next shoot with us?",
+    "type": "text",
+    "art": 14,
+    "options": [],
+    "icons": []
+  },
+  {
+    "key": "revision",
+    "title": "Revisions",
+    "prompt": "How satisfied are you with your latest revision?",
+    "type": "stars",
+    "art": 8,
+    "options": [],
+    "icons": []
+  },
+  {
+    "key": "recap",
+    "title": "You asked, we delivered",
+    "prompt": "You asked, we delivered",
+    "type": "recap",
+    "art": 13,
+    "options": [],
+    "icons": []
+  }
+]
