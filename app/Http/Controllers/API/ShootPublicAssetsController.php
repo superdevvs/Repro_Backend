@@ -105,6 +105,9 @@ class ShootPublicAssetsController extends Controller
         }
 
         $assets['video_access_restricted'] = true;
+        if (isset($assets['enhancement_categories'])) {
+            $assets['enhancement_categories'] = array_intersect_key($assets['enhancement_categories'], array_flip($assets['photos'] ?? []));
+        }
         $assets['tour_links'] = $this->stripVideoTourLinks($assets['tour_links'] ?? []);
         $assets['embeds'] = [];
 

@@ -26,6 +26,18 @@ class PublicTourImageRevalidationTest extends TestCase
         config(['media.read_from_r2' => false, 'media.r2_only' => false, 'media.download_offload' => false]);
     }
 
+    public function test_only_branded_tours_label_published_enhancement_urls(): void
+    {
+        [$shoot, $file] = $this->photo();
+        $file->forceFill(['media_type' => 'virtual_staging'])->save();
+        $service = app(ShootPublicAssetsService::class);
+        $payload = $service->buildTypedPublicAssets($shoot->fresh(), 'branded', false);
+        $this->assertSame([$payload['photos'][0] => 'virtual-staging'], $payload['enhancement_categories']);
+        $this->assertArrayNotHasKey('enhancement_categories', $service->buildTypedPublicAssets($shoot->fresh(), 'mls', false));
+        $file->forceFill(['is_hidden' => true])->save();
+        $this->assertArrayNotHasKey('enhancement_categories', $service->buildTypedPublicAssets($shoot->fresh(), 'branded', false));
+    }
+
     private function photo(): array
     {
         $shoot = Shoot::factory()->create([

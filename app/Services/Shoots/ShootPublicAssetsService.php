@@ -86,7 +86,8 @@ class ShootPublicAssetsService
             $shoot = app(ShootUnitTourScope::class)->projectPublic($shoot, $unit);
             $reconcilePayments = false;
         }
-        $assets = $this->buildPublicAssets($shoot, $reconcilePayments);
+        $categories = [];
+        $assets = $this->buildPublicAssets($shoot, $reconcilePayments, $categories);
         $videoFileUrls = $assets['video_file_urls'];
         unset($assets['video_file_urls']);
         $isBranded = $type === 'branded';
@@ -279,6 +280,11 @@ class ShootPublicAssetsService
             $assets['shoot']['unit_id'] = $unit->id;
             $assets['shoot']['unit_label'] = $unit->label;
             $assets['shoot']['address'] = $shoot->address.' · '.$unit->label;
+        }
+        // Only annotate URLs surviving the unit, delivery and tour visibility rules.
+        if ($isBranded && $categories) {
+            $visible = array_intersect_key($categories, array_flip(array_merge($assets['photos'], $assets['videos'])));
+            if ($visible) $assets['enhancement_categories'] = $visible;
         }
         $assets['type'] = $type;
         $assets['zillow_viewer'] = $zillowViewer;
@@ -707,7 +713,7 @@ class ShootPublicAssetsService
      *   measured at ~5.5s on a shoot with an open balance - far too slow for the
      *   link-preview endpoint the edge hits on every page view.
      */
-    protected function buildPublicAssets(Shoot $shoot, bool $reconcilePayments = true): array
+    protected function buildPublicAssets(Shoot $shoot, bool $reconcilePayments = true, array &$categories = []): array
     {
         abort_if($shoot->isImportDraft(), 404);
 
@@ -803,7 +809,14 @@ class ShootPublicAssetsService
                 }
             } elseif ($isVideo) {
                 $videoFileUrls[$file->id] = $url;
+            } else {
+                continue;
             }
+
+            $preset = $file->galleryEditPreset()
+                ?? ShootFile::normalizeTreatment($file->media_type)
+                ?? ShootFile::normalizeTreatment($file->treatment);
+            if ($preset) $categories[$url] = str_replace('_', '-', $preset);
         }
 
         return [
