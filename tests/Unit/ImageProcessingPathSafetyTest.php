@@ -128,6 +128,43 @@ class ImageProcessingPathSafetyTest extends TestCase
     }
 
     #[Test]
+    public function rebuilding_raw_previews_cannot_overwrite_same_named_edited_images(): void
+    {
+        Storage::fake('public');
+        $disk = Storage::fake('local');
+        $service = app(ImageProcessingService::class);
+        $edited = $this->seededFile();
+        $edited->media_type = 'edited';
+        $raw = $this->seededFile();
+        $raw->id = 1504;
+        $raw->media_type = 'raw';
+        $editedSource = UploadedFile::fake()->image('listing-photo.jpg', 64, 32);
+        $rawSource = UploadedFile::fake()->image('listing-photo.jpg', 32, 64);
+        $columns = ['thumbnail_path', 'grid_path', 'web_path', 'placeholder_path'];
+
+        $this->assertTrue($service->processImage($edited, $editedSource->getRealPath()));
+        $this->assertTrue($service->processImage($raw, $rawSource->getRealPath()));
+        $rawPaths = $raw->only($columns);
+        $this->assertTrue($service->processImage($raw, $rawSource->getRealPath()));
+        $this->assertSame($rawPaths, $raw->only($columns), 'Retries must reuse unchanged RAW previews.');
+
+        foreach ($columns as $column) {
+            $this->assertNotSame($edited->{$column}, $raw->{$column}, $column);
+            [$width, $height] = getimagesize($disk->path($edited->{$column}));
+            $this->assertGreaterThan($height, $width, "Rebuilding RAW replaced the edited {$column}.");
+        }
+
+        // A changed preview needs a fresh URL, even if it now has identical
+        // pixels to another row that may be deleted independently.
+        $this->assertTrue($service->processImage($raw, $editedSource->getRealPath()));
+        foreach ($columns as $column) {
+            $this->assertNotSame($rawPaths[$column], $raw->{$column}, $column);
+            $this->assertNotSame($edited->{$column}, $raw->{$column}, $column);
+            $disk->assertExists($rawPaths[$column]);
+        }
+    }
+
+    #[Test]
     public function a_run_that_generates_nothing_leaves_existing_paths_intact(): void
     {
         Storage::fake('public');

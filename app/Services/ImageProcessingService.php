@@ -6,6 +6,7 @@ use App\Models\ShootFile;
 use App\Services\Media\ImageResampler;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Intervention\Image\ImageManager;
 use Intervention\Image\Drivers\Gd\Driver;
 use Exception;
@@ -161,6 +162,7 @@ class ImageProcessingService
             $generatedPaths = [];
             foreach (self::SIZES as $sizeName => $config) {
                 if ($sizeName === 'web' && ! $isRaw && ! in_array($shootFile->media_type, ['floorplan', 'video', 'raw'], true)) $config['quality'] = 75;
+                $config['shoot_file_id'] = $shootFile->getKey();
                 $generatedPath = $this->generateSize($image, $shootId, $fileName, $sizeName, $config);
                 if ($generatedPath) {
                     $generatedPaths[$sizeName] = $generatedPath;
@@ -606,14 +608,6 @@ class ImageProcessingService
                 imagecopyresampled($newImage, $image, 0, 0, 0, 0, $newWidth, $newHeight, $originalWidth, $originalHeight);
             }
             
-            // Generate filename
-            $baseName = pathinfo($fileName, PATHINFO_FILENAME);
-            $newFileName = "{$baseName}_{$sizeName}.jpg";
-            
-            // Determine storage path
-            $storagePath = "shoots/{$shootId}/{$sizeName}s/{$newFileName}";
-            if ($sizeName === 'web' && $config['quality'] === 75) $storagePath = "shoots/{$shootId}/web-v2/" . (string) \Illuminate\Support\Str::uuid() . ".jpg";
-
             $tempFile = tempnam(sys_get_temp_dir(), 'img_process_');
             imagejpeg($newImage, $tempFile, $config['quality']);
             $decoded = @imagecreatefromjpeg($tempFile);
@@ -622,10 +616,23 @@ class ImageProcessingService
             $verified = @getimagesize($tempFile);
             if (! $verified || $verified[0] !== $newWidth || $verified[1] !== $newHeight) throw new \RuntimeException('Invalid image rendition.');
 
+            // RAW and edited files can share even the full display name. Scope
+            // previews to their owner and pixels so retries reuse identical
+            // output. Staged renders have no file ID and need independent keys.
+            $bytes = file_get_contents($tempFile);
+            if ($sizeName === 'web' && $config['quality'] === 75) {
+                $storagePath = "shoots/{$shootId}/web-v2/".Str::uuid().'.jpg';
+            } else {
+                $key = isset($config['shoot_file_id'])
+                    ? 'file-'.$config['shoot_file_id'].'-'.hash('sha256', $bytes)
+                    : (string) Str::uuid();
+                $storagePath = "shoots/{$shootId}/{$sizeName}s/{$key}_{$sizeName}.jpg";
+            }
+
             // Browser-facing renditions used to land on the public disk so
             // `/storage/shoots/...` could serve them. That alias bypasses
             // paywall/watermark, so they now go through MediaStorage (private).
-            $success = app(\App\Services\Media\MediaStorage::class)->put($storagePath, file_get_contents($tempFile));
+            $success = app(\App\Services\Media\MediaStorage::class)->put($storagePath, $bytes);
             
             // Clean up
             imagedestroy($newImage);

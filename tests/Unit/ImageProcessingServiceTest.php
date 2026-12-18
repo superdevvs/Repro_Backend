@@ -36,6 +36,28 @@ class ImageProcessingServiceTest extends TestCase
     }
 
     #[Test]
+    public function path_based_renders_isolate_matching_stems_and_duplicate_names(): void
+    {
+        Storage::fake('public');
+        $disk = Storage::fake('local');
+        $service = app(ImageProcessingService::class);
+        $first = UploadedFile::fake()->image('front.jpg', 64, 32);
+        $second = UploadedFile::fake()->image('front.jpeg', 32, 64);
+
+        $raw = $service->processImageFromPath(123, 'front.jpg', $first->getRealPath(), 'raw');
+        $edited = $service->processImageFromPath(123, 'front.jpeg', $second->getRealPath(), 'edited');
+        $duplicate = $service->processImageFromPath(123, 'front.jpg', $first->getRealPath(), 'raw');
+
+        foreach (['thumbnail', 'grid', 'web', 'placeholder'] as $size) {
+            $this->assertCount(3, array_unique([$raw[$size], $edited[$size], $duplicate[$size]]), $size);
+            [$width, $height] = getimagesize($disk->path($edited[$size]));
+            $this->assertGreaterThan($width, $height, "The edited {$size} must keep its portrait pixels.");
+        }
+        $this->assertStringStartsWith('shoots/123/web-v2/', $edited['web']);
+        $this->assertStringStartsWith('shoots/123/webs/', $raw['web']);
+    }
+
+    #[Test]
     public function it_uses_the_raw_thumbnail_service_pipeline_for_cr3_files(): void
     {
         Storage::fake('public');
