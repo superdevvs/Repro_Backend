@@ -1,4 +1,5 @@
 <?php
+\Illuminate\Support\Facades\Schedule::command('social-studio:tick')->everyMinute()->withoutOverlapping(10)->runInBackground();
 \Illuminate\Support\Facades\Schedule::command('iguide-lab:prune-import-uploads')->hourly()->withoutOverlapping();
 \Illuminate\Support\Facades\Schedule::command('iguide-lab:tour-monitors')->everyMinute()->withoutOverlapping(5)->runInBackground();
 

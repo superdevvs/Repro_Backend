@@ -137,6 +137,7 @@ Route::middleware('auth:sanctum')->group(function () {
 Route::middleware('auth:sanctum')->get('/me/permissions', [PermissionController::class, 'me']);
 
 require __DIR__.'/listing-studio-core.php';
+require __DIR__.'/social-studio.php';
 require __DIR__.'/iguide-lab.php';
 require __DIR__.'/iguide-lab-tour.php';
 

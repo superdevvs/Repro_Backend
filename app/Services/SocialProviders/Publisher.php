@@ -73,26 +73,36 @@ class Publisher
         return true;
     }
 
-    public function publish(int $userId, string $connectionId, string $channel, string $format, string $caption, string $altText, array $files, array $options = []): array
+    public function publish(int $userId, string $connectionId, string $channel, string $format, string $caption, string $altText, array $files, array $options = [], ?callable $beforeSubmit = null): array
     {
         $blocked = ['status' => 'failed', 'error' => 'Check the selected account, format and file sizes. No post was submitted.'];
         if (! $this->validMedia($channel, $format, $caption, $files) || ! $this->canPublish($userId, $connectionId, $channel, $format, $options)) {
             return $blocked;
         }
         $submitted = false;
+        // Reserve time for the final identity check, HTTP request and atomic receipt update.
+        $deadline = hrtime(true) + 285_000_000_000;
         try {
             if (! $this->provider->verify($userId, $connectionId, $channel)) {
                 return $blocked;
             }
             $urls = [];
             foreach ($files as $file) {
+                if (! $this->canPublish($userId, $connectionId, $channel, $format, $options)
+                    || ($beforeSubmit && ! $beforeSubmit(false))) {
+                    return ['status' => 'needs_attention'];
+                }
+                $remaining = (int) floor(($deadline - hrtime(true)) / 1_000_000_000);
+                if ($remaining < 1) {
+                    return $blocked;
+                }
                 $extension = match ($file['mime']) {
                     'video/mp4' => 'mp4','image/png' => 'png',default => 'jpg'
                 };
                 $name = Str::uuid().'.'.$extension;
                 $handle = fopen($file['path'], 'rb');
                 try {
-                    $upload = $this->provider->scoped($userId)->timeout(60)
+                    $upload = $this->provider->scoped($userId)->timeout(min(60, $remaining))
                         ->attach('file', $handle, $name, ['Content-Type' => $file['mime']])
                         ->post('media/upload', ['fileName' => $name]);
                 } finally {
@@ -107,12 +117,16 @@ class Publisher
                 $urls[] = $url;
             }
 
-            return Cache::lock('social-profile:'.$userId, 120)->block(5, function () use (&$submitted, $userId, $channel, $format, $options, $caption, $altText, $connectionId, $urls, $blocked) {
+            return Cache::lock('social-profile:'.$userId, 120)->block(5, function () use (&$submitted, $userId, $channel, $format, $options, $caption, $altText, $connectionId, $urls, $blocked, $beforeSubmit) {
                 if (! $this->canPublish($userId, $connectionId, $channel, $format, $options) || ! $this->provider->verify($userId, $connectionId, $channel)) {
                     return $blocked;
                 }
                 $payload = ['post' => $caption, 'platforms' => [Ayrshare::platform($channel)], 'mediaUrls' => $urls] + $this->options($channel, $format, $altText, $options);
                 $client = $this->provider->scoped($userId)->timeout(60);
+                // Long uploads can outlive a listing release, account approval or a posting window.
+                if ($beforeSubmit && ! $beforeSubmit()) {
+                    return ['status' => 'needs_attention'];
+                }
                 // Deliberately no automatic retry. A timeout here can mean a real post exists.
                 $submitted = true;
                 $response = $client->post('post', $payload);
@@ -129,8 +143,14 @@ class Publisher
 
     public function poll(int $clientId, array $post): array
     {
-        $id = $post['receiptId'] ?? '';
-        if (! preg_match('/^[a-zA-Z0-9_-]{1,200}$/D', $id)) {
+        // Reads may reconcile accepted requests while new submissions are paused.
+        $id = $post['providerRequestId'] ?? $post['receiptId'] ?? '';
+        if (! is_string($id) || ! preg_match('/^[a-zA-Z0-9_-]{1,200}$/D', $id)) {
+            return $this->unknown();
+        }
+        if (isset($post['connectionId']) && ! DB::table('social_provider_accounts')->where([
+            'id' => $post['connectionId'], 'user_id' => $clientId, 'channel' => $post['channel'],
+        ])->exists()) {
             return $this->unknown();
         }
         try {
@@ -151,23 +171,30 @@ class Publisher
 
     private function receipt(string $channel, array $data): array
     {
-        if (! empty($data['errors'])) {
-            return $this->unknown();
+        $job = $data['id'] ?? null;
+        $reference = is_string($job) && preg_match('/^[a-zA-Z0-9_-]{1,200}$/D', $job) ? ['providerRequestId' => $job] : [];
+        $posts = $data['postIds'] ?? [];
+        if (! empty($data['errors']) || ! is_array($posts) || ! array_is_list($posts) || count($posts) > 1) {
+            return $this->unknown() + $reference;
         }
         $status = $data['status'] ?? null;
-        if ($status === 'success' && count($data['postIds'] ?? []) === 1) {
-            $post = $data['postIds'][0];
+        $post = $posts[0] ?? [];
+        if ($posts && (! is_array($post) || ($post['platform'] ?? null) !== Ayrshare::platform($channel))) {
+            return $this->unknown() + $reference;
+        }
+        if ($status === 'success' && ($post['status'] ?? null) === 'success') {
             $url = $post['postUrl'] ?? '';
-            $id = (string) ($post['id'] ?? '');
-            if (($post['platform'] ?? null) === Ayrshare::platform($channel) && ($post['status'] ?? null) === 'success' && $id !== '' && strlen($id) <= 255) {
-                return ['status' => $channel === 'tiktok' ? 'manual_ready' : 'published', 'receiptId' => $id,
-                    'receiptUrl' => filter_var($url, FILTER_VALIDATE_URL) && str_starts_with($url, 'https://') ? $url : null];
+            $id = $post['id'] ?? null;
+            if ((is_string($id) && preg_match('/^[^\s\x00-\x1f\x7f]{1,255}$/D', $id) && $id !== '0') || (is_int($id) && $id > 0)) {
+                return $reference + ['status' => $channel === 'tiktok' ? 'manual_ready' : 'published', 'receiptId' => (string) $id,
+                    'receiptUrl' => is_string($url) && filter_var($url, FILTER_VALIDATE_URL) && str_starts_with($url, 'https://') ? $url : null];
             }
         }
-        if (in_array($status,['pending', 'scheduled', 'processing', 'success'],true) && empty($data['postIds']) && preg_match('/^[\w-]{1,200}$/D',$data['id'] ?? '')) {
-            return ['status' => 'processing', 'receiptId' => $data['id']];
+        if ($reference && in_array($status, ['pending', 'scheduled', 'processing', 'success'], true)
+            && (! $posts || in_array($post['status'] ?? null, ['pending', 'scheduled', 'processing'], true))) {
+            return $reference + ['status' => 'processing', 'receiptId' => $job];
         }
 
-        return $this->unknown();
+        return $this->unknown() + $reference;
     }
 }
