@@ -67,9 +67,11 @@ class VoiceMobileController extends Controller
     {
         $s = $this->owner($r, $session);
         $d = $r->validate(['to' => ['required', 'regex:/^\+[1-9][0-9]{6,14}$/'],
+            'sdk_route' => ['sometimes', 'required', 'string', 'in:parked_e164'],
             'from' => ['nullable', 'string', 'regex:/^\+[1-9][0-9]{7,14}$/'], 'idempotency_key' => ['required', 'uuid']]);
 
-        return $this->respond(fn () => $this->calls->outbound($s, $d['to'], $d['idempotency_key'], $d['from'] ?? null));
+        return $this->respond(fn () => $this->calls->outbound($s, $d['to'], $d['idempotency_key'], $d['from'] ?? null,
+            parkedNumber: ($d['sdk_route'] ?? null) === 'parked_e164'));
     }
 
     public function claim(Request $r, string $session, string $sdk): JsonResponse

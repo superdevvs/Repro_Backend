@@ -230,12 +230,22 @@ class VoiceMobileSessionService
             abort_unless(filled($connection['id'] ?? null), 503, 'The provider did not confirm the mobile connection.');
             $s->update(['connection_id' => (string) $connection['id']]);
         }
-        $v = $this->gateway->request('GET', '/credential_connections/'.$s->connection_id);
-        abort_unless(($v['user_name'] ?? '') === $s->connection_username && ($v['active'] ?? false)
+        $this->verifyParkedConnection($s, numericDial: false);
+    }
+
+    /** The SDK leg must stop at Call Control. Only the server may dial the customer. */
+    public function verifyParkedConnection(VoiceMobileSession $s, bool $numericDial = true): void
+    {
+        abort_unless(filled($s->connection_id) && filled($s->connection_username), 503, 'Reconnect mobile calling.');
+        $v = $this->gateway->request('GET', '/credential_connections/'.rawurlencode($s->connection_id));
+        abort_unless(($v['user_name'] ?? '') === $s->connection_username && ($v['active'] ?? false) === true
+            && (string) ($v['id'] ?? '') === $s->connection_id
             && ($v['encrypted_media'] ?? '') === 'SRTP' && ($v['sip_uri_calling_preference'] ?? '') === 'internal'
             && ($v['webhook_api_version'] ?? '') === '2' && ($v['webhook_event_url'] ?? '') === config('services.telnyx.voice.webhook_url')
             && ($v['ios_push_credential_id'] ?? '') === config('mobile_voice.push_credentials.'.$s->apns_environment)
-            && ($v['outbound']['call_parking_enabled'] ?? false) && empty($v['outbound']['outbound_voice_profile_id']), 503, 'Mobile provider settings require verification.');
+            && ($v['outbound']['call_parking_enabled'] ?? false) === true
+            && (! $numericDial || array_key_exists('outbound_voice_profile_id', $v['outbound']))
+            && ($v['outbound']['outbound_voice_profile_id'] ?? null) === null, 503, 'Mobile provider settings require verification.');
     }
 
     public function revoke(VoiceMobileSession $s): void

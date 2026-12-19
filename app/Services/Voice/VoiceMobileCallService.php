@@ -16,11 +16,20 @@ class VoiceMobileCallService
 {
     public function __construct(private VoiceMobileSessionService $sessions, private VoiceBrowserGateway $gateway, private VoiceMobileProof $proof) {}
 
-    public function outbound(VoiceMobileSession $s, string $to, string $key, ?string $requestedFrom = null): array
+    public function outbound(VoiceMobileSession $s, string $to, string $key, ?string $requestedFrom = null, bool $parkedNumber = false): array
     {
-        return VoiceLocks::lock('voice-browser-user:'.$s->user_id, 60)->block(5, function () use ($s, $to, $key, $requestedFrom) {
+        // Recheck provider routing before every numeric handoff, including a retry.
+        // Keep provider I/O outside the user lock and recheck the binding under it.
+        $connection = $s->connection_id;
+        if ($parkedNumber) {
+            abort_unless($this->sessions->authorized($s), 403);
+            $this->sessions->verifyParkedConnection($s);
+        }
+
+        return VoiceLocks::lock('voice-browser-user:'.$s->user_id, 60)->block(5, function () use ($s, $to, $key, $requestedFrom, $parkedNumber, $connection) {
             $s->refresh();
             abort_unless($this->sessions->authorized($s), 403);
+            abort_if($parkedNumber && $s->connection_id !== $connection, 409, 'Reconnect mobile calling.');
             $ticket = VoiceMobileTicket::where('session_id', $s->id)->where('idempotency_key', strtolower($key))->first();
             if ($ticket) {
                 abort_unless($ticket->destination === $to && ($requestedFrom === null
@@ -38,7 +47,9 @@ class VoiceMobileCallService
 
             return ['call_id' => $ticket->id, 'session_id' => $s->id, 'destination' => $ticket->destination, 'caller_name' => 'RePro',
                 'caller_number' => $ticket->caller_number, 'expires_at' => $ticket->expires_at->toIso8601String(),
-                'sdk_destination' => 'sip:mobile-'.$ticket->id.'@sip.telnyx.com', 'offer_token' => $this->proof->token('outbound', $s->id, $ticket->id), 'idempotency_key' => $ticket->idempotency_key];
+                'sdk_destination' => $parkedNumber ? $ticket->destination : 'sip:mobile-'.$ticket->id.'@sip.telnyx.com',
+                'offer_token' => $this->proof->token($parkedNumber ? 'outbound-parked' : 'outbound', $s->id, $ticket->id),
+                'idempotency_key' => $ticket->idempotency_key];
         });
     }
 
@@ -234,6 +245,37 @@ class VoiceMobileCallService
         VoiceMobileTicket::where('state', 'pending')->where('expires_at', '<=', now())->update(['state' => 'expired']);
     }
 
+    /** The proof identifies one reservation. A number alone never identifies an authorized call. */
+    private function outboundTicket(VoiceMobileSession $session, array $payload): ?VoiceMobileTicket
+    {
+        $proof = $this->proof->header($payload, 'X-Repro-Offer');
+        $id = explode('.', $proof, 2)[0];
+        if (! Str::isUuid($id)) {
+            return null;
+        }
+        $to = (string) ($payload['to'] ?? '');
+        $legacy = preg_match('/^(?:sip:)?mobile-([a-f0-9-]{36})(?:@sip\.telnyx\.com)?$/iD', $to, $match);
+        $purpose = $legacy ? 'outbound' : 'outbound-parked';
+        if (! $this->proof->verify($proof, $purpose, $session->id, $id)) {
+            return null;
+        }
+        $ticket = VoiceMobileTicket::where('session_id', $session->id)->whereKey($id)->first();
+        if (! $ticket) {
+            return null;
+        }
+        if ($legacy) {
+            return strtolower($match[1]) === $ticket->id ? $ticket : null;
+        }
+
+        // Telnyx can present the parked target as a number or a SIP address.
+        // Accept only its exact international digits. Never infer a country code.
+        if (! preg_match('/^(?:sips?:)?\+?([1-9]\d{7,14})(?:@sip\.telnyx\.com)?$/iD', $to, $match)) {
+            return null;
+        }
+
+        return '+'.$match[1] === $ticket->destination ? $ticket : null;
+    }
+
     /** Invoked only after TelnyxVoiceWebhookController signature verification. */
     public function webhook(array $envelope): ?array
     {
@@ -248,12 +290,10 @@ class VoiceMobileCallService
             if (VoiceBrowserLeg::where('mobile_session_id', $s->id)->where('call_control_id', $control)->exists()) {
                 return null;
             }
-            $to = (string) ($p['to'] ?? '');
             if ($type === 'call.initiated' && ($p['direction'] ?? '') === 'outgoing') {
-                preg_match('/^(?:sip:)?mobile-([a-f0-9-]{36})(?:@sip\.telnyx\.com)?$/i', $to, $m);
-                $t = isset($m[1]) ? VoiceMobileTicket::where('session_id', $s->id)->whereKey(strtolower($m[1]))->first() : null;
+                $t = $this->outboundTicket($s, $p);
                 try {
-                    abort_unless($t && $this->sessions->authorized($s) && $this->proof->verify($this->proof->header($p, 'X-Repro-Offer'), 'outbound', $s->id, $t->id), 403);
+                    abort_unless($t && $this->sessions->authorized($s), 403);
                     $call = app(VoiceBrowserCallService::class)->startMobileOutbound($s, $t, $p);
 
                     return ['status' => 'processed_mobile_outbound', 'voice_call_id' => $call->id];

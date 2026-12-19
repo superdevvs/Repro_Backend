@@ -78,6 +78,7 @@ class VoiceMobileTest extends TestCase
             if ($p === '/v2/credential_connections' && $r->method() === 'POST') {
                 $id = 'mobile-'.(count($this->connections) + 1);
                 $this->connections[$id] = array_merge($r->data(), ['id' => $id]);
+                $this->connections[$id]['outbound']['outbound_voice_profile_id'] = null;
 
                 return Http::response(['data' => $this->connections[$id]]);
             }
@@ -380,10 +381,79 @@ class VoiceMobileTest extends TestCase
         $this->assertSame('cancelled', VoiceMobileTicket::find($a['call_id'])->state);
     }
 
+    public function test_parked_number_requires_the_reserved_destination_and_dials_once_only_after_the_agent_joins(): void
+    {
+        $s = $this->bootstrap();
+        $path = '/api/voice/mobile/sessions/'.$s['session_id'].'/outbound';
+        $body = ['to' => '+12025550199', 'from' => '+12025550100', 'sdk_route' => 'parked_e164', 'idempotency_key' => (string) Str::uuid()];
+        $ticket = $this->postJson($path, $body)->assertOk()
+            ->assertJsonPath('sdk_destination', $body['to'])->assertJsonPath('caller_number', $body['from'])->json();
+        $this->assertSame($ticket, $this->postJson($path, $body)->assertOk()->json());
+        $this->assertSame(1, VoiceMobileTicket::count());
+        $this->postJson($path, ['to' => '+12025550198'] + $body)->assertStatus(409);
+
+        $sdk = ['connection_id' => VoiceMobileSession::findOrFail($s['session_id'])->connection_id,
+            'direction' => 'outgoing', 'to' => $body['to'], 'from' => 'device', 'call_control_id' => 'parked-agent',
+            'call_session_id' => 'parked-session', 'custom_headers' => [['name' => 'x-repro-offer', 'value' => $ticket['offer_token']]]];
+        $receive = fn (array $payload) => app(VoiceMobileCallService::class)->webhook([
+            'data' => ['event_type' => 'call.initiated', 'payload' => $payload],
+        ]);
+        foreach ([
+            ['to' => '+12025550198'], ['to' => 'sip:12025550199@other.example'],
+            ['to' => 'sip:mobile-'.$ticket['call_id'].'@sip.telnyx.com'],
+            ['custom_headers' => []],
+            ['custom_headers' => [['name' => 'X-Repro-Offer', 'value' => app(VoiceMobileProof::class)->token('outbound', $s['session_id'], $ticket['call_id'])]]],
+        ] as $index => $tampered) {
+            $result = $receive($tampered + ['call_control_id' => 'unauthorized-'.$index] + $sdk);
+            $this->assertSame('rejected_mobile_outbound', $result['status']);
+        }
+        $this->assertSame(0, VoiceCall::count());
+        $this->assertSame('processed_mobile_outbound', $receive($sdk)['status']);
+        $this->assertSame('rejected_mobile_outbound', $receive(['call_control_id' => 'different-leg'] + $sdk)['status']);
+        $this->assertSame(0, $this->dials);
+        $bridge = app(VoiceBrowserCallService::class);
+        $bridge->handleWebhook(['data' => ['id' => (string) Str::uuid(), 'event_type' => 'call.answered', 'payload' => $sdk]]);
+        $this->assertSame(0, $this->dials);
+        $joined = ['data' => ['id' => (string) Str::uuid(), 'event_type' => 'conference.participant.joined',
+            'payload' => ['conference_id' => 'conference-mobile'] + $sdk]];
+        $bridge->handleWebhook($joined);
+        $bridge->handleWebhook($joined);
+        $this->assertSame(1, $this->dials);
+        $this->assertSame(1, VoiceCall::count());
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/v2/calls')
+            && $request['from'] === $body['from'] && $request['to'] === $body['to'] && $request['connection_id'] === 'server');
+    }
+
+    public function test_numeric_handoff_rechecks_provider_parking_and_fails_closed_on_drift(): void
+    {
+        $s = $this->bootstrap();
+        $path = '/api/voice/mobile/sessions/'.$s['session_id'].'/outbound';
+        $body = ['to' => '+12025550199', 'sdk_route' => 'parked_e164', 'idempotency_key' => (string) Str::uuid()];
+        $this->postJson($path, ['sdk_route' => 'direct'] + $body)->assertStatus(422);
+        $connection = VoiceMobileSession::findOrFail($s['session_id'])->connection_id;
+        $original = $this->connections[$connection];
+        foreach ([
+            ['outbound' => ['call_parking_enabled' => false, 'outbound_voice_profile_id' => null]],
+            ['outbound' => ['call_parking_enabled' => true]],
+            ['outbound' => ['call_parking_enabled' => true, 'outbound_voice_profile_id' => 'direct-profile']],
+            ['webhook_event_url' => 'https://other.example/voice'], ['id' => 'different-connection'],
+        ] as $change) {
+            $this->connections[$connection] = $change + $original;
+            $this->postJson($path, $body)->assertStatus(503);
+        }
+        $this->assertSame(0, VoiceMobileTicket::count());
+        $this->connections[$connection] = $original;
+        $this->postJson($path, $body)->assertOk();
+        $this->connections[$connection]['outbound']['call_parking_enabled'] = false;
+        $this->postJson($path, $body)->assertStatus(503);
+        $this->assertSame(0, $this->dials);
+    }
+
     public function test_only_signed_matching_connection_and_offer_can_start_customer_bridge(): void
     {
         $s = $this->bootstrap();
         $t = $this->postJson('/api/voice/mobile/sessions/'.$s['session_id'].'/outbound', ['to' => '+12025550199', 'idempotency_key' => (string) Str::uuid()])->assertOk()->json();
+        $this->assertSame('sip:mobile-'.$t['call_id'].'@sip.telnyx.com', $t['sdk_destination']);
         $connection = VoiceMobileSession::find($s['session_id'])->connection_id;
         $p = ['connection_id' => $connection, 'direction' => 'outgoing', 'to' => $t['sdk_destination'], 'call_control_id' => 'sdk-agent', 'call_session_id' => 'provider-session', 'custom_headers' => [['name' => 'X-Repro-Offer', 'value' => $t['offer_token']]]];
         $wrong = $p;
