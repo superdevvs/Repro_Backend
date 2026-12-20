@@ -12,14 +12,15 @@ class WorkspaceClipReuse
 {
     private const MOTION_PROMPT = 'Smooth, slow drone-like camera movement through the property. Preserve architecture, straight lines and natural lighting. Photorealistic continuous motion within this shot, no cuts or added effects. ';
 
-    private const WALKTHROUGH_PROMPT = 'One continuous photorealistic real estate shot of exactly the view in this photograph. '
-        .'Glide gently forward at a slow constant walking pace with a level stabilized camera and subtle natural parallax. '
-        .'Stay within this view, well clear of every wall, window and doorway. Keep solid walls solid and all doors, fixtures, geometry and lighting unchanged. '
-        .'No new openings, other rooms, people, cuts, morphing, acceleration or sudden turns. ';
+    private const LINKED_PROMPT = 'One continuous, level, stabilized real estate walkthrough from the first photograph to the second. '
+        .'Glide at a steady pace over open floor space. For a different angle, turn in a smooth arc to bring the next view in from the side. '
+        .'Only enter another room through a visible doorway. If facing a wall, turn alongside it before reaching it. '
+        .'Keep solid walls solid, windows fixed and all architecture stationary. Never pass through a surface or invent openings. '
+        .'Natural light, realistic parallax, no cuts, jumps, morphs or people. ';
 
-    public static function prompt(array $config, int $index): string
+    public static function prompt(array $config, int $index, bool $linked = false): string
     {
-        $motion = ($config['presetId'] ?? null) === 'walkthrough' ? self::WALKTHROUGH_PROMPT : self::MOTION_PROMPT;
+        $motion = $linked ? self::LINKED_PROMPT : self::MOTION_PROMPT;
 
         return trim($motion.(string) ($config['prompt'] ?? '').' '.(string) data_get($config, 'frames.'.$index.'.prompt', ''));
     }
@@ -31,11 +32,12 @@ class WorkspaceClipReuse
         $refs = array_values($refs);
         $fingerprints = [];
         foreach ($refs as $index => $ref) {
+            $end = $walkthrough ? ($refs[$index + 1] ?? null) : null;
             $fingerprints[$index] = hash('sha256', json_encode([
-                // Exclude legacy room-to-room morphs from new walkthroughs, even on the final shot.
-                'schema' => $walkthrough ? 2 : 1, 'model' => $model, 'testMode' => (bool) config('services.fal.test_mode'),
-                'sourceDisk' => 'public', 'start' => $ref, 'end' => null,
-                'prompt' => self::prompt($config, $index), 'nativeDuration' => 5,
+                // A turn depends on both views. Only the final shot has no destination.
+                'schema' => $end !== null ? 3 : 1, 'model' => $model, 'testMode' => (bool) config('services.fal.test_mode'),
+                'sourceDisk' => 'public', 'start' => $ref, 'end' => $end,
+                'prompt' => self::prompt($config, $index, $end !== null), 'nativeDuration' => 5,
             ], JSON_THROW_ON_ERROR));
         }
 

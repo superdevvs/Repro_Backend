@@ -18,8 +18,8 @@ class WorkspaceClipReuseTest extends TestCase
 
         $revised = $refs;
         $revised[3] = 'scene4-version2.jpg';
-        $this->assertSame([3], array_keys(array_diff_assoc($first, WorkspaceClipReuse::fingerprints($revised, $config))));
-        $this->assertSame(array_reverse($first), WorkspaceClipReuse::fingerprints(array_reverse($refs), $config));
+        $this->assertSame([2, 3], array_keys(array_diff_assoc($first, WorkspaceClipReuse::fingerprints($revised, $config))));
+        $this->assertCount(6, array_diff($first, WorkspaceClipReuse::fingerprints(array_reverse($refs), $config)));
         $framePrompt = $config;
         $framePrompt['frames'][3]['prompt'] = 'Move toward the window';
         $this->assertSame([3], array_keys(array_diff_assoc($first, WorkspaceClipReuse::fingerprints($refs, $framePrompt))));

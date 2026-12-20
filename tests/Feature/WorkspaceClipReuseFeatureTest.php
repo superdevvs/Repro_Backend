@@ -30,22 +30,32 @@ class WorkspaceClipReuseFeatureTest extends TestCase
         config(['studio_uploads.disk' => 'public', 'services.fal.test_mode' => false, 'services.fal.walkthrough_model' => 'kling-pinned']);
     }
 
-    public function test_walkthrough_moves_within_each_photo_and_regenerates_only_the_revised_view(): void
+    public function test_walkthrough_links_adjacent_photos_and_revises_only_the_two_affected_moves(): void
     {
         $workspace = $this->workspace();
         $this->assertSame('none', $workspace->config['transition']);
         $submitted = 0;
         $paths = [];
         $fal = $this->mock(FalService::class);
-        $fal->shouldReceive('uploadImage')->times(7)->andReturn('https://fixture.test/conditioning.jpg');
-        $fal->shouldReceive('submitWalkthroughClip')->times(7)->andReturnUsing(function ($image, $tail, $prompt) use (&$submitted) {
-            $this->assertNull($tail);
-            $this->assertStringContainsString('Keep solid walls solid', $prompt);
+        $uploads = 0;
+        $fal->shouldReceive('uploadImage')->times(9)->andReturnUsing(function () use (&$uploads) {
+            return 'https://fixture.test/'.++$uploads.'.jpg';
+        });
+        $fal->shouldReceive('submitWalkthroughClip')->times(8)->andReturnUsing(function ($image, $tail, $prompt) use (&$submitted) {
+            $start = $submitted + 1;
+            $this->assertSame("https://fixture.test/{$start}.jpg", $image);
+            if ($start === 6) {
+                $this->assertNull($tail);
+            } else {
+                $this->assertSame('https://fixture.test/'.($start + 1).'.jpg', $tail);
+                $this->assertStringContainsString('Keep solid walls solid', $prompt);
+                $this->assertStringContainsString('turn alongside it', $prompt);
+            }
 
             return 'request-'.++$submitted;
         });
-        $fal->shouldReceive('modelStatus')->times(7)->andReturn('COMPLETED');
-        $fal->shouldReceive('modelVideoResult')->times(7)->andReturnUsing(function ($model, $request) use (&$paths) {
+        $fal->shouldReceive('modelStatus')->times(8)->andReturn('COMPLETED');
+        $fal->shouldReceive('modelVideoResult')->times(8)->andReturnUsing(function ($model, $request) use (&$paths) {
             $path = tempnam(sys_get_temp_dir(), 'original-scene-');
             file_put_contents($path, 'original-motion-'.$request);
             $paths[] = $path;
@@ -90,8 +100,8 @@ class WorkspaceClipReuseFeatureTest extends TestCase
             Storage::disk('public')->put($prepared[3]['path'], $this->image());
             $workspace->update(['prepared_frames' => $prepared, 'operation' => null, 'status' => 'ready']);
             $this->generate($workspace);
-            $this->assertSame(7, $submitted);
-            $this->assertSame([3], array_keys(array_diff_assoc($assemblies[1]['clips'], $assemblies[2]['clips'])));
+            $this->assertSame(8, $submitted);
+            $this->assertSame([2, 3], array_keys(array_diff_assoc($assemblies[1]['clips'], $assemblies[2]['clips'])));
             $this->assertCount(3, $workspace->outputs);
             $this->assertSame($workspace->outputs[2]['reelJobId'], $workspace->history[2]['reelJobId']);
             $this->getJson('/api/studio/workspaces/'.$workspace->id)->assertOk()->assertJsonMissingPath('data.outputs.0.reelJobId');

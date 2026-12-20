@@ -93,6 +93,19 @@ class GenerateReel implements ShouldQueue
                     sleep(1);
                 }
             } else {
+                $uploads = [];
+                $upload = function (int $index) use (&$uploads, $sources, $fileAccess, &$tempImages, $fal): string {
+                    if (! isset($uploads[$index])) {
+                        $imagePath = $this->resolveImagePath($sources[$index], $fileAccess, $tempImages);
+                        $bytes = file_get_contents($imagePath);
+                        if ($bytes === false) {
+                            throw new RuntimeException("Could not read scene image {$index}.");
+                        }
+                        $uploads[$index] = $fal->uploadImage($bytes, $this->sniffMime($imagePath));
+                    }
+
+                    return $uploads[$index];
+                };
                 foreach ($sources as $index => $fileId) {
                     $this->stopIfCancelled($job);
                     if ($cached = $reuse->localPath($job, $index)) {
@@ -111,18 +124,11 @@ class GenerateReel implements ShouldQueue
 
                         continue;
                     }
-                    $imagePath = $this->resolveImagePath($fileId, $fileAccess, $tempImages);
-                    $bytes = file_get_contents($imagePath);
-                    if ($bytes === false) {
-                        throw new RuntimeException("Could not read image {$fileId}.");
-                    }
-                    $mime = $this->sniffMime($imagePath);
-                    $hostedImageUrl = $fal->uploadImage($bytes, $mime);
-                    $prompt = WorkspaceClipReuse::prompt($job->workflow_config ?? [], $index);
+                    $hostedImageUrl = $upload($index);
+                    $tail = $walkthroughModel !== '' && isset($sources[$index + 1]) ? $upload($index + 1) : null;
+                    $prompt = WorkspaceClipReuse::prompt($job->workflow_config ?? [], $index, $tail !== null);
                     if ($walkthroughModel !== '') {
-                        // Story order cannot establish a physical path between rooms.
-                        // Move only within this view and join the scenes in the compositor.
-                        $requestId = $fal->submitWalkthroughClip($hostedImageUrl, null, $prompt);
+                        $requestId = $fal->submitWalkthroughClip($hostedImageUrl, $tail, $prompt);
                     } else {
                         $requestId = $fal->submit($hostedImageUrl, $prompt);
                     }

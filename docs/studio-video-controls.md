@@ -4,9 +4,9 @@ These options apply to `property-reel`, `walkthrough`, and `social-teaser` works
 
 ## Walkthrough motion
 
-Each Walkthrough scene uses one prepared photo. Story order alone cannot establish whether an open path exists to the next view. The camera stays within its own view and the compositor connects shots using the selected transition. No effect uses a straight cut. Timing conversion interpolates frames within each shot before assembly.
+Walkthrough uses the next prepared photo as the destination for a continuous move. The camera instructions favor open floor, visible doorways and turns along walls. They cannot establish the actual floor plan. Review each move for architectural continuity. Use a per-frame prompt to describe the real path for a specific move. The last photo has no destination. No effect joins the matching ends directly. Timing conversion interpolates frames within each shot before assembly.
 
-Earlier exports remain available. The first new generation after the switch from paired photos creates fresh motion clips to exclude old room transitions. After that, revising one prepared photo regenerates just its shot. Reordering and finishing changes can reuse the saved motion.
+Earlier exports remain available. A changed photo can affect both the move into that view and the move out. Changing a single camera direction affects only that move. Finishing changes can reuse the saved motion.
 
 ## Workspace configuration
 
