@@ -1,12 +1,16 @@
 # Studio video finishing controls
 
-These options apply to `property-reel`, `walkthrough`, and `social-teaser` workspaces. A reel can select up to 24 photos from its workspace library. Preparation and generation both check the selection before sending work to a provider. At five seconds per scene, 24 photos make a 120-second reel. Studio reuses available clips when possible and retains originals and earlier output versions.
+These options apply to `property-reel`, `walkthrough`, and `social-teaser` workspaces. A reel can use every photo in its workspace library, up to 300. Preparation and generation both check the selection before sending work to a provider. At five seconds per scene, 300 photos make a 25-minute reel. Studio reuses available clips when possible and retains originals and earlier output versions.
 
 ## Walkthrough motion
 
 Walkthrough uses the next prepared photo as the destination for a continuous move. The camera instructions favor open floor, visible doorways and turns along walls. They cannot establish the actual floor plan. Review each move for architectural continuity. Use a per-frame prompt to describe the real path for a specific move. The last photo has no destination. No effect joins the matching ends directly. Timing conversion interpolates frames within each shot before assembly.
 
 Earlier exports remain available. A changed photo can affect both the move into that view and the move out. Changing a single camera direction affects only that move. Finishing changes can reuse the saved motion.
+
+## Large shoots
+
+For more than 24 selected photos, Studio prepares up to six photos per queue pass and requests motion for up to six uncached scenes per pass. Each continuation keeps the workspace operation and reel job IDs. It checks cancellation, resumes saved provider requests and stores completed clips privately before the next pass. The last scene of each batch still uses the following photo as its walkthrough destination. Final assembly runs after all clips are available.
 
 ## Workspace configuration
 
@@ -22,7 +26,7 @@ Earlier exports remain available. A changed photo can affect both the move into 
 }
 ```
 
-Defaults preserve silent 1080p exports. Resolution accepts `720p` or `1080p` and specifies the shorter edge; the existing `ratio` selects 9:16, 16:9, 1:1, or 4:5. Duration remains 5–120 seconds and existing per-frame duration weights remain supported. Original audio is retained only if a generated source clip actually contains audio. No bundled or licensed music collection is supplied. With no actual input, Sound stays off. Volume 0 omits the music track. Fade applies a 0.5-second fade at each end of the final mix.
+Defaults preserve silent 1080p exports. Resolution accepts `720p` or `1080p` and specifies the shorter edge. The existing `ratio` selects 9:16, 16:9, 1:1, or 4:5. Duration ranges from 5 to 1,500 seconds with per-frame duration weights. Original audio is retained only if a generated source clip actually contains audio. The selected soundtrack loops if the video is longer than the track. With no actual input, Sound stays off. Volume 0 omits the music track. Fade applies a 0.5-second fade at each end of the final mix.
 
 The workspace's `capabilities.video`, also available to catalog code through `WorkspaceVideoOptions::capabilities()`, advertises the supported controls. This schema is not a successful production binary/provider probe.
 

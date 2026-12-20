@@ -62,20 +62,30 @@ class StudioWorkspaceCatalogTest extends TestCase
         $this->assertSame(0, StudioWorkspace::count());
     }
 
-    public function test_reel_limits_are_distinct_from_photo_edits_and_the_timeline_editor(): void
+    public function test_reels_accept_a_full_shoot_and_the_timeline_editor_keeps_its_own_limit(): void
     {
         Sanctum::actingAs(User::factory()->create(['role' => 'admin']));
         config(['studio_videos.enabled' => true, 'studio_videos.limits.clips' => 37]);
         $catalog = $this->getJson('/api/studio/workspaces/catalog')->assertOk()
-            ->assertJsonPath('data.controls.video.maxFrames', 24)
-            ->assertJsonPath('data.controls.video.durationSeconds.max', 120);
+            ->assertJsonPath('data.controls.video.maxFrames', 300)
+            ->assertJsonPath('data.controls.durationSeconds.max', 1500)
+            ->assertJsonPath('data.controls.video.durationSeconds.max', 1500)
+            ->assertJsonPath('data.controls.video.audio.maxDurationSeconds', 600);
         $limits = array_column($catalog->json('data.presets'), 'maxPhotos', 'id');
         foreach (['walkthrough', 'property-reel', 'social-teaser'] as $preset) {
-            $this->assertSame(24, $limits[$preset], $preset);
+            $this->assertSame(300, $limits[$preset], $preset);
         }
         $this->assertSame(300, $limits['listing-ready']);
         $this->assertSame(300, $limits['full-shoot']);
         $this->assertSame(37, $limits['video-editor']);
+        $this->postJson('/api/studio/workspaces/intent', ['prompt' => 'Make a full shoot walkthrough', 'mediaCount' => 52])
+            ->assertOk()->assertJsonPath('data.status', 'ready')->assertJsonPath('data.presetId', 'walkthrough')
+            ->assertJsonPath('data.config.duration', 260);
+        $this->postJson('/api/studio/workspaces/intent', ['prompt' => 'Make a 1500 second walkthrough', 'mediaCount' => 300])
+            ->assertOk()->assertJsonPath('data.status', 'ready')->assertJsonPath('data.presetId', 'walkthrough')
+            ->assertJsonPath('data.config.duration', 1500)->assertJsonPath('data.configOverrides.duration', 1500);
+        $this->postJson('/api/studio/workspaces/intent', ['prompt' => 'Make a walkthrough', 'mediaCount' => 301])
+            ->assertUnprocessable()->assertJsonValidationErrors('mediaCount');
         $this->postJson('/api/studio/workspaces/intent', ['presetId' => 'video-editor', 'mediaCount' => 37])
             ->assertOk()->assertJsonPath('data.status', 'ready');
         $this->postJson('/api/studio/workspaces/intent', ['presetId' => 'video-editor', 'mediaCount' => 38])
@@ -148,10 +158,10 @@ class StudioWorkspaceCatalogTest extends TestCase
             'full shoot plan only' => [['prompt' => 'Edit the full shoot', 'mediaCount' => 150], 'ready', 'full-shoot'],
             'no media' => [['prompt' => 'Twilight', 'mediaCount' => 0], 'needs_input', 'twilight'],
             'above the old reel limit' => [['prompt' => 'Make a reel', 'mediaCount' => 13], 'ready', 'property-reel'],
-            'maximum walkthrough' => [['prompt' => 'Make a 120 second walkthrough', 'mediaCount' => 24], 'ready', 'walkthrough'],
-            'too many video sources' => [['prompt' => 'Make a reel', 'mediaCount' => 25], 'needs_input', 'property-reel'],
+            'separate photo and video tasks' => [['prompt' => 'Edit the full shoot and make a walkthrough', 'mediaCount' => 52], 'needs_input', null],
+            'extended reel length' => [['prompt' => 'Make a 200 second reel', 'mediaCount' => 40], 'ready', 'property-reel'],
             'unavailable music control' => [['prompt' => 'Make a reel with music', 'mediaCount' => 3], 'needs_input', 'property-reel'],
-            'unsupported length' => [['prompt' => 'Make a 200 second reel', 'mediaCount' => 2], 'needs_input', null],
+            'unsupported length' => [['prompt' => 'Make a 1501 second reel', 'mediaCount' => 300], 'needs_input', null],
         ];
     }
 

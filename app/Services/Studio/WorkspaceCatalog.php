@@ -9,7 +9,11 @@ class WorkspaceCatalog
 {
     public const PRESETS = ['listing-ready', 'color-correction', 'twilight', 'green-grass', 'decluttering', 'virtual-staging', 'full-shoot', 'sky-replacement', 'perspective-correction', 'upscale', 'walkthrough', 'property-reel', 'social-teaser', 'video-editor'];
 
-    public const VIDEO_PRESETS = ['walkthrough', 'property-reel', 'social-teaser', 'video-editor'];
+    public const MAX_MEDIA = 300;
+
+    public const REEL_PRESETS = ['walkthrough', 'property-reel', 'social-teaser'];
+
+    public const VIDEO_PRESETS = [...self::REEL_PRESETS, 'video-editor'];
 
     private const DETAILS = [
         'listing-ready' => ['Listing ready', 'Enhance a property photo or describe a custom photo edit.'],
@@ -36,7 +40,7 @@ class WorkspaceCatalog
             return (int) config('studio_videos.limits.clips', 40);
         }
 
-        return in_array($id, self::VIDEO_PRESETS, true) ? WorkspaceVideoOptions::MAX_FRAMES : 300;
+        return self::MAX_MEDIA;
     }
 
     public function present(?string $role = null): array
@@ -63,7 +67,7 @@ class WorkspaceCatalog
             'controls' => [
                 'originalPhotoTools' => true, 'photoExtend' => true, 'scenePreviews' => true,
                 'textStyles' => ReelCompositionService::TEXT_STYLES,
-                'ratios' => ['9:16', '16:9', '1:1', '4:5'], 'durationSeconds' => ['min' => 5, 'max' => 120],
+                'ratios' => ['9:16', '16:9', '1:1', '4:5'], 'durationSeconds' => ['min' => 5, 'max' => WorkspaceVideoOptions::MAX_DURATION],
                 'frameDurationSeconds' => ['min' => 0.5, 'max' => 30], 'transitions' => ReelCompositionService::TRANSITIONS,
                 'audio' => $video !== null, 'selectableResolution' => $video !== null, 'video' => $video,
                 'outputDimensions' => ['9:16' => [1080, 1920], '16:9' => [1920, 1080], '1:1' => [1080, 1080], '4:5' => [1080, 1350]],

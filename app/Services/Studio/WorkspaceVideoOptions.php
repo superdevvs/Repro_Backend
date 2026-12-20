@@ -7,11 +7,19 @@ use Illuminate\Validation\Rule;
 /** Reel selection and finishing controls shared by Studio clients and workers. */
 class WorkspaceVideoOptions
 {
-    public const MAX_FRAMES = 24;
+    public const MAX_FRAMES = WorkspaceCatalog::MAX_MEDIA;
+
+    public const MAX_DURATION = self::MAX_FRAMES * 5;
 
     public const FRAME_LIMIT_MESSAGE = 'A reel supports at most '.self::MAX_FRAMES.' selected source photos.';
 
     public const RESOLUTIONS = ['720p', '1080p'];
+
+    /** Only the three reel presets use the full storyboard duration. */
+    public static function maxDuration(mixed $preset): int
+    {
+        return in_array($preset, WorkspaceCatalog::REEL_PRESETS, true) ? self::MAX_DURATION : 120;
+    }
 
     public static function defaults(): array
     {
@@ -58,7 +66,7 @@ class WorkspaceVideoOptions
     public static function capabilities(): array
     {
         return ['resolutions' => self::RESOLUTIONS, 'defaultResolution' => '1080p', 'format' => 'mp4',
-            'durationSeconds' => ['min' => 5, 'max' => 120], 'maxFrames' => self::MAX_FRAMES,
+            'durationSeconds' => ['min' => 5, 'max' => self::MAX_DURATION], 'maxFrames' => self::MAX_FRAMES,
             'audio' => ['original' => 'when_clip_has_audio', 'defaultOriginal' => false, 'bundledMusic' => true,
                 'bundledTracks' => array_keys(WorkspaceVideoAudio::BUNDLED_TRACKS),
                 'workspaceUpload' => true, 'uploadField' => 'audio', 'uploadMaxBytes' => WorkspaceVideoAudio::MAX_BYTES,

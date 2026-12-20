@@ -8,6 +8,9 @@ use Symfony\Component\Process\Process;
 /** Deterministic finishing over real provider clips. Optional effects never imply camera continuity. */
 class ReelCompositionService
 {
+    // Each input keeps a decoder and frame buffers alive throughout a transition graph.
+    private const MAX_BLEND_INPUTS = 18;
+
     public const TRANSITIONS = ['none', 'fade', 'fadeblack', 'dissolve', 'slideleft', 'slideright', 'smoothleft', 'smoothright', 'wipeleft', 'wiperight'];
 
     public const TEXT_STYLES = ['none', 'minimal', 'editorial', 'lower-third', 'graphic', 'classic', 'bold'];
@@ -33,7 +36,7 @@ class ReelCompositionService
         $probes = array_map(fn ($clip) => $this->probe($clip, true), $clips);
         $original = $config['audio']['original'] && collect($probes)->contains(fn ($info) => $info['hasAudio']);
         $music = $hasSoundtrack && $musicPath && $config['audio']['musicVolume'] > 0;
-        $duration = max(5, min(120, (float) ($config['duration'] ?? 30)));
+        $duration = max(5, min(WorkspaceVideoOptions::MAX_DURATION, (float) ($config['duration'] ?? 30)));
         $transition = $config['transition'] ?? 'none';
         if (! in_array($transition, self::TRANSITIONS, true)) {
             throw new RuntimeException('Unsupported transition.');
@@ -78,46 +81,7 @@ class ReelCompositionService
         }
         $assembled = $directory.'/assembled.mp4';
         if ($overlap > 0) {
-            $args = ['-y', '-filter_complex_threads', '1'];
-            foreach ($normalized as $index => $path) {
-                // run() limits the first decoder. FFmpeg resets the thread count at every input.
-                if ($index > 0) {
-                    array_push($args, '-threads:v', '2');
-                }
-                array_push($args, '-i', $path);
-            }
-            $filters = [];
-            foreach ($normalized as $index => $path) {
-                // xfade needs the outgoing frame at the exact end of the blend.
-                // Cover that endpoint and fractional rounding on older FFmpeg builds.
-                $guard = $walkthrough && $index < $count - 1 ? ',tpad=stop_mode=clone:stop=2' : '';
-                $filters[] = "[{$index}:v]settb=AVTB,setpts=PTS-STARTPTS,fps=30{$guard}[v{$index}]";
-                if ($original) {
-                    $filters[] = "[{$index}:a]asetpts=PTS-STARTPTS[a{$index}]";
-                }
-            }
-            $previous = 'v0';
-            $previousAudio = 'a0';
-            $elapsed = 0;
-            for ($index = 1; $index < $count; $index++) {
-                $elapsed += $sceneDurations[$index - 1];
-                $next = 'join'.$index;
-                $filters[] = "[{$previous}][v{$index}]xfade=transition={$transition}:duration=".$this->n($overlap).':offset='.$this->n($elapsed - $overlap / 2)."[{$next}]";
-                $previous = $next;
-                if ($original) {
-                    $nextAudio = 'audiojoin'.$index;
-                    $filters[] = "[{$previousAudio}][a{$index}]acrossfade=d=".$this->n($overlap).":c1=tri:c2=tri[{$nextAudio}]";
-                    $previousAudio = $nextAudio;
-                }
-            }
-            array_push($args, '-filter_complex', implode(';', $filters), '-map', '['.$previous.']', '-t', $this->n($duration));
-            if ($original) {
-                array_push($args, '-map', '['.$previousAudio.']', '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '192k');
-            } else {
-                $args[] = '-an';
-            }
-            array_push($args, '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', $assembled);
-            $this->run($args);
+            $this->blend($normalized, $sceneDurations, $assembled, $transition, $overlap, $original, $walkthrough);
         } else {
             $list = $directory.'/assemble.txt';
             file_put_contents($list, implode("\n", array_map(fn ($path) => "file '".str_replace("'", "'\\''", str_replace('\\', '/', $path))."'", $normalized)));
@@ -152,9 +116,85 @@ class ReelCompositionService
             $args[] = '-an';
         }
         array_push($args, '-t', $this->n($duration), '-movflags', '+faststart', $output);
-        $this->run($args);
+        $this->run($args, max(1200, (int) ceil(2 * $duration)));
 
         return $this->probe($output) + ['resolution' => $config['resolution'], 'originalAudio' => (bool) $original, 'musicAudio' => (bool) $music];
+    }
+
+    /**
+     * Keep the same half-transition on each side of a group boundary as on an
+     * individual clip. The next pass blends those handles at the original cut.
+     */
+    private function blend(
+        array $normalized, array $sceneDurations, string $output, string $transition,
+        float $overlap, bool $original, bool $walkthrough, float $leading = 0, float $trailing = 0
+    ): void {
+        $count = count($normalized);
+        if ($count > self::MAX_BLEND_INPUTS) {
+            $groups = $durations = [];
+            foreach (array_chunk($normalized, self::MAX_BLEND_INPUTS) as $index => $inputs) {
+                $start = $index * self::MAX_BLEND_INPUTS;
+                $weights = array_slice($sceneDurations, $start, count($inputs));
+                $durations[] = array_sum($weights);
+                if (count($inputs) === 1) {
+                    $groups[] = $inputs[0];
+
+                    continue;
+                }
+                $path = $output.'.group-'.$index.'.mp4';
+                $this->blend(
+                    $inputs, $weights, $path, $transition, $overlap, $original, $walkthrough,
+                    $start === 0 ? $leading : $overlap / 2,
+                    $start + count($inputs) === $count ? $trailing : $overlap / 2
+                );
+                $groups[] = $path;
+            }
+            $this->blend($groups, $durations, $output, $transition, $overlap, $original, $walkthrough, $leading, $trailing);
+
+            return;
+        }
+
+        $duration = array_sum($sceneDurations) + $leading + $trailing;
+        $args = ['-y', '-filter_complex_threads', '1'];
+        foreach ($normalized as $index => $path) {
+            // run() limits the first decoder. FFmpeg resets the thread count at every input.
+            if ($index > 0) {
+                array_push($args, '-threads:v', '2');
+            }
+            array_push($args, '-i', $path);
+        }
+        $filters = [];
+        foreach ($normalized as $index => $path) {
+            // xfade needs the outgoing frame at the exact end of the blend.
+            // Cover that endpoint and fractional rounding on older FFmpeg builds.
+            $guard = $walkthrough && $index < $count - 1 ? ',tpad=stop_mode=clone:stop=2' : '';
+            $filters[] = "[{$index}:v]settb=AVTB,setpts=PTS-STARTPTS,fps=30{$guard}[v{$index}]";
+            if ($original) {
+                $filters[] = "[{$index}:a]asetpts=PTS-STARTPTS[a{$index}]";
+            }
+        }
+        $previous = 'v0';
+        $previousAudio = 'a0';
+        $elapsed = $leading;
+        for ($index = 1; $index < $count; $index++) {
+            $elapsed += $sceneDurations[$index - 1];
+            $next = 'join'.$index;
+            $filters[] = "[{$previous}][v{$index}]xfade=transition={$transition}:duration=".$this->n($overlap).':offset='.$this->n($elapsed - $overlap / 2)."[{$next}]";
+            $previous = $next;
+            if ($original) {
+                $nextAudio = 'audiojoin'.$index;
+                $filters[] = "[{$previousAudio}][a{$index}]acrossfade=d=".$this->n($overlap).":c1=tri:c2=tri[{$nextAudio}]";
+                $previousAudio = $nextAudio;
+            }
+        }
+        array_push($args, '-filter_complex', implode(';', $filters), '-map', '['.$previous.']', '-t', $this->n($duration));
+        if ($original) {
+            array_push($args, '-map', '['.$previousAudio.']', '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '192k');
+        } else {
+            $args[] = '-an';
+        }
+        array_push($args, '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', $output);
+        $this->run($args, max(1200, (int) ceil(2 * $duration)));
     }
 
     public function durations(int $count, float $total, array $frames): array
@@ -305,12 +345,12 @@ class ReelCompositionService
         return number_format($value, 6, '.', '');
     }
 
-    private function run(array $args): void
+    private function run(array $args, int $timeout = 1200): void
     {
         // Input-side -threads does not constrain libx264's output encoder.
         array_splice($args, count($args) - 1, 0, ['-threads:v', '2', '-threads:a', '2']);
         $process = new Process(array_merge([config('studio.ffmpeg_path', 'ffmpeg'), '-nostdin', '-threads', '2', '-filter_threads', '1', '-filter_complex_threads', '1'], $args));
-        $process->setTimeout(1200);
+        $process->setTimeout($timeout);
         $process->run();
         if (! $process->isSuccessful()) {
             throw new RuntimeException('Video composition failed: '.substr($process->getErrorOutput(), -800));

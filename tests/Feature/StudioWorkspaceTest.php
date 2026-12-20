@@ -279,42 +279,76 @@ class StudioWorkspaceTest extends TestCase
         Queue::assertNothingPushed();
     }
 
-    public function test_twenty_four_selected_photos_can_be_prepared_and_queued_for_a_two_minute_walkthrough(): void
+    public function test_a_walkthrough_prepares_and_queues_all_52_selected_photos_from_a_larger_library(): void
     {
-        $record = $this->create($this->actor(), 25, 'walkthrough');
+        $record = $this->create($this->actor(), 53, 'walkthrough');
         $endpoint = '/api/studio/workspaces/'.$record->id;
-        $frames = array_map(fn ($i) => ['mediaId' => 'm'.$i, 'method' => 'crop', 'duration' => 5], range(2, 25));
-        $this->patchJson($endpoint, ['config' => ['frames' => $frames, 'duration' => 120]])->assertOk();
-        $this->getJson($endpoint)->assertOk()->assertJsonPath('data.capabilities.video.maxFrames', 24)
-            ->assertJsonCount(25, 'data.media')->assertJsonPath('data.config.duration', 120)
+        $frames = array_map(fn ($i) => ['mediaId' => 'm'.$i, 'method' => 'crop', 'duration' => 5], range(2, 53));
+        $this->patchJson($endpoint, ['config' => ['frames' => $frames, 'duration' => 260]])->assertOk();
+        $this->getJson($endpoint)->assertOk()->assertJsonPath('data.capabilities.video.maxFrames', 300)
+            ->assertJsonPath('data.capabilities.video.durationSeconds.max', 1500)
+            ->assertJsonCount(53, 'data.media')->assertJsonPath('data.config.duration', 260)
             ->assertJsonPath('data.config.frames.*.mediaId', array_column($frames, 'mediaId'));
 
         $this->mock(FalService::class)->shouldNotReceive('submitModel');
         $this->postJson($endpoint.'/prepare')->assertAccepted()->assertJsonPath('data.status', 'preparing');
-        $record->refresh();
-        (new ProcessStudioWorkspace($record->id, $record->operation['id']))->handle(app(WorkspaceProcessor::class));
-        $record->refresh();
+        $operationId = $record->refresh()->operation['id'];
+        $batches = array_chunk($frames, 6);
+        foreach ($batches as $index => $batch) {
+            Queue::assertPushed(ProcessStudioWorkspace::class, $index + 1);
+            $worker = Queue::pushed(ProcessStudioWorkspace::class)->last();
+            $this->assertSame($record->id, $worker->workspaceId);
+            $this->assertSame($operationId, $worker->operationId);
+            $worker->handle(app(WorkspaceProcessor::class));
+            $record->refresh();
+            $this->assertCount($index * 6 + count($batch), $record->prepared_frames);
+            if ($index < count($batches) - 1) {
+                $this->assertSame('preparing', $record->status);
+            }
+        }
         $this->assertSame('ready', $record->status);
         $this->assertSame(array_column($frames, 'mediaId'), array_column($record->prepared_frames, 'mediaId'));
+        $this->postJson($endpoint.'/generate')->assertAccepted()->assertJsonPath('data.status', 'generating');
+        Queue::assertPushed(ProcessStudioWorkspace::class, count($batches) + 1);
+    }
+
+    public function test_a_legacy_reel_without_frame_ids_uses_the_full_300_photo_library(): void
+    {
+        $payload = $this->payload($this->actor(), 300);
+        $payload['presetId'] = 'property-reel';
+        $payload['config'] = ['duration' => 1500];
+        $created = $this->postJson('/api/studio/workspaces', $payload)->assertCreated()
+            ->assertJsonCount(300, 'data.media')->assertJsonPath('data.config.duration', 1500)
+            ->assertJsonCount(0, 'data.config.frames');
+        $record = StudioWorkspace::findOrFail($created->json('data.id'));
+        $endpoint = '/api/studio/workspaces/'.$record->id;
+        $this->assertSame(array_column($payload['media'], 'id'), $record->reelFrameIds());
+        $this->postJson($endpoint.'/prepare')->assertAccepted();
+        // Simulate local preparation and prove the final source is required before generation.
+        $prepared = array_map(fn ($id) => ['mediaId' => $id, 'method' => 'fit', 'status' => 'completed', 'url' => '/prepared.jpg'], $record->reelFrameIds());
+        $record->refresh()->update(['prepared_frames' => array_slice($prepared, 0, -1), 'status' => 'ready']);
+        $this->postJson($endpoint.'/generate')->assertUnprocessable();
+        $record->update(['prepared_frames' => $prepared]);
         $this->postJson($endpoint.'/generate')->assertAccepted()->assertJsonPath('data.status', 'generating');
         Queue::assertPushed(ProcessStudioWorkspace::class, 2);
     }
 
-    public function test_twenty_five_reel_photos_cannot_start_preparation_or_generation_even_with_ready_frames(): void
+    public function test_oversized_reel_inputs_fail_before_work_is_queued(): void
     {
-        $record = $this->create($this->actor(), 25, 'property-reel');
+        $user = $this->actor();
+        $payload = $this->payload($user);
+        $payload['presetId'] = 'walkthrough';
+        $payload['media'] = array_map(fn ($i) => ['id' => 'm'.$i, 'mediaRef' => "studio/uploads/100/{$user->id}/photo-{$i}.jpg"], range(1, 301));
+        $this->postJson('/api/studio/workspaces', $payload)->assertUnprocessable()->assertJsonValidationErrors('media');
+        $this->assertSame(0, StudioWorkspace::count());
+
+        $record = $this->create($user, 1, 'social-teaser');
         $endpoint = '/api/studio/workspaces/'.$record->id;
-        $frames = array_map(fn ($item) => ['mediaId' => $item['id'], 'method' => 'crop'], $record->media);
-        $prepared = array_map(fn ($frame) => $frame + ['status' => 'completed', 'url' => '/prepared.jpg'], $frames);
-        $message = 'A reel supports at most 24 selected source photos.';
-        // Legacy drafts without a frame list use the whole library.
-        foreach ([[], $frames] as $selection) {
-            $this->patchJson($endpoint, ['config' => ['frames' => $selection]])->assertOk();
-            $this->postJson($endpoint.'/prepare')->assertUnprocessable()->assertJsonPath('message', $message);
-            $record->refresh()->update(['prepared_frames' => $prepared, 'status' => 'ready']);
-            $this->postJson($endpoint.'/generate')->assertUnprocessable()->assertJsonPath('message', $message);
-            $this->assertNull($record->fresh()->operation);
-        }
+        $frames = array_map(fn ($item) => ['mediaId' => $item['id'], 'method' => 'fit'], $payload['media']);
+        $this->patchJson($endpoint, ['config' => ['frames' => $frames, 'duration' => 1501]])
+            ->assertUnprocessable()->assertJsonValidationErrors(['config.frames', 'config.duration']);
+        $this->assertSame(1, $record->fresh()->version);
+        $this->assertNull($record->fresh()->operation);
         Queue::assertNothingPushed();
     }
 

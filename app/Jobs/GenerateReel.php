@@ -39,9 +39,16 @@ class GenerateReel implements ShouldQueue
 
     public function handle(FalService $fal, ShootFileAccessService $fileAccess): void
     {
+        $this->process($fal, $fileAccess);
+    }
+
+    /** False requests another pass on the same Studio workspace operation. */
+    public function process(FalService $fal, ShootFileAccessService $fileAccess, ?int $batchSize = null): bool
+    {
         $job = AiReelJob::findOrFail($this->jobId);
 
         $pinnedModel = null;
+        $linked = false;
         $workspaceId = $job->workflow_config['studioWorkspaceId'] ?? null;
         if ($workspaceId) {
             $workspace = StudioWorkspace::whereKey($workspaceId)->where('created_by', $job->user_id)->first();
@@ -57,13 +64,16 @@ class GenerateReel implements ShouldQueue
         }
 
         if (in_array($job->status, [AiReelJob::STATUS_CANCELLED, AiReelJob::STATUS_COMPLETED], true)) {
-            return;
+            return true;
         }
 
         $tempImages = [];
         $tempClips = [];
 
         try {
+            if ($batchSize !== null && (! $linked || $batchSize < 1)) {
+                throw new RuntimeException('A reel batch requires a linked workspace operation.');
+            }
             // Reject missing or unowned private audio before any paid provider submission.
             app(WorkspaceVideoAudio::class)->forJob($job);
             $job->markAsProcessing();
@@ -78,6 +88,7 @@ class GenerateReel implements ShouldQueue
             $walkthroughModel = ($job->workflow_config['presetId'] ?? null) === 'walkthrough'
                 ? (string) ($pinnedModel ?? config('services.fal.walkthrough_model')) : '';
 
+            $batch = $batchSize !== null && ! config('services.fal.test_mode');
             if (config('services.fal.test_mode')) {
                 foreach ($sources as $index => $fileId) {
                     $this->stopIfCancelled($job);
@@ -106,13 +117,18 @@ class GenerateReel implements ShouldQueue
 
                     return $uploads[$index];
                 };
+                $pending = [];
                 foreach ($sources as $index => $fileId) {
-                    $this->stopIfCancelled($job);
+                    if ($batch && count($pending) >= $batchSize) {
+                        break;
+                    }
                     if ($cached = $reuse->localPath($job, $index)) {
                         $clipSources[$index] = $cached;
 
                         continue;
                     }
+                    $this->stopIfCancelled($job);
+                    $pending[] = $index;
                     if ($existingClip = data_get($job->workflow_config, '_studioRuntime.clips.'.$index)) {
                         $clipSources[$index] = $existingClip;
 
@@ -185,18 +201,37 @@ class GenerateReel implements ShouldQueue
                         sleep(max(1, (int) config('services.fal.video_poll_interval', 8)));
                     }
                 }
+                if ($batch && $pending) {
+                    // Secure each completed clip before its provider URL can expire.
+                    // A failed download retries the saved URL without buying new motion.
+                    foreach ($pending as $index) {
+                        $this->stopIfCancelled($job);
+                        $path = tempnam(sys_get_temp_dir(), 'reel-clip-');
+                        if ($path === false) {
+                            throw new RuntimeException('Could not allocate reel clip storage.');
+                        }
+                        $tempClips[] = $path;
+                        if (! copy($clipSources[$index], $path) || ! filesize($path)) {
+                            throw new RuntimeException("Could not download generated clip {$index}.");
+                        }
+                        $reuse->remember($job, $index, $path);
+                        if (! $reuse->localPath($job, $index)) {
+                            throw new RuntimeException('The generated scene could not be saved for reuse.');
+                        }
+                    }
+
+                    // Give the final assembly its own worker time budget.
+                    return false;
+                }
             }
 
             $this->stopIfCancelled($job);
             ksort($clipSources);
             $job->markAsStitching();
-            $outputs = $this->stitch($job, $clipSources);
+            $outputs = $this->stitch($job, $clipSources, $batch);
+            $this->stopIfCancelled($job);
             $job->markAsCompleted($outputs);
-
-            $this->cleanupTempFiles($tempImages, $tempClips);
         } catch (\Throwable $e) {
-            $this->cleanupTempFiles($tempImages, $tempClips);
-
             if ($job->fresh()?->status !== AiReelJob::STATUS_CANCELLED) {
                 $job->markAsFailed($e->getMessage());
                 Log::error('GenerateReel failed', [
@@ -206,7 +241,11 @@ class GenerateReel implements ShouldQueue
 
                 throw $e;
             }
+        } finally {
+            $this->cleanupTempFiles($tempImages, $tempClips);
         }
+
+        return true;
     }
 
     private function resolveImagePath(int|string $source, ShootFileAccessService $fileAccess, array &$tempImages): string
@@ -261,7 +300,7 @@ class GenerateReel implements ShouldQueue
         }
     }
 
-    private function stitch(AiReelJob $job, array $clipSources): array
+    private function stitch(AiReelJob $job, array $clipSources, bool $cached = false): array
     {
         if (count($clipSources) === 0) {
             throw new RuntimeException('No generated clips were available to stitch.');
@@ -278,6 +317,12 @@ class GenerateReel implements ShouldQueue
 
         $localClips = [];
         foreach ($clipSources as $index => $source) {
+            if ($cached) {
+                // The batch pass has already verified the workspace's private clip cache.
+                $localClips[] = $source;
+
+                continue;
+            }
             $path = $workDir.'/clip_'.str_pad((string) $index, 3, '0', STR_PAD_LEFT).'.mp4';
             if (preg_match('/^https?:\/\//i', $source)) {
                 $bytes = file_get_contents($source);

@@ -6,6 +6,7 @@ use App\Models\Template;
 use App\Services\Studio\StudioClientAccess;
 use App\Services\Studio\StudioTemplateAccess;
 use App\Services\Studio\StudioTemplateRecipe;
+use App\Services\Studio\WorkspaceVideoOptions;
 use App\Support\LockedWrite;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Http\JsonResponse;
@@ -220,7 +221,7 @@ class StudioTemplateController extends StudioController
             Validator::make(['config' => $config], [
                 'config.prompt' => ['sometimes', 'nullable', 'string', 'max:4000'],
                 'config.ratio' => ['sometimes', Rule::in(['9:16', '16:9', '1:1', '4:5'])],
-                'config.duration' => ['sometimes', 'integer', 'between:5,120'],
+                'config.duration' => ['sometimes', 'integer', 'between:5,'.WorkspaceVideoOptions::maxDuration($preset)],
                 'config.transition' => ['sometimes', Rule::in(\App\Services\Studio\ReelCompositionService::TRANSITIONS)],
                 'config.transitionDuration' => ['sometimes', 'numeric', 'between:0.1,2'],
                 'config.text' => ['sometimes', 'array'],

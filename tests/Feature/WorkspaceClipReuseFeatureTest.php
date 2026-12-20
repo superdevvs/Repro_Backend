@@ -11,6 +11,7 @@ use App\Services\Studio\ReelCompositionService;
 use App\Services\Studio\WorkspaceClipReuse;
 use App\Services\Studio\WorkspaceProcessor;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -112,6 +113,87 @@ class WorkspaceClipReuseFeatureTest extends TestCase
         }
     }
 
+    public function test_a_long_walkthrough_resumes_pending_requests_and_finishes_once_across_batches(): void
+    {
+        Http::preventStrayRequests();
+        $workspace = $this->workspace(25);
+        $endpoint = '/api/studio/workspaces/'.$workspace->id;
+        $submitted = [];
+        $interrupt = true;
+        $fal = $this->mock(FalService::class);
+        $fal->shouldReceive('uploadImage')->andReturn('https://fixture.test/photo.jpg');
+        $fal->shouldReceive('submitWalkthroughClip')->times(25)->andReturnUsing(function ($image, $tail) use (&$submitted) {
+            $index = count($submitted);
+            $this->assertSame($index === 24, $tail === null, 'Batch boundaries must still use the next photo.');
+
+            return $submitted[] = 'request-'.$index;
+        });
+        $fal->shouldReceive('modelStatus')->andReturnUsing(function () use (&$interrupt) {
+            if ($interrupt) {
+                $interrupt = false;
+                throw new \RuntimeException('Interrupted first status poll');
+            }
+
+            return 'COMPLETED';
+        });
+        $fal->shouldReceive('modelVideoResult')->times(25)->andReturnUsing(function ($model, $request) {
+            $path = 'provider-fixtures/'.$request.'.mp4';
+            Storage::disk('local')->put($path, $request);
+
+            return Storage::disk('local')->path($path);
+        });
+        $this->mock(ReelCompositionService::class)->shouldReceive('compose')->once()->andReturnUsing(function ($clips, $output, $directory, $config) use (&$submitted) {
+            $this->assertSame($submitted, array_map('file_get_contents', $clips));
+            $this->assertSame(125, $config['duration']);
+            file_put_contents($output, 'rendered-fixture');
+
+            return ['durationSeconds' => 125, 'hasAudio' => false];
+        });
+
+        $this->postJson($endpoint.'/generate')->assertAccepted();
+        $worker = Queue::pushed(ProcessStudioWorkspace::class)->sole();
+        try {
+            $worker->handle(app(WorkspaceProcessor::class));
+            $this->fail('Expected the simulated provider interruption.');
+        } catch (\RuntimeException $error) {
+            $this->assertSame('Interrupted first status poll', $error->getMessage());
+        }
+        $job = AiReelJob::sole();
+        $this->assertCount(6, $submitted);
+        $this->assertSame($submitted, data_get($job->workflow_config, '_studioRuntime.requests'));
+
+        // Replaying the interrupted worker must poll the six saved requests without paying for them twice.
+        foreach ([6, 12, 18, 24, 25] as $pass => $count) {
+            Queue::assertPushed(ProcessStudioWorkspace::class, $pass + 1);
+            $next = Queue::pushed(ProcessStudioWorkspace::class)->last();
+            $this->assertSame($worker->operationId, $next->operationId);
+            $next->handle(app(WorkspaceProcessor::class));
+            $workspace->refresh();
+            $job->refresh();
+            $this->assertSame($job->id, $workspace->operation['reelJobId']);
+            $this->assertCount($count, $submitted);
+            $cached = data_get($job->workflow_config, '_studioRuntime.localClips');
+            $this->assertCount($count, $cached);
+            Storage::disk('local')->assertExists($cached);
+            $this->getJson($endpoint)->assertOk()->assertJsonPath('data.status', 'generating')
+                ->assertJsonPath('data.generation.total', 25)->assertJsonPath('data.generation.completed', $count);
+            if ($count < 25) {
+                $this->assertSame(AiReelJob::STATUS_PROCESSING, $job->status);
+            }
+        }
+        // Rendering receives its own worker budget after all clips are durable.
+        Queue::assertPushed(ProcessStudioWorkspace::class, 6);
+        $assembly = Queue::pushed(ProcessStudioWorkspace::class)->last();
+        $this->assertSame($worker->operationId, $assembly->operationId);
+        $assembly->handle(app(WorkspaceProcessor::class));
+        $this->assertSame(AiReelJob::STATUS_COMPLETED, $job->refresh()->status);
+        $this->assertSame('completed', $workspace->refresh()->status);
+        $this->assertSame(1, AiReelJob::count());
+        $this->assertCount(1, $workspace->outputs);
+        Queue::assertPushed(ProcessStudioWorkspace::class, 6);
+        Http::assertNothingSent();
+    }
+
     public function test_reuse_rejects_other_workspaces_owners_and_missing_cached_files(): void
     {
         $workspace = $this->workspace();
@@ -148,18 +230,18 @@ class WorkspaceClipReuseFeatureTest extends TestCase
         $this->assertSame('completed', $workspace->status);
     }
 
-    private function workspace(): StudioWorkspace
+    private function workspace(int $count = 6): StudioWorkspace
     {
         $user = User::factory()->create(['role' => 'admin', 'metadata' => ['team_id' => 100]]);
         Sanctum::actingAs($user);
         $media = $frames = [];
-        for ($i = 0; $i < 6; $i++) {
+        for ($i = 0; $i < $count; $i++) {
             $ref = "studio/uploads/100/{$user->id}/source{$i}.jpg";
             Storage::disk('public')->put($ref, $this->image());
             $media[] = ['id' => 'm'.$i, 'mediaRef' => $ref];
             $frames[] = ['mediaId' => 'm'.$i, 'method' => 'fit', 'duration' => 5];
         }
-        $response = $this->postJson('/api/studio/workspaces', ['name' => 'Walkthrough', 'presetId' => 'walkthrough', 'media' => $media, 'config' => ['frames' => $frames]])->assertCreated();
+        $response = $this->postJson('/api/studio/workspaces', ['name' => 'Walkthrough', 'presetId' => 'walkthrough', 'media' => $media, 'config' => ['frames' => $frames, 'duration' => $count * 5]])->assertCreated();
         $workspace = StudioWorkspace::findOrFail($response->json('data.id'));
         $prepared = [];
         foreach ($frames as $i => $frame) {

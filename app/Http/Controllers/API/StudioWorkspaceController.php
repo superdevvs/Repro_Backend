@@ -8,6 +8,7 @@ use App\Models\AiReelJob;
 use App\Models\StudioWorkspace;
 use App\Services\Studio\VirtualStagingOptions;
 use App\Services\Studio\VirtualStagingProcessor;
+use App\Services\Studio\WorkspaceCatalog;
 use App\Services\Studio\WorkspaceMediaService;
 use App\Services\Studio\WorkspaceProcessor;
 use App\Services\Studio\WorkspaceSceneTreatments;
@@ -25,7 +26,7 @@ class StudioWorkspaceController extends StudioController
 {
     protected const STUDIO_ROLES = ['admin', 'superadmin', 'editing_manager', 'editor', 'client'];
 
-    private const PRESETS = \App\Services\Studio\WorkspaceCatalog::PRESETS;
+    private const PRESETS = WorkspaceCatalog::PRESETS;
 
     public function __construct(private WorkspaceMediaService $mediaService) {}
 
@@ -188,7 +189,7 @@ class StudioWorkspaceController extends StudioController
     public function update(Request $request, string $workspace): JsonResponse
     {
         $record = $this->find($request, $workspace);
-        $data = $this->validated($request, true);
+        $data = $this->validated($request, $record);
         $media = isset($data['media']) ? $this->mediaService->authorize($data['media'], $request->user(), $record->team_id) : $record->media;
         if ($record->shoot_id) {
             abort_if(isset($data['presetId']) && $data['presetId'] !== $record->preset_id, 422, 'Create a new project to change the booked editing service.');
@@ -808,25 +809,26 @@ class StudioWorkspaceController extends StudioController
         return response()->json(['success' => true, 'data' => $workspace->present()], $status);
     }
 
-    private function validated(Request $request, bool $patch = false): array
+    private function validated(Request $request, ?StudioWorkspace $workspace = null): array
     {
-        $presence = $patch ? 'sometimes' : 'required';
+        $presence = $workspace ? 'sometimes' : 'required';
+        $maxDuration = WorkspaceVideoOptions::maxDuration($request->input('presetId', $workspace?->preset_id));
 
         return $request->validate([
             'requestId' => ['sometimes', 'string', 'max:64'], 'version' => ['sometimes', 'integer', 'min:1'],
             'name' => [$presence, 'string', 'max:255'], 'presetId' => [$presence, Rule::in(self::PRESETS)],
-            'media' => [$presence, 'array', 'max:300'], 'media.*.id' => ['required', 'string', 'distinct', 'max:100'],
+            'media' => [$presence, 'array', 'max:'.WorkspaceCatalog::MAX_MEDIA], 'media.*.id' => ['required', 'string', 'distinct', 'max:100'],
             'media.*.fileId' => ['nullable', 'integer'], 'media.*.shootId' => ['nullable', 'integer'], 'media.*.mediaRef' => ['nullable', 'string', 'max:1024'],
             'media.*.stackFileIds' => ['sometimes', 'array', 'min:2', 'max:7'], 'media.*.stackFileIds.*' => ['required', 'integer', 'min:1'],
             'config' => ['sometimes', 'array'], 'config.prompt' => ['sometimes', 'nullable', 'string', 'max:4000'],
-            'config.ratio' => ['sometimes', Rule::in(['9:16', '16:9', '1:1', '4:5'])], 'config.duration' => ['sometimes', 'integer', 'between:5,120'],
+            'config.ratio' => ['sometimes', Rule::in(['9:16', '16:9', '1:1', '4:5'])], 'config.duration' => ['sometimes', 'integer', 'between:5,'.$maxDuration],
             'config.transition' => ['sometimes', Rule::in(\App\Services\Studio\ReelCompositionService::TRANSITIONS)], 'config.transitionDuration' => ['sometimes', 'numeric', 'between:0.1,2'],
             'config.text' => ['sometimes', 'array'], 'config.text.title' => ['sometimes', 'nullable', 'string', 'max:200'], 'config.text.subtitle' => ['sometimes', 'nullable', 'string', 'max:400'],
             'config.text.style' => ['sometimes', Rule::in(\App\Services\Studio\ReelCompositionService::TEXT_STYLES)], 'config.text.position' => ['sometimes', Rule::in(['top', 'center', 'bottom'])],
             'config.text.timing' => ['sometimes', Rule::in(['last-scene', 'all'])],
-            'config.adjustments' => ['sometimes', 'array'], 'config.frames' => ['sometimes', 'array', 'max:300'],
+            'config.adjustments' => ['sometimes', 'array'], 'config.frames' => ['sometimes', 'array', 'max:'.WorkspaceCatalog::MAX_MEDIA],
             'config.reviewedOutputIds' => ['sometimes', 'array', 'max:1000'], 'config.reviewedOutputIds.*' => ['string', 'max:200'],
-            'config.reviewedFrameIds' => ['sometimes', 'array', 'max:300'], 'config.reviewedFrameIds.*' => ['string', 'max:200'],
+            'config.reviewedFrameIds' => ['sometimes', 'array', 'max:'.WorkspaceCatalog::MAX_MEDIA], 'config.reviewedFrameIds.*' => ['string', 'max:200'],
             'config.frames.*.mediaId' => ['required', 'string', 'distinct'], 'config.frames.*.method' => ['required', Rule::in(['extend', 'crop', 'fit'])],
             'config.frames.*.duration' => ['sometimes', 'numeric', 'between:0.5,30'], 'config.frames.*.prompt' => ['sometimes', 'nullable', 'string', 'max:2000'],
             'config.timeline' => ['sometimes', 'nullable', 'array'],

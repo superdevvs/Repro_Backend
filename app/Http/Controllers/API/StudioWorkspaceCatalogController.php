@@ -26,7 +26,7 @@ class StudioWorkspaceCatalogController extends StudioController
             'prompt' => ['nullable', 'string', 'max:4000'],
             'mode' => ['nullable', Rule::in(['photo', 'video'])],
             'presetId' => ['nullable', Rule::in(WorkspaceCatalog::PRESETS)],
-            'mediaCount' => ['required', 'integer', 'between:0,300'],
+            'mediaCount' => ['required', 'integer', 'between:0,'.WorkspaceCatalog::MAX_MEDIA],
         ]);
 
         return response()->json(['data' => $intent->resolve($input)])->header('Cache-Control', 'private, no-store');

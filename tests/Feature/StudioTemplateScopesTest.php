@@ -140,6 +140,19 @@ class StudioTemplateScopesTest extends TestCase
         $this->deleteJson(self::URL.'/'.$own['id'], ['version' => 2])->assertOk();
     }
 
+    public function test_reel_templates_retain_full_shoot_durations_without_expanding_other_presets(): void
+    {
+        Sanctum::actingAs($this->actor('editor'));
+        $recipe = ['name' => 'Complete tour', 'presetId' => 'walkthrough', 'config' => ['duration' => 1500]];
+        $this->postJson(self::URL, $recipe)->assertCreated()
+            ->assertJsonPath('data.config.duration', 1500)->assertJsonPath('data.workspaceDefaults.config.duration', 1500);
+        $recipe['config']['duration'] = 1501;
+        $this->postJson(self::URL, $recipe)->assertUnprocessable()->assertJsonValidationErrors('config.duration');
+        $recipe['presetId'] = 'listing-ready';
+        $recipe['config']['duration'] = 121;
+        $this->postJson(self::URL, $recipe)->assertUnprocessable()->assertJsonValidationErrors('config.duration');
+    }
+
     public function test_recipe_save_strips_source_identity_reviews_and_private_audio_but_keeps_parameters(): void
     {
         $owner = $this->actor('editor');

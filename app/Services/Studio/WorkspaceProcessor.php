@@ -20,6 +20,12 @@ use RuntimeException;
 
 class WorkspaceProcessor
 {
+    // Keep the existing single pass for short reels. Larger shoots checkpoint
+    // frequently enough to leave room for the provider's per-request poll timeout.
+    private const SINGLE_PASS_FRAMES = 24;
+
+    private const BATCH_FRAMES = 6;
+
     private const OUTPAINT_MAX_EDGE = 2560;
 
     private const EDIT_MIN_EDGE = 256;
@@ -89,6 +95,7 @@ class WorkspaceProcessor
 
             return;
         }
+        $batchPreparation = $type === 'prepare' && $workspace->isVideo() && count($items) > self::SINGLE_PASS_FRAMES;
         $processed = 0;
         foreach ($items as $index => $item) {
             if (! $this->active($workspace, $operationId)) {
@@ -162,6 +169,11 @@ class WorkspaceProcessor
                 $w->operation = $operation;
                 $w->progress = (int) round(95 * ($index + 1) / count($items));
             });
+            if ($batchPreparation && ++$processed >= self::BATCH_FRAMES && $index < count($items) - 1) {
+                $this->continueReel($workspace, $operationId);
+
+                return;
+            }
             if ($legacyFotello && $type === 'generate' && $workspace->preset_id === 'full-shoot' && ++$processed >= 3 && $index < count($items) - 1) {
                 \App\Jobs\ProcessStudioWorkspace::dispatch($workspace->id, $operationId)->delay(now()->addSeconds(10));
 
@@ -336,6 +348,13 @@ class WorkspaceProcessor
         return [$canvas, ['x' => $x / $width, 'y' => $y / $height, 'width' => $source->width() / $width, 'height' => $source->height() / $height]];
     }
 
+    private function continueReel(StudioWorkspace $workspace, string $operationId): void
+    {
+        if ($this->active($workspace, $operationId)) {
+            \App\Jobs\ProcessStudioWorkspace::dispatch($workspace->id, $operationId)->delay(now()->addSeconds(2));
+        }
+    }
+
     private function reel(StudioWorkspace $w, string $operationId): void
     {
         if (! $this->active($w, $operationId)) {
@@ -360,9 +379,20 @@ class WorkspaceProcessor
         }
         $job = AiReelJob::findOrFail($jobId);
         if ($job->status !== AiReelJob::STATUS_COMPLETED) {
-            (new GenerateReel($jobId))->handle($this->fal, app(ShootFileAccessService::class));
+            if (! $this->active($w, $operationId)) {
+                return;
+            }
+            $batchSize = count($w->reelFrameIds()) > self::SINGLE_PASS_FRAMES ? self::BATCH_FRAMES : null;
+            if (! (new GenerateReel($jobId))->process($this->fal, app(ShootFileAccessService::class), $batchSize)) {
+                $this->continueReel($w, $operationId);
+
+                return;
+            }
         }
         $job->refresh();
+        if ($job->status === AiReelJob::STATUS_CANCELLED && ! $this->active($w, $operationId)) {
+            return;
+        }
         if ($job->status !== AiReelJob::STATUS_COMPLETED) {
             throw new RuntimeException('The reel has not finished rendering.');
         }

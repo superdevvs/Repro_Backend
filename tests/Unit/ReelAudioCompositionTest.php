@@ -122,6 +122,24 @@ class ReelAudioCompositionTest extends TestCase
         $this->assertSame('Open house', file_get_contents($this->directory.'/title.txt'));
     }
 
+    public function test_long_story_keeps_its_duration_and_last_audio_across_transition_batches(): void
+    {
+        $clips = array_fill(0, 25, $this->clip('quiet', false));
+        $clips[24] = $this->clip('last', true);
+        $output = $this->directory.'/long.mp4';
+        $metadata = (new ReelCompositionService)->compose($clips, $output, $this->directory, [
+            'presetId' => 'walkthrough', 'resolution' => '720p', 'ratio' => '1:1', 'duration' => 15,
+            'transition' => 'fade', 'transitionDuration' => 0.2,
+            'audio' => ['original' => true, 'fade' => false],
+        ]);
+        $this->assertEqualsWithDelta(15, $metadata['durationSeconds'], 0.1);
+        $this->assertLessThan(0.001, $this->rms($output, 9));
+        $this->assertGreaterThan(0.01, $this->rms($output, 14.55));
+        $duration = $this->mediaProcess(['ffprobe', '-v', 'error', '-select_streams', 'v:0',
+            '-show_entries', 'stream=duration', '-of', 'csv=p=0', $output])->getOutput();
+        $this->assertEqualsWithDelta(15, (float) $duration, 0.04);
+    }
+
     public function test_all_supported_framings_have_even_encoder_dimensions(): void
     {
         foreach (['720p' => [[720, 1280], [1280, 720], [720, 720], [720, 900]], '1080p' => [[1080, 1920], [1920, 1080], [1080, 1080], [1080, 1350]]] as $resolution => $expected) {

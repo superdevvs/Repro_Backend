@@ -39,6 +39,12 @@ class WorkspaceIntent
             $matches[] = $count > 1 ? 'property-reel' : 'walkthrough';
             $negated = $negated || $this->effectIsNegated($prompt, $videoPattern);
         }
+        // In "full shoot walkthrough", full shoot describes the video selection.
+        // Retain distinct requests such as "edit the full shoot and make a walkthrough".
+        if (in_array('full-shoot', $matches, true) && array_intersect($matches, WorkspaceCatalog::REEL_PRESETS)
+            && preg_match('/\b(?:full[ -]shoot|whole shoot|entire shoot)\s+(?:walk[ -]?through|property tour|(?:property |photo |listing )?reel|social teaser|video)\b/i', $prompt)) {
+            $matches = array_values(array_diff($matches, ['full-shoot']));
+        }
         // The legacy config includes defaults. Native saved recipes instead merge
         // these sparse, prompt-derived fields recursively, preserving unmentioned
         // settings (especially private music IDs). Preset/mode remain separate.
@@ -113,9 +119,13 @@ class WorkspaceIntent
                 $overrides['adjustments']['removal'] = 'on';
             }
         }
-        if ($video && preg_match('/\b(\d{1,3})\s*(?:-\s*)?(?:seconds?|secs?|s)\b/i', $prompt, $duration)) {
-            if ((int) $duration[1] < 5 || (int) $duration[1] > 120) {
-                return $base + ['reason' => 'unsupported_duration', 'question' => 'Choose a video length between 5 and 120 seconds.'];
+        if (in_array($preset, WorkspaceCatalog::REEL_PRESETS, true)) {
+            $config['duration'] = max($config['duration'], min($count, WorkspaceVideoOptions::MAX_FRAMES) * 5);
+        }
+        if ($video && preg_match('/\b(\d+)\s*(?:-\s*)?(?:seconds?|secs?|s)\b/i', $prompt, $duration)) {
+            $maxDuration = WorkspaceVideoOptions::maxDuration($preset);
+            if ((int) $duration[1] < 5 || (int) $duration[1] > $maxDuration) {
+                return $base + ['reason' => 'unsupported_duration', 'question' => "Choose a video length between 5 and {$maxDuration} seconds."];
             }
             $config['duration'] = (int) $duration[1];
             $overrides['duration'] = (int) $duration[1];
