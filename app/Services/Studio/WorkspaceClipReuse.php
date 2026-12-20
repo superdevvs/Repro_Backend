@@ -12,9 +12,16 @@ class WorkspaceClipReuse
 {
     private const MOTION_PROMPT = 'Smooth, slow drone-like camera movement through the property. Preserve architecture, straight lines and natural lighting. Photorealistic continuous motion within this shot, no cuts or added effects. ';
 
+    private const WALKTHROUGH_PROMPT = 'One continuous photorealistic real estate shot of exactly the view in this photograph. '
+        .'Glide gently forward at a slow constant walking pace with a level stabilized camera and subtle natural parallax. '
+        .'Stay within this view, well clear of every wall, window and doorway. Keep solid walls solid and all doors, fixtures, geometry and lighting unchanged. '
+        .'No new openings, other rooms, people, cuts, morphing, acceleration or sudden turns. ';
+
     public static function prompt(array $config, int $index): string
     {
-        return trim(self::MOTION_PROMPT.(string) ($config['prompt'] ?? '').' '.(string) data_get($config, 'frames.'.$index.'.prompt', ''));
+        $motion = ($config['presetId'] ?? null) === 'walkthrough' ? self::WALKTHROUGH_PROMPT : self::MOTION_PROMPT;
+
+        return trim($motion.(string) ($config['prompt'] ?? '').' '.(string) data_get($config, 'frames.'.$index.'.prompt', ''));
     }
 
     public static function fingerprints(array $refs, array $config): array
@@ -25,8 +32,9 @@ class WorkspaceClipReuse
         $fingerprints = [];
         foreach ($refs as $index => $ref) {
             $fingerprints[$index] = hash('sha256', json_encode([
-                'schema' => 1, 'model' => $model, 'testMode' => (bool) config('services.fal.test_mode'),
-                'sourceDisk' => 'public', 'start' => $ref, 'end' => $walkthrough ? ($refs[$index + 1] ?? null) : null,
+                // Exclude legacy room-to-room morphs from new walkthroughs, even on the final shot.
+                'schema' => $walkthrough ? 2 : 1, 'model' => $model, 'testMode' => (bool) config('services.fal.test_mode'),
+                'sourceDisk' => 'public', 'start' => $ref, 'end' => null,
                 'prompt' => self::prompt($config, $index), 'nativeDuration' => 5,
             ], JSON_THROW_ON_ERROR));
         }

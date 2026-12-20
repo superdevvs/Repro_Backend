@@ -30,7 +30,7 @@ class ReelCompositionService
             throw new RuntimeException('The selected workspace audio is unavailable.');
         }
         [$width, $height] = WorkspaceVideoOptions::dimensions($config);
-        $probes = array_map(fn ($clip) => $this->probe($clip), $clips);
+        $probes = array_map(fn ($clip) => $this->probe($clip, true), $clips);
         $original = $config['audio']['original'] && collect($probes)->contains(fn ($info) => $info['hasAudio']);
         $music = $hasSoundtrack && $musicPath && $config['audio']['musicVolume'] > 0;
         $duration = max(5, min(120, (float) ($config['duration'] ?? 30)));
@@ -38,6 +38,7 @@ class ReelCompositionService
         if (! in_array($transition, self::TRANSITIONS, true)) {
             throw new RuntimeException('Unsupported transition.');
         }
+        $walkthrough = ($config['presetId'] ?? null) === 'walkthrough';
         $sceneDurations = $this->durations($count, $duration, $config['frames'] ?? []);
         $overlap = $transition === 'none' || $count === 1 ? 0.0 : min(max(0.1, (float) ($config['transitionDuration'] ?? 0.4)), min($sceneDurations) / 2);
         $normalized = [];
@@ -47,7 +48,6 @@ class ReelCompositionService
             $seconds = $sceneDurations[$index] + $handles;
             $path = $directory.'/normalized-'.$index.'.mp4';
             $native = $probes[$index]['durationSeconds'];
-            $speed = $seconds / max(0.01, $native);
             // A provider can return a different aspect ratio from the prepared
             // photo. Only an explicit crop may discard that clip's edge content.
             // Studio's implicit preparation is fit; legacy callers retain cover.
@@ -55,7 +55,10 @@ class ReelCompositionService
             $framing = in_array($method, ['fit', 'extend'], true)
                 ? "scale={$width}:{$height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={$width}:{$height}:(ow-iw)/2:(oh-ih)/2:color=0x101828"
                 : "scale={$width}:{$height}:force_original_aspect_ratio=increase,crop={$width}:{$height}";
-            $filter = $framing.',setsar=1,setpts='.$this->n($speed).'*(PTS-STARTPTS),fps=30,tpad=stop_mode=clone:stop_duration=1,trim=duration='.$this->n($seconds).',settb=AVTB,format=yuv420p';
+            $timing = $walkthrough
+                ? $this->walkthroughTiming($probes[$index], $seconds)
+                : 'setpts='.$this->n($seconds / $native).'*(PTS-STARTPTS),fps=30';
+            $filter = $framing.',setsar=1,'.$timing.',tpad=stop_mode=clone:stop_duration=1,trim=duration='.$this->n($seconds).',settb=AVTB,format=yuv420p';
             $args = ['-y', '-i', $clip];
             if ($original && ! $probes[$index]['hasAudio']) {
                 array_push($args, '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
@@ -81,7 +84,10 @@ class ReelCompositionService
             }
             $filters = [];
             foreach ($normalized as $index => $path) {
-                $filters[] = "[{$index}:v]settb=AVTB,setpts=PTS-STARTPTS,fps=30[v{$index}]";
+                // xfade needs the outgoing frame at the exact end of the blend.
+                // Cover that endpoint and fractional rounding on older FFmpeg builds.
+                $guard = $walkthrough && $index < $count - 1 ? ',tpad=stop_mode=clone:stop=2' : '';
+                $filters[] = "[{$index}:v]settb=AVTB,setpts=PTS-STARTPTS,fps=30{$guard}[v{$index}]";
                 if ($original) {
                     $filters[] = "[{$index}:a]asetpts=PTS-STARTPTS[a{$index}]";
                 }
@@ -236,18 +242,37 @@ class ReelCompositionService
         throw new RuntimeException('A render font is required. Configure FAL_REEL_FONT with an installed font path.');
     }
 
-    private function probe(string $path): array
+    private function walkthroughTiming(array $probe, float $seconds): string
     {
-        $process = new Process([config('studio.ffprobe_path', 'ffprobe'), '-v', 'error', '-show_entries', 'format=duration:stream=codec_type,width,height', '-of', 'json', $path]);
+        // Match first and last frame timestamps so stretching a 24 fps shot for a
+        // transition doesn't leave a frozen tail. Interpolate only within this shot.
+        $frames = $probe['videoFrames'];
+        $native = $probe['videoDuration'];
+        $speed = $frames > 1 && $seconds > 1 / 30
+            ? ($seconds - 1 / 30) / ($native * ($frames - 1) / $frames)
+            : $seconds / $native;
+
+        return 'settb=AVTB,setpts='.$this->n($speed).'*(PTS-STARTPTS),framerate=fps=30:interp_start=0:interp_end=255:flags=0,fps=30';
+    }
+
+    private function probe(string $path, bool $includeTiming = false): array
+    {
+        $process = new Process([config('studio.ffprobe_path', 'ffprobe'), '-v', 'error', '-show_entries', 'format=duration:stream=codec_type,width,height,duration,nb_frames', '-of', 'json', $path]);
         $process->setTimeout(60);
         $process->mustRun();
 
         $info = json_decode($process->getOutput(), true, 64, JSON_THROW_ON_ERROR);
         $video = collect($info['streams'] ?? [])->firstWhere('codec_type', 'video');
 
-        return ['width' => (int) ($video['width'] ?? 0), 'height' => (int) ($video['height'] ?? 0),
+        $metadata = ['width' => (int) ($video['width'] ?? 0), 'height' => (int) ($video['height'] ?? 0),
             'durationSeconds' => max(0.01, (float) ($info['format']['duration'] ?? 0)),
             'hasAudio' => collect($info['streams'] ?? [])->contains('codec_type', 'audio')];
+        if ($includeTiming) {
+            $metadata['videoFrames'] = (int) ($video['nb_frames'] ?? 0);
+            $metadata['videoDuration'] = (float) ($video['duration'] ?? 0) > 0 ? (float) $video['duration'] : $metadata['durationSeconds'];
+        }
+
+        return $metadata;
     }
 
     private function tempo(float $value): string

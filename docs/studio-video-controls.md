@@ -2,6 +2,12 @@
 
 These options apply to `property-reel`, `walkthrough`, and `social-teaser` workspaces. They use the existing selected/prepared frames (maximum 12) and finishing pipeline. They do not submit additional motion requests when durable clips can be reused. Originals and earlier output versions are retained.
 
+## Walkthrough motion
+
+Each Walkthrough scene uses one prepared photo. Story order alone cannot establish whether an open path exists to the next view. The camera stays within its own view and the compositor connects shots using the selected transition. No effect uses a straight cut. Timing conversion interpolates frames within each shot before assembly.
+
+Earlier exports remain available. The first new generation after the switch from paired photos creates fresh motion clips to exclude old room transitions. After that, revising one prepared photo regenerates just its shot. Reordering and finishing changes can reuse the saved motion.
+
 ## Workspace configuration
 
 ```json
@@ -35,6 +41,6 @@ Upload responds with HTTP 201 and `{success,data:{id,name,mimeType,durationSecon
 
 Every newly composed video output includes actual probed `width`, `height`, `durationSeconds`, and `hasAudio`, plus `resolution`, `originalAudio`, and `musicAudio`. Polling and authenticated output download preserve this output-specific metadata. Older exports may lack these fields; do not infer audio availability from a draft toggle or invent metadata for historical output.
 
-Operators may configure `STUDIO_FFMPEG_PATH` and `STUDIO_FFPROBE_PATH`; defaults are `ffmpeg` and `ffprobe`. Both paths must be executable by the HTTP and Studio worker identities. The build must include libx264, AAC, text/drawtext, xfade, acrossfade, atempo, amix, and afade support. Validate real composition before declaring runtime ready.
+Operators may configure `STUDIO_FFMPEG_PATH` and `STUDIO_FFPROBE_PATH`; defaults are `ffmpeg` and `ffprobe`. Both paths must be executable by the HTTP and Studio worker identities. The build must include libx264, AAC, text/drawtext, framerate, xfade, acrossfade, atempo, amix, and afade support. Validate real composition before declaring runtime ready.
 
 Audio lives on `studio_audio` under `storage/app/private/studio-audio`, outside public storage. The dedicated root/workspace directories use 2770 and the configured `STUDIO_AUDIO_GROUP` (default `www-data`); files use 0660. Preserve these permissions during deployment so PHP-FPM and the Studio worker can access the same private assets. Never include user audio in Git or deployment archives.

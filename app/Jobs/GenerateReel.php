@@ -5,9 +5,12 @@ namespace App\Jobs;
 use App\Exceptions\FalTerminalException;
 use App\Models\AiReelJob;
 use App\Models\ShootFile;
+use App\Models\StudioWorkspace;
 use App\Services\FalService;
 use App\Services\Shoots\ShootFileAccessService;
+use App\Services\Studio\ReelCompositionService;
 use App\Services\Studio\WorkspaceClipReuse;
+use App\Services\Studio\WorkspaceVideoAudio;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -41,7 +44,7 @@ class GenerateReel implements ShouldQueue
         $pinnedModel = null;
         $workspaceId = $job->workflow_config['studioWorkspaceId'] ?? null;
         if ($workspaceId) {
-            $workspace = \App\Models\StudioWorkspace::whereKey($workspaceId)->where('created_by', $job->user_id)->first();
+            $workspace = StudioWorkspace::whereKey($workspaceId)->where('created_by', $job->user_id)->first();
             $linked = $workspace && ((int) ($workspace->operation['reelJobId'] ?? 0) === $job->id
                 || collect(array_merge($workspace->outputs ?? [], $workspace->history ?? []))->contains(fn ($item) => (int) ($item['reelJobId'] ?? 0) === $job->id));
             if ($linked) {
@@ -62,7 +65,7 @@ class GenerateReel implements ShouldQueue
 
         try {
             // Reject missing or unowned private audio before any paid provider submission.
-            app(\App\Services\Studio\WorkspaceVideoAudio::class)->forJob($job);
+            app(WorkspaceVideoAudio::class)->forJob($job);
             $job->markAsProcessing();
             $this->sourceDisk = ($job->workflow_config['sourceDisk'] ?? null) === 'public' ? 'public' : (string) config('studio_uploads.disk', 'public');
             $reuse = app(WorkspaceClipReuse::class);
@@ -117,12 +120,9 @@ class GenerateReel implements ShouldQueue
                     $hostedImageUrl = $fal->uploadImage($bytes, $mime);
                     $prompt = WorkspaceClipReuse::prompt($job->workflow_config ?? [], $index);
                     if ($walkthroughModel !== '') {
-                        $tail = null;
-                        if (isset($sources[$index + 1])) {
-                            $endPath = $this->resolveImagePath($sources[$index + 1], $fileAccess, $tempImages);
-                            $tail = $fal->uploadImage(file_get_contents($endPath), $this->sniffMime($endPath));
-                        }
-                        $requestId = $fal->submitWalkthroughClip($hostedImageUrl, $tail, $prompt);
+                        // Story order cannot establish a physical path between rooms.
+                        // Move only within this view and join the scenes in the compositor.
+                        $requestId = $fal->submitWalkthroughClip($hostedImageUrl, null, $prompt);
                     } else {
                         $requestId = $fal->submit($hostedImageUrl, $prompt);
                     }
@@ -291,8 +291,8 @@ class GenerateReel implements ShouldQueue
             $outputDir = "reels/{$job->id}";
             $publicDisk->makeDirectory($outputDir);
             $relativePath = "{$outputDir}/reprophotos_reel.mp4";
-            $metadata = app(\App\Services\Studio\ReelCompositionService::class)->compose($localClips, $publicDisk->path($relativePath), $workDir, $job->workflow_config,
-                app(\App\Services\Studio\WorkspaceVideoAudio::class)->forJob($job));
+            $metadata = app(ReelCompositionService::class)->compose($localClips, $publicDisk->path($relativePath), $workDir, $job->workflow_config,
+                app(WorkspaceVideoAudio::class)->forJob($job));
             $this->removeDirectory($workDir);
 
             return ['reel' => ['label' => ($job->workflow_config['ratio'] ?? '9:16').' reel', 'url' => $publicDisk->url($relativePath), 'path' => $relativePath] + $metadata];

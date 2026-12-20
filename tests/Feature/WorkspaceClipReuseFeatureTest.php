@@ -13,6 +13,7 @@ use App\Services\Studio\WorkspaceProcessor;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -29,18 +30,22 @@ class WorkspaceClipReuseFeatureTest extends TestCase
         config(['studio_uploads.disk' => 'public', 'services.fal.test_mode' => false, 'services.fal.walkthrough_model' => 'kling-pinned']);
     }
 
-    public function test_styling_reuses_six_durable_clips_and_frame_four_revision_generates_only_two_joins(): void
+    public function test_walkthrough_moves_within_each_photo_and_regenerates_only_the_revised_view(): void
     {
         $workspace = $this->workspace();
+        $this->assertSame('none', $workspace->config['transition']);
         $submitted = 0;
         $paths = [];
         $fal = $this->mock(FalService::class);
-        $fal->shouldReceive('uploadImage')->times(15)->andReturn('https://fixture.test/conditioning.jpg');
-        $fal->shouldReceive('submitWalkthroughClip')->times(8)->andReturnUsing(function () use (&$submitted) {
+        $fal->shouldReceive('uploadImage')->times(7)->andReturn('https://fixture.test/conditioning.jpg');
+        $fal->shouldReceive('submitWalkthroughClip')->times(7)->andReturnUsing(function ($image, $tail, $prompt) use (&$submitted) {
+            $this->assertNull($tail);
+            $this->assertStringContainsString('Keep solid walls solid', $prompt);
+
             return 'request-'.++$submitted;
         });
-        $fal->shouldReceive('modelStatus')->times(8)->andReturn('COMPLETED');
-        $fal->shouldReceive('modelVideoResult')->times(8)->andReturnUsing(function ($model, $request) use (&$paths) {
+        $fal->shouldReceive('modelStatus')->times(7)->andReturn('COMPLETED');
+        $fal->shouldReceive('modelVideoResult')->times(7)->andReturnUsing(function ($model, $request) use (&$paths) {
             $path = tempnam(sys_get_temp_dir(), 'original-scene-');
             file_put_contents($path, 'original-motion-'.$request);
             $paths[] = $path;
@@ -70,6 +75,7 @@ class WorkspaceClipReuseFeatureTest extends TestCase
             $this->assertSame(6, $submitted, 'Finishing changes must not submit any motion generation.');
             $this->assertSame($assemblies[0]['clips'], $assemblies[1]['clips']);
             $this->assertSame(45, $assemblies[1]['config']['duration']);
+            $this->assertSame('fade', $assemblies[1]['config']['transition']);
             $this->assertSame('720p', $assemblies[1]['config']['resolution']);
             $this->assertTrue($assemblies[1]['config']['audio']['original']);
             $this->getJson('/api/studio/workspaces/'.$workspace->id)->assertOk()
@@ -84,8 +90,8 @@ class WorkspaceClipReuseFeatureTest extends TestCase
             Storage::disk('public')->put($prepared[3]['path'], $this->image());
             $workspace->update(['prepared_frames' => $prepared, 'operation' => null, 'status' => 'ready']);
             $this->generate($workspace);
-            $this->assertSame(8, $submitted);
-            $this->assertSame([2, 3], array_keys(array_diff_assoc($assemblies[1]['clips'], $assemblies[2]['clips'])));
+            $this->assertSame(7, $submitted);
+            $this->assertSame([3], array_keys(array_diff_assoc($assemblies[1]['clips'], $assemblies[2]['clips'])));
             $this->assertCount(3, $workspace->outputs);
             $this->assertSame($workspace->outputs[2]['reelJobId'], $workspace->history[2]['reelJobId']);
             $this->getJson('/api/studio/workspaces/'.$workspace->id)->assertOk()->assertJsonMissingPath('data.outputs.0.reelJobId');
@@ -113,7 +119,7 @@ class WorkspaceClipReuseFeatureTest extends TestCase
         $this->assertNull($reuse->localPath($forged, 0), 'Copied runtime config is insufficient without a server-owned workspace/job association.');
 
         $otherConfig = $config;
-        $otherConfig['studioWorkspaceId'] = (string) \Illuminate\Support\Str::uuid();
+        $otherConfig['studioWorkspaceId'] = (string) Str::uuid();
         $job->update(['workflow_config' => $otherConfig]);
         $this->assertSame([], $reuse->seed($workspace, $refs, $config)['localClips']);
         $job->update(['workflow_config' => $config, 'user_id' => User::factory()->create()->id]);
