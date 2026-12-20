@@ -63,17 +63,18 @@ class ReelCompositionService
                 : 'setpts='.$this->n($seconds / $native).'*(PTS-STARTPTS),fps=30';
             $filter = $framing.',setsar=1,'.$timing.',tpad=stop_mode=clone:stop_duration=1,trim=duration='.$this->n($seconds).',settb=AVTB,format=yuv420p';
             $args = ['-y', '-i', $clip];
-            if ($original && ! $probes[$index]['hasAudio']) {
-                array_push($args, '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
-            }
-            array_push($args, '-map', '0:v:0', '-vf', $filter);
             if ($original) {
-                $tempo = $probes[$index]['hasAudio'] ? ','.$this->tempo($native / $seconds) : '';
-                array_push($args, '-map', $probes[$index]['hasAudio'] ? '0:a:0' : '1:a:0', '-af',
-                    'aformat=sample_fmts=flt:sample_rates=48000:channel_layouts=stereo'.$tempo.',apad,atrim=duration='.$this->n($seconds).',asetpts=PTS-STARTPTS',
+                // On FFmpeg 8 separate -vf and -af pipelines can stall each other
+                // when a short clip is sped up. Schedule both streams in one graph.
+                $length = $this->n($seconds);
+                $audio = $probes[$index]['hasAudio']
+                    ? '[0:a:0]aformat=sample_fmts=flt:sample_rates=48000:channel_layouts=stereo,'.$this->tempo($native / $seconds)
+                        .",apad=whole_dur={$length},atrim=duration={$length},asetpts=PTS-STARTPTS"
+                    : "anullsrc=r=48000:cl=stereo:d={$length}";
+                array_push($args, '-filter_complex', "[0:v:0]{$filter}[video];{$audio}[audio]", '-map', '[video]', '-map', '[audio]',
                     '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '192k');
             } else {
-                $args[] = '-an';
+                array_push($args, '-map', '0:v:0', '-vf', $filter, '-an');
             }
             array_push($args, '-t', $this->n($seconds), '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', $path);
             $this->run($args);
