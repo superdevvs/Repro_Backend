@@ -4,9 +4,13 @@ namespace App\Services\Studio;
 
 use Illuminate\Validation\Rule;
 
-/** Finishing controls only. They never select a different paid motion model. */
+/** Reel selection and finishing controls shared by Studio clients and workers. */
 class WorkspaceVideoOptions
 {
+    public const MAX_FRAMES = 24;
+
+    public const FRAME_LIMIT_MESSAGE = 'A reel supports at most '.self::MAX_FRAMES.' selected source photos.';
+
     public const RESOLUTIONS = ['720p', '1080p'];
 
     public static function defaults(): array
@@ -54,7 +58,7 @@ class WorkspaceVideoOptions
     public static function capabilities(): array
     {
         return ['resolutions' => self::RESOLUTIONS, 'defaultResolution' => '1080p', 'format' => 'mp4',
-            'durationSeconds' => ['min' => 5, 'max' => 120], 'maxFrames' => 12,
+            'durationSeconds' => ['min' => 5, 'max' => 120], 'maxFrames' => self::MAX_FRAMES,
             'audio' => ['original' => 'when_clip_has_audio', 'defaultOriginal' => false, 'bundledMusic' => true,
                 'bundledTracks' => array_keys(WorkspaceVideoAudio::BUNDLED_TRACKS),
                 'workspaceUpload' => true, 'uploadField' => 'audio', 'uploadMaxBytes' => WorkspaceVideoAudio::MAX_BYTES,

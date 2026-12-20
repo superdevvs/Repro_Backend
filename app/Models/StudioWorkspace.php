@@ -40,6 +40,12 @@ class StudioWorkspace extends Model
         return in_array($this->preset_id, ['walkthrough', 'property-reel', 'social-teaser', 'video-editor'], true);
     }
 
+    /** Ordered storyboard selection. Older drafts with no frames use the whole library. */
+    public function reelFrameIds(): array
+    {
+        return array_column($this->config['frames'] ?? [], 'mediaId') ?: array_column($this->media ?? [], 'id');
+    }
+
     public function isRobbieWorkspace(): bool
     {
         return ! ($this->listing_studio_trial_id || $this->listing_studio_order_item_id || $this->editing_dispatch_id);

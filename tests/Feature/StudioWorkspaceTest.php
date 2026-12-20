@@ -279,6 +279,45 @@ class StudioWorkspaceTest extends TestCase
         Queue::assertNothingPushed();
     }
 
+    public function test_twenty_four_selected_photos_can_be_prepared_and_queued_for_a_two_minute_walkthrough(): void
+    {
+        $record = $this->create($this->actor(), 25, 'walkthrough');
+        $endpoint = '/api/studio/workspaces/'.$record->id;
+        $frames = array_map(fn ($i) => ['mediaId' => 'm'.$i, 'method' => 'crop', 'duration' => 5], range(2, 25));
+        $this->patchJson($endpoint, ['config' => ['frames' => $frames, 'duration' => 120]])->assertOk();
+        $this->getJson($endpoint)->assertOk()->assertJsonPath('data.capabilities.video.maxFrames', 24)
+            ->assertJsonCount(25, 'data.media')->assertJsonPath('data.config.duration', 120)
+            ->assertJsonPath('data.config.frames.*.mediaId', array_column($frames, 'mediaId'));
+
+        $this->mock(FalService::class)->shouldNotReceive('submitModel');
+        $this->postJson($endpoint.'/prepare')->assertAccepted()->assertJsonPath('data.status', 'preparing');
+        $record->refresh();
+        (new ProcessStudioWorkspace($record->id, $record->operation['id']))->handle(app(WorkspaceProcessor::class));
+        $record->refresh();
+        $this->assertSame('ready', $record->status);
+        $this->assertSame(array_column($frames, 'mediaId'), array_column($record->prepared_frames, 'mediaId'));
+        $this->postJson($endpoint.'/generate')->assertAccepted()->assertJsonPath('data.status', 'generating');
+        Queue::assertPushed(ProcessStudioWorkspace::class, 2);
+    }
+
+    public function test_twenty_five_reel_photos_cannot_start_preparation_or_generation_even_with_ready_frames(): void
+    {
+        $record = $this->create($this->actor(), 25, 'property-reel');
+        $endpoint = '/api/studio/workspaces/'.$record->id;
+        $frames = array_map(fn ($item) => ['mediaId' => $item['id'], 'method' => 'crop'], $record->media);
+        $prepared = array_map(fn ($frame) => $frame + ['status' => 'completed', 'url' => '/prepared.jpg'], $frames);
+        $message = 'A reel supports at most 24 selected source photos.';
+        // Legacy drafts without a frame list use the whole library.
+        foreach ([[], $frames] as $selection) {
+            $this->patchJson($endpoint, ['config' => ['frames' => $selection]])->assertOk();
+            $this->postJson($endpoint.'/prepare')->assertUnprocessable()->assertJsonPath('message', $message);
+            $record->refresh()->update(['prepared_frames' => $prepared, 'status' => 'ready']);
+            $this->postJson($endpoint.'/generate')->assertUnprocessable()->assertJsonPath('message', $message);
+            $this->assertNull($record->fresh()->operation);
+        }
+        Queue::assertNothingPushed();
+    }
+
     public function test_six_selected_frames_from_a_52_photo_library_prepare_and_generate(): void
     {
         $user = $this->actor();

@@ -62,6 +62,28 @@ class StudioWorkspaceCatalogTest extends TestCase
         $this->assertSame(0, StudioWorkspace::count());
     }
 
+    public function test_reel_limits_are_distinct_from_photo_edits_and_the_timeline_editor(): void
+    {
+        Sanctum::actingAs(User::factory()->create(['role' => 'admin']));
+        config(['studio_videos.enabled' => true, 'studio_videos.limits.clips' => 37]);
+        $catalog = $this->getJson('/api/studio/workspaces/catalog')->assertOk()
+            ->assertJsonPath('data.controls.video.maxFrames', 24)
+            ->assertJsonPath('data.controls.video.durationSeconds.max', 120);
+        $limits = array_column($catalog->json('data.presets'), 'maxPhotos', 'id');
+        foreach (['walkthrough', 'property-reel', 'social-teaser'] as $preset) {
+            $this->assertSame(24, $limits[$preset], $preset);
+        }
+        $this->assertSame(300, $limits['listing-ready']);
+        $this->assertSame(300, $limits['full-shoot']);
+        $this->assertSame(37, $limits['video-editor']);
+        $this->postJson('/api/studio/workspaces/intent', ['presetId' => 'video-editor', 'mediaCount' => 37])
+            ->assertOk()->assertJsonPath('data.status', 'ready');
+        $this->postJson('/api/studio/workspaces/intent', ['presetId' => 'video-editor', 'mediaCount' => 38])
+            ->assertOk()->assertJsonPath('data.reason', 'media_count');
+        Queue::assertNothingPushed();
+        Http::assertNothingSent();
+    }
+
     public function test_catalog_and_intent_keep_auth_role_and_client_rollout_gates(): void
     {
         $this->getJson('/api/studio/workspaces/catalog')->assertUnauthorized();
@@ -125,7 +147,9 @@ class StudioWorkspaceCatalogTest extends TestCase
             'negated effect smart apostrophe' => [['prompt' => 'Don’t replace the sky', 'mediaCount' => 1], 'needs_input', null],
             'full shoot plan only' => [['prompt' => 'Edit the full shoot', 'mediaCount' => 150], 'ready', 'full-shoot'],
             'no media' => [['prompt' => 'Twilight', 'mediaCount' => 0], 'needs_input', 'twilight'],
-            'too many video sources' => [['prompt' => 'Make a reel', 'mediaCount' => 13], 'needs_input', 'property-reel'],
+            'above the old reel limit' => [['prompt' => 'Make a reel', 'mediaCount' => 13], 'ready', 'property-reel'],
+            'maximum walkthrough' => [['prompt' => 'Make a 120 second walkthrough', 'mediaCount' => 24], 'ready', 'walkthrough'],
+            'too many video sources' => [['prompt' => 'Make a reel', 'mediaCount' => 25], 'needs_input', 'property-reel'],
             'unavailable music control' => [['prompt' => 'Make a reel with music', 'mediaCount' => 3], 'needs_input', 'property-reel'],
             'unsupported length' => [['prompt' => 'Make a 200 second reel', 'mediaCount' => 2], 'needs_input', null],
         ];

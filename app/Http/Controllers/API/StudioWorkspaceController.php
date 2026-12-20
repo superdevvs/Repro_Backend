@@ -711,17 +711,19 @@ class StudioWorkspaceController extends StudioController
                     throw ValidationException::withMessages(['workspace' => 'Add photos to the timeline before creating the video.']);
                 }
             }
-            if ($record->isVideo() && $type === 'generate' && $record->preset_id !== 'video-editor') {
-                app(WorkspaceVideoAudio::class)->path($record, data_get($record->config, 'audio.musicId'));
-                WorkspaceVideoAudio::bundledPath(data_get($record->config, 'audio.bundledTrack'));
-                abort_if($record->preset_id === 'walkthrough' && ! filled(config('services.fal.walkthrough_model')), 503, 'The start/end-frame walkthrough model is not configured.');
-                $frameIds = array_column($record->config['frames'] ?? [], 'mediaId');
-                if (! $frameIds) {
-                    $frameIds = array_column($record->media, 'id');
+            if ($record->isVideo() && $record->preset_id !== 'video-editor' && in_array($type, ['prepare', 'generate'], true)) {
+                // Extending frames can incur provider charges before the reel is generated.
+                $frameIds = $record->reelFrameIds();
+                if (count($frameIds) > WorkspaceVideoOptions::MAX_FRAMES) {
+                    throw ValidationException::withMessages(['config.frames' => WorkspaceVideoOptions::FRAME_LIMIT_MESSAGE]);
                 }
-                $prepared = collect($record->prepared_frames ?? [])->where('status', 'completed')->keyBy('mediaId');
-                abort_unless(collect($frameIds)->every(fn ($id) => $prepared->has($id)), 422, 'Prepare every selected frame before generating a reel.');
-                abort_if(count($frameIds) > 12, 422, 'A reel supports at most 12 selected source photos.');
+                if ($type === 'generate') {
+                    app(WorkspaceVideoAudio::class)->path($record, data_get($record->config, 'audio.musicId'));
+                    WorkspaceVideoAudio::bundledPath(data_get($record->config, 'audio.bundledTrack'));
+                    abort_if($record->preset_id === 'walkthrough' && ! filled(config('services.fal.walkthrough_model')), 503, 'The start/end-frame walkthrough model is not configured.');
+                    $prepared = collect($record->prepared_frames ?? [])->where('status', 'completed')->keyBy('mediaId');
+                    abort_unless(collect($frameIds)->every(fn ($id) => $prepared->has($id)), 422, 'Prepare every selected frame before generating a reel.');
+                }
             }
             if (! empty($payload['customEdit'])) {
                 abort_if($record->isVideo(), 422, 'Custom photo edits are for photos.');

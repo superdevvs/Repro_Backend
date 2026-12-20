@@ -129,8 +129,9 @@ class WorkspaceIntent
             'configOverrides' => (object) $overrides,
             'requiresPreparation' => $video, 'requiresConfirmation' => $preset === 'full-shoot',
         ]);
-        if ($count === 0 || ($video && $count > 12)) {
-            return array_replace($plan, ['status' => 'needs_input', 'reason' => 'media_count', 'question' => $count === 0 ? 'Choose at least one photo to continue.' : 'Choose up to 12 photos for one video.']);
+        $maxPhotos = $this->catalog->maxPhotos($preset);
+        if ($count === 0 || ($video && $count > $maxPhotos)) {
+            return array_replace($plan, ['status' => 'needs_input', 'reason' => 'media_count', 'question' => $count === 0 ? 'Choose at least one photo to continue.' : "Choose up to {$maxPhotos} photos for one video."]);
         }
         if ($video) {
             $hasFinishingControls = class_exists(WorkspaceVideoOptions::class);

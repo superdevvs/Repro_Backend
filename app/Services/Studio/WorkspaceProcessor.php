@@ -71,6 +71,9 @@ class WorkspaceProcessor
             // The editor has its own pipeline (ProcessStudioVideo); never fall into the reel path.
             throw new \App\Exceptions\StudioProviderException('This video project is created by the video editor pipeline.');
         }
+        if ($workspace->isVideo() && in_array($type, ['prepare', 'generate'], true) && count($workspace->reelFrameIds()) > WorkspaceVideoOptions::MAX_FRAMES) {
+            throw new \App\Exceptions\StudioProviderException(WorkspaceVideoOptions::FRAME_LIMIT_MESSAGE);
+        }
         if ($type === 'generate' && $workspace->isVideo()) {
             $this->reel($workspace, $operationId);
 
@@ -343,9 +346,7 @@ class WorkspaceProcessor
         WorkspaceVideoAudio::bundledPath(data_get($w->config, 'audio.bundledTrack'));
         if (! $jobId) {
             $frames = collect($w->prepared_frames)->keyBy('mediaId');
-            $ordered = collect($w->config['frames'] ?? []);
-            $ids = $ordered->isNotEmpty() ? $ordered->pluck('mediaId') : collect($w->media)->pluck('id');
-            $refs = $ids->map(fn ($id) => $frames->get($id)['path'])->all();
+            $refs = array_map(fn ($id) => $frames->get($id)['path'], $w->reelFrameIds());
             $config = array_merge($w->config, ['sourceDisk' => 'public', 'studioWorkspace' => true, 'studioWorkspaceId' => $w->id, 'presetId' => $w->preset_id]);
             $config['_studioProviderRoute'] = (new WorkspaceProviderState($w, $operationId))->route($w->preset_id);
             $config['_studioRuntime'] = app(WorkspaceClipReuse::class)->seed($w, $refs, $config);

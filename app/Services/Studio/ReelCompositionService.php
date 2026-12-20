@@ -18,8 +18,8 @@ class ReelCompositionService
         if (! $count) {
             throw new RuntimeException('No clips were available for assembly.');
         }
-        if ($count > 12) {
-            throw new RuntimeException('A reel supports at most 12 selected source photos.');
+        if ($count > WorkspaceVideoOptions::MAX_FRAMES) {
+            throw new RuntimeException(WorkspaceVideoOptions::FRAME_LIMIT_MESSAGE);
         }
         $config = WorkspaceVideoOptions::normalize($config);
         if (! in_array($config['resolution'], WorkspaceVideoOptions::RESOLUTIONS, true)) {
@@ -79,7 +79,11 @@ class ReelCompositionService
         $assembled = $directory.'/assembled.mp4';
         if ($overlap > 0) {
             $args = ['-y', '-filter_complex_threads', '1'];
-            foreach ($normalized as $path) {
+            foreach ($normalized as $index => $path) {
+                // run() limits the first decoder. FFmpeg resets the thread count at every input.
+                if ($index > 0) {
+                    array_push($args, '-threads:v', '2');
+                }
                 array_push($args, '-i', $path);
             }
             $filters = [];

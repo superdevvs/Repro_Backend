@@ -1,6 +1,6 @@
 # Studio video finishing controls
 
-These options apply to `property-reel`, `walkthrough`, and `social-teaser` workspaces. They use the existing selected/prepared frames (maximum 12) and finishing pipeline. They do not submit additional motion requests when durable clips can be reused. Originals and earlier output versions are retained.
+These options apply to `property-reel`, `walkthrough`, and `social-teaser` workspaces. A reel can select up to 24 photos from its workspace library. Preparation and generation both check the selection before sending work to a provider. At five seconds per scene, 24 photos make a 120-second reel. Studio reuses available clips when possible and retains originals and earlier output versions.
 
 ## Walkthrough motion
 

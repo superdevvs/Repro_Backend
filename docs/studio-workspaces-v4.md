@@ -18,7 +18,9 @@ Uploaded RAW media exposes an authenticated JPEG preview at GET `/sources/upload
 
 ## Processing
 
-Presets: listing-ready, color-correction, twilight, green-grass, virtual-staging, full-shoot, walkthrough, property-reel, social-teaser. Photos use configured fal image editing with concrete preset prompts. RAW files use their embedded full-size preview before individual enhancement; HDR bracket merging is not claimed. Photo generation processes `config.frames[].mediaId` when present, otherwise all selected photos. A workspace retains up to 300 source files; a reel selects up to 12 from that library. Upload large libraries in bounded multipart batches.
+Presets: listing-ready, color-correction, twilight, green-grass, virtual-staging, full-shoot, walkthrough, property-reel, social-teaser. Photos use configured fal image editing with concrete preset prompts. RAW files use their embedded full-size preview before individual enhancement; HDR bracket merging is not claimed. Photo generation processes `config.frames[].mediaId` when present, otherwise all selected photos. A workspace retains up to 300 source files. Upload large libraries in bounded multipart batches.
+
+Walkthrough, property reel and social teaser each support up to 24 selected photos. The catalog reports this limit in `maxPhotos` for each preset and in `controls.video.maxFrames`. Preparation and generation use the ordered `config.frames` selection. When the selection is empty, the entire library counts toward the limit. Both operations return HTTP 422 for an oversized selection. The timeline editor uses its own clip limit.
 
 Preparation: Crop performs an actual image crop; Fit preserves the entire image with a neutral matte; Extend invokes fal outpainting for the missing edges. Every selected storyboard source must have a completed prepared frame before generation; unselected library photos are not processed. Ratio/source/framing changes invalidate preparation. Changing text, motion, review choices or styling does not discard prepared pixels.
 

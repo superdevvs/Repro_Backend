@@ -30,6 +30,15 @@ class WorkspaceCatalog
 
     public function __construct(private StudioProviderSettings $settings) {}
 
+    public function maxPhotos(string $id): int
+    {
+        if ($id === 'video-editor') {
+            return (int) config('studio_videos.limits.clips', 40);
+        }
+
+        return in_array($id, self::VIDEO_PRESETS, true) ? WorkspaceVideoOptions::MAX_FRAMES : 300;
+    }
+
     public function present(?string $role = null): array
     {
         $capabilities = $this->settings->capabilities();
@@ -44,7 +53,7 @@ class WorkspaceCatalog
                 'id' => $id, 'label' => self::DETAILS[$id][0], 'description' => self::DETAILS[$id][1],
                 'mode' => $isVideo ? 'video' : 'photo', 'sourceWorkflow' => 'photo-enhancement',
                 'requiresPreparation' => $isVideo, 'requiresConfirmation' => $id === 'full-shoot',
-                'minPhotos' => 1, 'maxPhotos' => $id === 'video-editor' ? (int) config('studio_videos.limits.clips', 40) : ($isVideo ? 12 : 300),
+                'minPhotos' => 1, 'maxPhotos' => $this->maxPhotos($id),
                 'readiness' => $capabilities['presets'][$id], 'defaultConfig' => $this->defaults($id),
             ];
         }
