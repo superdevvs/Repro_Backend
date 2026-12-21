@@ -25,6 +25,11 @@ class StudioStripeGateway
         return $this->client()->prices->retrieve($id)->toArray();
     }
 
+    public function coupon(string $id): array
+    {
+        return $this->client()->coupons->retrieve($id)->toArray();
+    }
+
     public function customers(string $email): array
     {
         return $this->client()->customers->all(['email' => $email, 'limit' => 100])->toArray();
@@ -48,6 +53,11 @@ class StudioStripeGateway
     public function checkout(string $id): array
     {
         return $this->client()->checkout->sessions->retrieve($id, ['expand' => ['payment_intent', 'line_items', 'subscription']])->toArray();
+    }
+
+    public function expireCheckout(string $id, string $key): array
+    {
+        return $this->client()->checkout->sessions->expire($id, [], ['idempotency_key' => $key])->toArray();
     }
 
     public function checkouts(string $customer, int $since): array

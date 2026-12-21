@@ -4,12 +4,34 @@ namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
 use App\Services\ListingStudio\StudioCheckoutService;
+use App\Services\ListingStudio\StudioEarlyAccess;
 use App\Services\ListingStudio\StudioPaymentException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class ListingStudioPaymentController extends Controller
 {
+    public function offer(Request $request, StudioEarlyAccess $campaign): JsonResponse
+    {
+        return $this->respond(fn () => $campaign->offer($request->user()));
+    }
+
+    public function dismissOffer(Request $request, StudioEarlyAccess $campaign): JsonResponse
+    {
+        $data = $request->validate(['dismissals' => ['required', 'integer', 'between:0,2']]);
+
+        return $this->respond(fn () => $campaign->dismiss($request->user(), (int) $data['dismissals']));
+    }
+
+    public function subscribeEarly(Request $request, StudioCheckoutService $service): JsonResponse
+    {
+        $data = $request->validate(['planCode' => ['required', 'string', 'in:starter'],
+            'firstMonthCents' => ['required', 'integer'], 'monthlyPriceCents' => ['required', 'integer']]);
+
+        return $this->respond(fn () => $service->subscription($request->user(), $data['planCode'],
+            (string) $request->header('Idempotency-Key'), earlyAccess: $data));
+    }
+
     public function order(Request $request, string $orderId, StudioCheckoutService $service): JsonResponse
     {
         return $this->respond(fn () => $service->order($request->user(), $orderId, (string) $request->header('Idempotency-Key')));

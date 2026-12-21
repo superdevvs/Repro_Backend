@@ -1,6 +1,8 @@
 <?php
 
 return [
+    // First invoice only. Without an explicit Stripe coupon this campaign stays off.
+    'early_access_coupon' => env('LISTING_STUDIO_EARLY_ACCESS_COUPON'),
     'subscription_receipts_enabled' => (bool) env('LISTING_STUDIO_SUBSCRIPTION_RECEIPTS_ENABLED', true),
     'delegated_enabled' => (bool) env('LISTING_STUDIO_DELEGATED_ENABLED', false),
     'subscription_controls_enabled' => (bool) env('LISTING_STUDIO_SUBSCRIPTION_CONTROLS_ENABLED', false),

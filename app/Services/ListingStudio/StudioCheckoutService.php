@@ -44,18 +44,46 @@ class StudioCheckoutService
         });
     }
 
-    public function subscription(User $client, string $plan, string $key, bool $claimReturn = false): array
+    public function subscription(User $client, string $plan, string $key, bool $claimReturn = false, ?array $earlyAccess = null): array
     {
-        return $this->locked($client->id, function () use ($client, $plan, $key, $claimReturn) {
+        return $this->locked($client->id, function () use ($client, $plan, $key, $claimReturn, $earlyAccess) {
             $this->eligible($client);
             $this->enabled();
             $definition = config('listing-studio.plans.'.$plan);
             if (! in_array($plan, ['starter', 'pro', 'studio'], true) || ! is_array($definition)) {
                 throw new StudioPaymentException('validation_failed', 'Choose a supported plan.', 422);
             }
-            $attempt = $this->reserve($client, $key, 'subscription', null, $plan, $definition['price_cents'], $definition['currency']);
+            $amount = $definition['price_cents'];
+            $coupon = null;
+            if ($earlyAccess !== null) {
+                if ($plan !== 'starter' || $claimReturn) {
+                    throw new StudioPaymentException('offer_unavailable', 'Early access applies to the Starter plan only.');
+                }
+                if (! Str::isUuid($key)) {
+                    throw new StudioPaymentException('validation_failed', 'A valid Idempotency-Key is required.', 422);
+                }
+                $campaign = app(StudioEarlyAccess::class);
+                $coupon = $campaign->verify($client, $earlyAccess, $amount, $this->gateway);
+                $amount = $campaign->discounted($amount);
+                // Resume the same open session on another device without sharing its key with the browser.
+                $pending = Attempt::where(['client_id' => $client->id, 'kind' => 'subscription',
+                    'status' => 'open', 'plan_code' => $plan])->first();
+                if (data_get($pending?->parameters, 'metadata.studio_offer') === StudioEarlyAccess::CAMPAIGN) {
+                    $key = $pending->idempotency_key;
+                }
+            }
+            $attempt = $this->reserve($client, $key, 'subscription', null, $plan, $amount, $definition['currency']);
 
-            return $this->checkout($client, $attempt, $claimReturn);
+            try {
+                return $this->checkout($client, $attempt, $claimReturn, $coupon);
+            } catch (\Throwable $e) {
+                // A pre-submission configuration failure must not strand a client on this limited offer.
+                if ($coupon !== null) {
+                    $this->write(fn () => Attempt::whereKey($attempt->id)->whereNull('submission_started_at')
+                        ->where('status', 'pending')->update(['status' => 'failed']));
+                }
+                throw $e;
+            }
         });
     }
 
@@ -130,7 +158,7 @@ class StudioCheckoutService
         });
     }
 
-    private function checkout(User $client, Attempt $attempt, bool $claimReturn = false): array
+    private function checkout(User $client, Attempt $attempt, bool $claimReturn = false, ?array $coupon = null): array
     {
         $this->assertIdentity($attempt);
         if ($attempt->status === 'expired') {
@@ -150,13 +178,18 @@ class StudioCheckoutService
         if ($attempt->kind === 'subscription' && ! $attempt->submission_started_at) {
             $subscriptions = $this->gateway->subscriptions($customer);
             if (! array_key_exists('has_more', $subscriptions) || $subscriptions['has_more'] || ! is_array($subscriptions['data'] ?? null)
-                || collect($subscriptions['data'])->contains(fn ($sub) => ! in_array($sub['status'] ?? '', ['canceled', 'incomplete_expired'], true))) {
+                || collect($subscriptions['data'])->contains(fn ($sub) => ! in_array($sub['status'] ?? '', $coupon ? ['incomplete_expired'] : ['canceled', 'incomplete_expired'], true))) {
                 throw new StudioPaymentException('subscription_exists', 'Resolve your existing subscription in billing settings.');
             }
         }
         $this->assertRetryWindow($attempt->submission_started_at);
-        if (! $attempt->parameters) {
+        $firstSubmission = ! $attempt->parameters;
+        if ($firstSubmission) {
             $metadata = ['studio_checkout_attempt' => $attempt->id, 'studio_kind' => $attempt->kind];
+            if ($coupon) {
+                $metadata['studio_offer'] = StudioEarlyAccess::CAMPAIGN;
+                $metadata['studio_monthly_cents'] = (string) config('listing-studio.plans.'.$attempt->plan_code.'.price_cents');
+            }
             if ($attempt->order_id) {
                 $metadata['studio_order_id'] = $attempt->order_id;
             }
@@ -180,21 +213,43 @@ class StudioCheckoutService
                     throw new StudioPaymentException('checkout_unavailable', 'This plan is temporarily unavailable.', 503);
                 }
                 $canonicalPrice = $this->gateway->price($price);
+                $monthly = $coupon ? (int) $metadata['studio_monthly_cents'] : $attempt->amount_cents;
                 if (($canonicalPrice['id'] ?? '') !== $price || ($canonicalPrice['livemode'] ?? null) !== $attempt->livemode
-                    || ($canonicalPrice['active'] ?? null) !== true || ($canonicalPrice['unit_amount'] ?? null) !== $attempt->amount_cents
+                    || ($canonicalPrice['active'] ?? null) !== true || ($canonicalPrice['unit_amount'] ?? null) !== $monthly
                     || ($canonicalPrice['currency'] ?? '') !== $attempt->currency || data_get($canonicalPrice, 'recurring.interval') !== 'month'
                     || data_get($canonicalPrice, 'recurring.interval_count') !== 1) {
                     throw new StudioPaymentException('checkout_unavailable', 'This plan needs billing configuration review.', 503);
                 }
                 $parameters['line_items'] = [['quantity' => 1, 'price' => $price]];
                 $parameters['subscription_data'] = ['metadata' => $metadata];
+                if ($coupon) {
+                    $products = data_get($coupon, 'applies_to.products', []);
+                    if ($products && ! in_array($canonicalPrice['product'] ?? null, $products, true)) {
+                        throw new StudioPaymentException('offer_unavailable', 'The discount is unavailable on this plan.', 503);
+                    }
+                    $parameters['discounts'] = [['coupon' => $coupon['id']]];
+                    $parameters['expires_at'] = app(StudioEarlyAccess::class)->sessionExpiry();
+                    $parameters['success_url'] = $this->returnUrl('new', null, 'returned');
+                    $parameters['cancel_url'] = rtrim((string) config('app.url'), '/').'/dashboard';
+                }
             }
-            $this->write(function () use ($client, $attempt, $customer, $parameters) {
+            $this->write(function () use ($client, $attempt, $customer, $parameters, $coupon) {
                 $this->assertBillingCreateAllowed($client, $attempt);
+                if ($coupon) {
+                    app(StudioEarlyAccess::class)->assertEligible($client);
+                }
                 $attempt->update(['customer_id' => $customer, 'parameters' => $parameters, 'submission_started_at' => now(), 'status' => 'submitting']);
             });
         } else {
             $this->write(fn () => $this->assertBillingCreateAllowed($client, $attempt));
+        }
+        // A retry or slow customer/price lookup can cross midnight. Do not submit a new session then.
+        if ($coupon && ! StudioEarlyAccess::deadline()->isFuture()) {
+            if ($firstSubmission) {
+                $this->write(fn () => Attempt::whereKey($attempt->id)->whereNull('session_id')
+                    ->where('status', 'submitting')->update(['status' => 'failed']));
+            }
+            throw new StudioPaymentException('offer_unavailable', 'The Starter early access offer has ended.');
         }
         try {
             $session = $this->gateway->createCheckout($attempt->parameters, 'studio-checkout-'.$attempt->id);
@@ -295,6 +350,11 @@ class StudioCheckoutService
             $this->expired();
         }
         $redirect = $attempt->status === 'open';
+        if ($redirect && data_get($attempt->parameters, 'metadata.studio_offer') === StudioEarlyAccess::CAMPAIGN
+            && ! StudioEarlyAccess::deadline()->isFuture()) {
+            // Never redirect a late response to a promotional URL or silently substitute a regular checkout.
+            throw new StudioPaymentException('offer_unavailable', 'The Starter early access offer has ended.');
+        }
 
         return ['orderId' => $attempt->order_id, 'status' => $attempt->status,
             'url' => $redirect ? $this->navigationUrl($attempt->checkout_url, 'checkout.stripe.com') : null,

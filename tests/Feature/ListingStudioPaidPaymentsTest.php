@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\ExpireStudioEarlyCheckout;
 use App\Models\ListingStudioCheckoutAttempt as Attempt;
 use App\Models\ListingStudioOrder;
 use App\Models\ListingStudioOutbox;
@@ -16,6 +17,7 @@ use App\Services\ListingStudio\StudioStripeGateway;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Mockery;
 use Tests\TestCase;
@@ -348,6 +350,259 @@ class ListingStudioPaidPaymentsTest extends TestCase
         $this->error('subscription_exists', fn () => app(StudioCheckoutService::class)->subscription($this->client, 'starter', (string) Str::uuid()));
         $this->assertSame(0, $this->gateway->count('createCheckout'));
         $this->assertDatabaseCount('listing_studio_stripe_customers', 1);
+    }
+
+    private function earlyAccess(): string
+    {
+        $this->travelTo(\Carbon\Carbon::parse('2026-12-18 12:00:00 UTC'));
+        config()->set(['listing-studio.early_access_coupon' => 'early90', 'listing-studio.paid_services.staging' => true,
+            'listing-studio.plans.pro.test_price' => 'price_pro', 'listing-studio.plans.studio.test_price' => 'price_studio']);
+        $this->app->forgetInstance(\App\Services\ListingStudio\ListingStudioCatalogService::class);
+        $this->actingAs($this->client);
+
+        return '/api/listing-studio/client/early-access';
+    }
+
+    public function test_early_offer_requires_client_and_caps_replayed_dismissals_per_account(): void
+    {
+        $url = $this->earlyAccess();
+        $this->getJson($url, ['X-Impersonate-User-Id' => '42'])->assertForbidden();
+        $this->getJson($url)->assertOk()->assertJsonPath('data.dismissals', 0)
+            ->assertJsonPath('data.plan.firstMonthCents', 490)->assertJsonPath('data.plan.code', 'starter')
+            ->assertJsonPath('data.plan.monthlyCreditCents', 6000);
+        for ($i = 0; $i < 3; $i++) {
+            $this->getJson($url)->assertJsonPath('data.dismissals', $i);
+            $this->postJson($url.'/dismiss', ['dismissals' => $i])->assertJsonPath('data.recorded', true);
+            $this->postJson($url.'/dismiss', ['dismissals' => $i])->assertJsonPath('data.recorded', false);
+            $this->getJson($url)->assertJsonPath('data', null);
+            $this->travel(25)->hours();
+        }
+        $this->getJson($url)->assertJsonPath('data', null);
+        $this->actingAs(User::factory()->create(['role' => 'client']))->getJson($url)->assertJsonPath('data.dismissals', 0);
+        $this->actingAs(User::factory()->create(['role' => 'admin']))->getJson($url)->assertForbidden();
+    }
+
+    public function test_early_offer_refuses_disabled_expired_stale_and_recurring_discounts_without_checkout(): void
+    {
+        $url = $this->earlyAccess();
+        $quote = ['planCode' => 'starter', 'monthlyPriceCents' => 4900, 'firstMonthCents' => 490];
+        $headers = ['Idempotency-Key' => (string) Str::uuid()];
+        config()->set('listing-studio.early_access_coupon', null);
+        $this->getJson($url)->assertJsonPath('data', null);
+        $this->postJson($url.'/checkout', $quote, $headers)->assertConflict();
+        config()->set('listing-studio.early_access_coupon', 'early90');
+        $this->postJson($url.'/checkout', ['firstMonthCents' => 1] + $quote, $headers)->assertConflict();
+        foreach (['pro', 'studio'] as $plan) {
+            $this->postJson($url.'/checkout', ['planCode' => $plan] + $quote, $headers)->assertUnprocessable();
+        }
+        $this->gateway->duration = 'forever';
+        $this->postJson($url.'/checkout', $quote, $headers)->assertStatus(503)->assertJsonPath('code', 'offer_unavailable');
+        $campaign = app(\App\Services\ListingStudio\StudioEarlyAccess::class);
+        $this->travelTo(\Carbon\Carbon::parse('2027-01-01 04:10:00 UTC'));
+        $this->assertSame(now()->addMinutes(50)->timestamp, $campaign->sessionExpiry());
+        $this->travelTo(\Carbon\Carbon::parse('2027-01-01 04:59:59 UTC'));
+        $this->getJson($url)->assertJsonPath('data.plan.firstMonthCents', 490);
+        $this->assertSame(now()->addSeconds(1830)->timestamp, $campaign->sessionExpiry());
+        $this->travelTo(\Carbon\Carbon::parse('2027-01-01 05:00:00 UTC'));
+        $this->getJson($url)->assertJsonPath('data', null);
+        $this->postJson($url.'/checkout', $quote, $headers)->assertConflict();
+        $this->assertDatabaseCount('listing_studio_checkout_attempts', 0);
+        $this->assertSame(0, $this->gateway->count('createCheckout'));
+    }
+
+    private function finalSecondCheckout(int $status = 200): Attempt
+    {
+        $url = $this->earlyAccess();
+        Queue::fake();
+        $this->travelTo(\Carbon\Carbon::parse('2027-01-01 04:59:59 UTC'));
+        $this->postJson($url.'/checkout', ['planCode' => 'starter', 'monthlyPriceCents' => 4900, 'firstMonthCents' => 490],
+            ['Idempotency-Key' => (string) Str::uuid()])->assertStatus($status);
+
+        return Attempt::sole();
+    }
+
+    private function runExpiry(Attempt $attempt): void
+    {
+        app()->call([new ExpireStudioEarlyCheckout($attempt->id), 'handle']);
+    }
+
+    public function test_early_offer_scheduler_only_queues_from_midnight_through_0034_eastern_on_jan_1_2027(): void
+    {
+        $event = collect(app(\Illuminate\Console\Scheduling\Schedule::class)->events())
+            ->sole(fn ($event) => str_contains((string) $event->command, 'listing-studio:expire-early-access'));
+        foreach (['2027-01-01 04:59:59' => false, '2027-01-01 05:00:00' => true,
+            '2027-01-01 05:34:00' => true, '2027-01-01 05:35:00' => false,
+            '2028-01-01 05:00:00' => false] as $time => $due) {
+            $this->travelTo(\Carbon\Carbon::parse($time.' UTC'));
+            $this->assertSame($due, $event->isDue($this->app) && $event->filtersPass($this->app), $time);
+        }
+    }
+
+    public function test_midnight_expiry_is_bounded_and_replay_safe_even_with_the_coupon_removed(): void
+    {
+        $attempt = $this->finalSecondCheckout();
+        $this->assertSame('open', $attempt->status);
+        $this->artisan('listing-studio:expire-early-access')->assertSuccessful();
+        Queue::assertNotPushed(ExpireStudioEarlyCheckout::class);
+        $this->runExpiry($attempt);
+        $this->assertSame(0, $this->gateway->count('expireCheckout'));
+        $this->travel(1)->seconds();
+        config()->set('listing-studio.early_access_coupon', null);
+        $this->artisan('listing-studio:expire-early-access')->assertSuccessful();
+        Queue::assertPushed(ExpireStudioEarlyCheckout::class, fn ($job) => $job->attemptId === $attempt->id);
+        $this->runExpiry($attempt);
+        $this->runExpiry($attempt);
+        $this->assertSame(1, $this->gateway->count('expireCheckout'));
+        $this->assertSame('expired', $attempt->fresh()->status);
+        $this->assertNull($attempt->fresh()->checkout_url);
+        $this->assertSame(490, $attempt->fresh()->amount_cents);
+        $this->assertDatabaseCount('listing_studio_credit_entries', 0);
+        $this->assertSame(1, $this->gateway->count('createCheckout'));
+    }
+
+    public function test_late_checkout_response_is_never_redirected_and_closed_by_next_sweep(): void
+    {
+        $this->gateway->afterCreate = fn () => $this->travel(2)->seconds();
+        $attempt = $this->finalSecondCheckout(409);
+        $this->assertSame('open', $attempt->status);
+        $this->runExpiry($attempt);
+        $this->assertSame('expired', $attempt->fresh()->status);
+        $this->assertSame(1, $this->gateway->count('createCheckout'));
+    }
+
+    public function test_expiry_recovers_missing_late_creation_without_creating_again_and_checks_ambiguous_expiry(): void
+    {
+        $this->gateway->loseCheckout = true;
+        $attempt = $this->finalSecondCheckout(503);
+        $this->assertNull($attempt->session_id);
+        $this->travel(1)->seconds();
+        $sessions = $this->gateway->sessions;
+        $this->gateway->sessions = [];
+        $this->runExpiry($attempt);
+        $this->assertSame(0, $this->gateway->count('expireCheckout'));
+        $this->gateway->sessions = $sessions;
+        $this->travel(1)->minutes();
+        $this->gateway->onExpire = function () {
+            $this->gateway->sessions['cs_fake_1']['status'] = 'expired';
+            throw new \RuntimeException('Lost expiry response');
+        };
+        $this->runExpiry($attempt);
+        $this->assertSame('expired', $attempt->fresh()->status);
+        $this->assertSame('cs_fake_1', $attempt->fresh()->session_id);
+        $this->assertSame(1, $this->gateway->count('expireCheckout'));
+        $this->assertSame(1, $this->gateway->count('createCheckout'));
+    }
+
+    public function test_expiry_rechecks_open_status_and_reuses_the_same_stripe_key_after_transient_failure(): void
+    {
+        $attempt = $this->finalSecondCheckout();
+        $this->travel(1)->seconds();
+        $this->gateway->onExpire = fn () => throw new \RuntimeException('Not received');
+        $this->runExpiry($attempt);
+        $this->assertSame('open', $attempt->fresh()->status);
+        $this->travel(1)->minutes();
+        $this->gateway->onExpire = null;
+        $this->runExpiry($attempt);
+        $calls = array_values(array_filter($this->gateway->calls, fn ($call) => $call[0] === 'expireCheckout'));
+        $this->assertCount(2, $calls);
+        $this->assertSame($calls[0], $calls[1]);
+        $this->assertSame('expired', $attempt->fresh()->status);
+    }
+
+    public function test_expiry_never_touches_unrelated_mismatched_or_paid_checkouts(): void
+    {
+        $attempt = $this->finalSecondCheckout();
+        $this->travel(1)->seconds();
+        $original = $this->gateway->sessions['cs_fake_1'];
+        $this->gateway->sessions['cs_fake_1']['metadata']['studio_offer'] = 'other';
+        $this->runExpiry($attempt);
+        $this->gateway->sessions['cs_fake_1'] = ['payment_status' => 'paid'] + $original;
+        $this->runExpiry($attempt);
+        $this->gateway->sessions['cs_fake_1'] = ['amount_total' => 4900] + $original;
+        $this->runExpiry($attempt);
+        $this->gateway->sessions['cs_fake_1'] = $original;
+        foreach ([['plan_code' => 'pro'], ['amount_cents' => 4900], ['livemode' => true],
+            ['account_id' => 'acct_other'], ['status' => 'paid'], ['parameters' => []]] as $change) {
+            Attempt::whereKey($attempt->id)->first()->update($change);
+            $this->runExpiry($attempt);
+            $field = array_key_first($change);
+            Attempt::find($attempt->id)->update([$field => $attempt->{$field}]);
+        }
+        $this->travel(35)->minutes();
+        $this->runExpiry($attempt);
+        $this->assertSame(0, $this->gateway->count('expireCheckout'));
+        $this->assertSame('open', $attempt->fresh()->status);
+    }
+
+    public function test_racing_payment_survives_expiry_until_signed_webhook(): void
+    {
+        $attempt = $this->finalSecondCheckout();
+        $this->travel(1)->seconds();
+        $this->gateway->onExpire = function () {
+            $session = &$this->gateway->sessions['cs_fake_1'];
+            $session['status'] = 'complete';
+            $session['payment_status'] = 'paid';
+            $session['subscription'] = ['id' => 'sub_early', 'customer' => 'cus_fake', 'livemode' => false, 'metadata' => $session['metadata']];
+            throw new \RuntimeException('Already completed');
+        };
+        $this->runExpiry($attempt);
+        $this->runExpiry($attempt);
+        $this->assertSame('awaiting_webhook', $attempt->fresh()->status);
+        $this->assertSame(1, $this->gateway->count('expireCheckout'));
+        $this->assertDatabaseCount('listing_studio_credit_entries', 0);
+    }
+
+    public function test_early_checkout_reconciles_discounted_invoice_once_while_preserving_full_monthly_credit(): void
+    {
+        $url = $this->earlyAccess();
+        \Illuminate\Support\Facades\Queue::fake();
+        $quote = ['planCode' => 'starter', 'monthlyPriceCents' => 4900, 'firstMonthCents' => 490];
+        foreach ([1, 2] as $device) {
+            $this->postJson($url.'/checkout', $quote, ['Idempotency-Key' => (string) Str::uuid()])
+                ->assertOk()->assertJsonPath('data.url', 'https://checkout.stripe.com/c/pay/cs_fake_1');
+        }
+        $this->getJson($url)->assertJsonPath('data.resume', true)->assertJsonPath('data.plan.code', 'starter');
+        $attempt = Attempt::sole();
+        $this->assertSame('early90', $attempt->parameters['discounts'][0]['coupon']);
+        $this->assertSame(now()->addHour()->timestamp, $attempt->parameters['expires_at']);
+        $this->assertSame('https://reprodashboard.com/listing-studio?tab=new&checkout=returned', $attempt->parameters['success_url']);
+        $this->assertSame(490, $attempt->amount_cents);
+        $this->assertSame(1, $this->gateway->count('createCheckout'));
+        $session = &$this->gateway->sessions['cs_fake_1'];
+        $session['status'] = 'complete';
+        $session['payment_status'] = 'paid';
+        $session['subscription'] = ['id' => 'sub_early', 'customer' => 'cus_fake', 'livemode' => false, 'metadata' => $session['metadata']];
+        $session['total_details']['amount_discount'] = 0;
+        $this->webhook('checkout.session.completed', 'evt_bad_discount')->assertStatus(500);
+        $this->assertDatabaseCount('listing_studio_credit_entries', 0);
+        $session['total_details']['amount_discount'] = 4410;
+        $this->travelTo(\Carbon\Carbon::parse('2027-01-01 05:01:00 UTC'));
+        config()->set('listing-studio.early_access_coupon', null);
+        $start = now()->timestamp;
+        $end = now()->addMonth()->timestamp;
+        $canonical = ['id' => 'sub_early', 'livemode' => false, 'status' => 'active',
+            'customer' => ['id' => 'cus_fake', 'email' => $this->client->email, 'name' => 'Test Client'],
+            'items' => ['data' => [['quantity' => 1, 'current_period_start' => $start, 'current_period_end' => $end,
+                'price' => $this->gateway->price('price_starter')]]],
+            'latest_invoice' => ['id' => 'in_early', 'status' => 'paid', 'amount_paid' => 490, 'livemode' => false,
+                'currency' => 'usd', 'billing_reason' => 'subscription_create', 'customer' => 'cus_fake',
+                'parent' => ['subscription_details' => ['subscription' => 'sub_early']],
+                'lines' => ['has_more' => false, 'data' => [['id' => 'il_early', 'type' => 'subscription',
+                    'quantity' => 1, 'amount' => 4900, 'subscription' => 'sub_early', 'price' => ['id' => 'price_starter'],
+                    'period' => ['start' => $start, 'end' => $end], 'proration' => false]]],
+                'status_transitions' => ['paid_at' => $start]]];
+        $gateway = Mockery::mock(\App\Services\ListingStudio\StripeSubscriptionGateway::class);
+        $gateway->shouldReceive('subscription')->with('sub_early')->once()->andReturn($canonical);
+        $this->app->instance(\App\Services\ListingStudio\StripeSubscriptionGateway::class, $gateway);
+        $this->webhook('checkout.session.completed', 'evt_early_paid')->assertOk();
+        $this->webhook('checkout.session.completed', 'evt_early_paid')->assertOk();
+        $this->assertSame('paid', $attempt->fresh()->status);
+        $this->assertDatabaseHas('listing_studio_subscriptions', ['client_id' => $this->client->id, 'amount_cents' => 4900]);
+        // The ledger also writes a zero-value refund adjustment for every paid invoice.
+        $this->assertSame(1, DB::table('listing_studio_credit_entries')->where('source_type', 'invoice')->count());
+        $this->assertSame(6000, (int) DB::table('listing_studio_credit_entries')->sum('amount_cents'));
+        $this->getJson($url)->assertJsonPath('data', null);
+        $this->postJson($url.'/checkout', $quote, ['Idempotency-Key' => (string) Str::uuid()])->assertConflict();
     }
 
     public function test_authenticated_subscription_and_portal_use_bound_customer_not_entered_email(): void
@@ -808,7 +1063,32 @@ class FakeStudioStripeGateway extends StudioStripeGateway
 
     public int $priceAmount = 4900;
 
+    public string $duration = 'once';
+
+    public function coupon(string $id): array
+    {
+        $this->call(__FUNCTION__, $id);
+
+        return ['id' => $id, 'livemode' => false, 'valid' => true, 'duration' => $this->duration, 'percent_off' => 90];
+    }
+
     public bool $loseCheckout = false;
+
+    public ?\Closure $onExpire = null;
+
+    public ?\Closure $afterCreate = null;
+
+    public function expireCheckout(string $id, string $key): array
+    {
+        $this->call(__FUNCTION__, $id, $key);
+        if ($this->onExpire) {
+            ($this->onExpire)();
+        }
+        $this->sessions[$id]['status'] = 'expired';
+        $this->sessions[$id]['url'] = null;
+
+        return $this->sessions[$id];
+    }
 
     public bool $loseRefund = false;
 
@@ -918,10 +1198,19 @@ class FakeStudioStripeGateway extends StudioStripeGateway
         $this->call(__FUNCTION__, $p, $key);
         $id = $this->sessionKeys[$key] ??= 'cs_fake_'.(count($this->sessionKeys) + 1);
         $amount = $p['mode'] === 'payment' ? $p['line_items'][0]['price_data']['unit_amount'] : 4900;
+        if (isset($p['discounts'])) {
+            $amount = 490;
+        }
         $this->sessions[$id] ??= ['id' => $id, 'mode' => $p['mode'], 'livemode' => false, 'customer' => $p['customer'],
             'metadata' => $p['metadata'], 'client_reference_id' => $p['client_reference_id'], 'status' => 'open', 'payment_status' => 'unpaid',
             'currency' => 'usd', 'amount_total' => $amount, 'url' => 'https://checkout.stripe.com/c/pay/'.$id, 'expires_at' => $p['expires_at'],
             'line_items' => ['has_more' => false, 'data' => [['quantity' => 1, 'amount_total' => $amount, 'price' => ['id' => 'price_starter']]]]];
+        if (isset($p['discounts'])) {
+            $this->sessions[$id] += ['amount_subtotal' => 4900, 'total_details' => ['amount_discount' => 4410]];
+        }
+        if ($this->afterCreate) {
+            ($this->afterCreate)();
+        }
         if ($this->loseCheckout) {
             $this->loseCheckout = false;
             throw new \RuntimeException('Simulated lost response');

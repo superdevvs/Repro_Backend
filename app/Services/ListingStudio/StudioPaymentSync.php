@@ -112,6 +112,14 @@ class StudioPaymentSync
             && ($lines[0]['quantity'] ?? null) === 1 && ($lines[0]['amount_total'] ?? null) === $attempt->amount_cents);
         if ($attempt->kind === 'subscription') {
             $this->require($this->id(data_get($lines[0], 'price')) === data_get($attempt->parameters, 'line_items.0.price'));
+            if (data_get($attempt->parameters, 'metadata.studio_offer') === StudioEarlyAccess::CAMPAIGN) {
+                // Reconcile against the persisted offer even after the campaign has ended.
+                $monthly = (int) data_get($attempt->parameters, 'metadata.studio_monthly_cents');
+                $this->require(data_get($session, 'metadata.studio_offer') === StudioEarlyAccess::CAMPAIGN
+                    && ($session['amount_subtotal'] ?? null) === $monthly
+                    && data_get($session, 'total_details.amount_discount') === $monthly - $attempt->amount_cents
+                    && app(StudioEarlyAccess::class)->discounted($monthly) === $attempt->amount_cents);
+            }
         }
         $status = $session['status'] ?? '';
         $this->require(in_array($status, ['open', 'complete', 'expired'], true));

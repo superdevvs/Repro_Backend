@@ -1,5 +1,10 @@
 <?php
 \Illuminate\Support\Facades\Schedule::command('social-studio:tick')->everyMinute()->withoutOverlapping(10)->runInBackground();
+\Illuminate\Support\Facades\Schedule::command('listing-studio:expire-early-access')
+    ->timezone('America/New_York')->cron('0-34 0 1 1 *')
+    ->when(fn () => \App\Services\ListingStudio\StudioEarlyAccess::expiryWindow())
+    ->withoutOverlapping(2)->onOneServer()->runInBackground();
+
 \Illuminate\Support\Facades\Schedule::command('iguide-lab:prune-import-uploads')->hourly()->withoutOverlapping();
 \Illuminate\Support\Facades\Schedule::command('iguide-lab:tour-monitors')->everyMinute()->withoutOverlapping(5)->runInBackground();
 
