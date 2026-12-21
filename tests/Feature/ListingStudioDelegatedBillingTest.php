@@ -95,6 +95,104 @@ class ListingStudioDelegatedBillingTest extends TestCase
         $this->assertDatabaseCount('listing_studio_orders', 0);
     }
 
+    private function viewAs(string $token, User $target, string $path, string $method = 'GET'): \Illuminate\Testing\TestResponse
+    {
+        // The impersonation middleware replaces the request's guards. Resolve the bearer anew on every call.
+        $this->app['auth']->forgetGuards();
+
+        return $this->json($method, '/api/listing-studio/'.$path, [], [
+            'Authorization' => 'Bearer '.$token,
+            'X-Impersonate-User-Id' => (string) $target->id,
+        ]);
+    }
+
+    public function test_superadmin_preview_reads_only_the_selected_clients_orders_previews_and_credits(): void
+    {
+        $token = User::factory()->create(['role' => 'superadmin'])->createToken('support')->plainTextToken;
+        $other = User::factory()->create(['role' => 'client']);
+        $this->credit(1500);
+        $order = $this->cardOrder();
+        $order->item->update(['status' => 'completed', 'output_descriptor' => $order->item->source_snapshot, 'completed_at' => now()]);
+        $path = 'client/orders/'.$order->id;
+
+        $this->viewAs($token, $this->client, 'client/catalog')->assertOk()
+            ->assertJsonCount(3, 'data.plans')->assertJsonPath('data.checkoutAvailable', false);
+        $account = $this->viewAs($token, $this->client, 'client/account')->assertOk()
+            ->assertJsonPath('data.readOnly', true)->assertJsonPath('data.credits.availableCents', 1500);
+        $this->assertNotContains(true, $account->json('data.capabilities'));
+        $this->viewAs($token, $this->client, 'client/transactions')->assertOk()->assertJsonPath('data.transactions.0.amountCents', 1500);
+        $list = $this->viewAs($token, $this->client, 'client/orders')->assertOk()->assertJsonCount(1, 'data.orders');
+        $detail = $this->viewAs($token, $this->client, $path)->assertOk()->assertJsonPath('data.order.id', $order->id)
+            ->assertJsonPath('data.order.item.downloadAvailable', false)->assertJsonPath('data.order.aiRevisions.canRequest', false);
+        $this->assertSame($detail->json('data.order'), $list->json('data.orders.0'));
+        $this->assertNotContains(true, $detail->json('data.order.actions'));
+        foreach (['original', 'result'] as $variant) {
+            $this->viewAs($token, $this->client, $path.'/preview?variant='.$variant)->assertOk()->assertHeader('Content-Type', 'image/jpeg');
+        }
+
+        $this->viewAs($token, $other, 'client/orders')->assertOk()->assertJsonCount(0, 'data.orders');
+        $this->viewAs($token, $other, 'client/transactions')->assertOk()->assertJsonCount(0, 'data.transactions');
+        $this->viewAs($token, $other, $path)->assertNotFound();
+        $this->viewAs($token, $other, $path.'/preview')->assertNotFound();
+        $this->app['auth']->forgetGuards();
+        Sanctum::actingAs($this->client);
+        $this->getJson('/api/listing-studio/'.$path)->assertOk()->assertJsonPath('data.order.actions.canDownload', true);
+        $this->getJson('/api/listing-studio/client/catalog')->assertOk()->assertJsonPath('data.checkoutAvailable', true);
+        Http::assertNothingSent();
+    }
+
+    public function test_superadmin_preview_never_reconciles_billing_or_allows_payments_downloads_or_writes(): void
+    {
+        $token = User::factory()->create(['role' => 'superadmin'])->createToken('support')->plainTextToken;
+        $bill = app(ListingStudioBillingRequestService::class)->create($this->rep, $this->client,
+            ['kind' => 'subscription_purchase', 'planCode' => 'starter'], (string) Str::uuid())['request'];
+        $bill->update(['expires_at' => now()->subMinute()]);
+        $order = 'client/orders/'.Str::uuid();
+        $request = 'client/billing-requests/'.$bill->id;
+        $this->viewAs($token, $this->client, 'client/account')->assertOk()
+            ->assertJsonPath('data.pendingBilling', ['count' => 0, 'requests' => []]);
+        foreach ([$request, $order.'/download', 'client/uploads/'.Str::uuid().'/preview', 'trials/billing',
+            'staff/clients/'.$this->client->id.'/account'] as $path) {
+            $this->viewAs($token, $this->client, $path)->assertForbidden();
+        }
+        $this->viewAs($token, $this->client, 'client/account', 'HEAD')->assertForbidden();
+        foreach (['client/uploads', 'client/quotes', 'client/orders', $order.'/cancel', $order.'/ai-revisions',
+            $order.'/checkout', 'client/subscription-checkout', 'client/billing-portal', $request.'/confirm', $request.'/cancel',
+            'trials/billing/subscription-checkout', 'trials/billing/portal', 'staff/clients/'.$this->client->id.'/billing-requests'] as $path) {
+            // Keep each permission check outside the preceding route's per-minute throttle.
+            $this->travel(61)->seconds();
+            $this->viewAs($token, $this->client, $path, 'POST')->assertForbidden();
+        }
+        $this->assertSame('pending', $bill->fresh()->status);
+        $this->assertDatabaseCount('listing_studio_orders', 0);
+        $this->assertDatabaseCount('listing_studio_checkout_attempts', 0);
+        $this->app['auth']->forgetGuards();
+        Sanctum::actingAs($this->client);
+        $this->getJson('/api/listing-studio/client/account')->assertOk()->assertJsonMissingPath('data.readOnly')
+            ->assertJsonPath('data.capabilities.canSubscribe', true);
+        $this->assertSame('expired', $bill->fresh()->status);
+        Http::assertNothingSent();
+    }
+
+    public function test_preview_requires_a_real_active_primary_superadmin_and_an_eligible_client(): void
+    {
+        $this->client->forceFill(['metadata' => ['accountRepId' => $this->rep->id]])->save();
+        $admin = User::factory()->create(['role' => 'admin', 'secondary_roles' => ['superadmin']]);
+        $superadmin = User::factory()->create(['role' => 'superadmin']);
+        foreach ([$this->rep, $admin, $this->client] as $actor) {
+            $this->viewAs($actor->createToken('support')->plainTextToken, $this->client, 'client/account')
+                ->assertForbidden()->assertJsonPath('code', 'account_ineligible');
+        }
+        $token = $superadmin->createToken('support')->plainTextToken;
+        $this->viewAs($token, $admin, 'client/account')->assertForbidden();
+        $this->viewAs($token, $this->client, 'client/account')->assertOk();
+        $this->client->update(['locked_at' => now()]);
+        $this->viewAs($token, $this->client, 'client/account')->assertUnauthorized();
+        $this->client->update(['locked_at' => null]);
+        $superadmin->update(['account_status' => 'inactive']);
+        $this->viewAs($token, $this->client, 'client/account')->assertUnauthorized();
+    }
+
     public function test_real_upload_quote_and_credit_order_keep_client_owner_and_actor_scope(): void
     {
         $subscription = $this->credit(700);

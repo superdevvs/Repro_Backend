@@ -12,11 +12,11 @@ Route::get('external/listing-studio/catalog', [ListingStudioClientController::cl
 
 Route::middleware(['auth:sanctum', EnsureListingStudioClient::class, 'throttle:60,1'])
     ->prefix('listing-studio/client')->group(function () {
-        Route::get('catalog', [ListingStudioClientController::class, 'catalog']);
-        Route::get('account', [ListingStudioClientController::class, 'account']);
-        Route::get('transactions', [ListingStudioClientController::class, 'transactions']);
-        Route::get('orders', [ListingStudioClientController::class, 'index']);
-        Route::get('orders/{orderId}', [ListingStudioClientController::class, 'show'])->whereUuid('orderId');
+        Route::get('catalog', [ListingStudioClientController::class, 'catalog'])->name('listing-studio.client.catalog');
+        Route::get('account', [ListingStudioClientController::class, 'account'])->name('listing-studio.client.account');
+        Route::get('transactions', [ListingStudioClientController::class, 'transactions'])->name('listing-studio.client.transactions');
+        Route::get('orders', [ListingStudioClientController::class, 'index'])->name('listing-studio.client.orders.index');
+        Route::get('orders/{orderId}', [ListingStudioClientController::class, 'show'])->whereUuid('orderId')->name('listing-studio.client.orders.show');
         Route::post('quotes', [ListingStudioClientController::class, 'quote'])->middleware('throttle:30,1');
         Route::post('orders', [ListingStudioClientController::class, 'store'])->middleware('throttle:20,1');
         Route::post('orders/{orderId}/cancel', [ListingStudioClientController::class, 'cancel'])->whereUuid('orderId');

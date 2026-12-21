@@ -14,14 +14,19 @@ use Illuminate\Validation\Rule;
 
 class ListingStudioClientController extends Controller
 {
-    public function catalog(ListingStudioCatalogService $catalog)
+    public function catalog(Request $request, ListingStudioCatalogService $catalog)
     {
-        return $this->json($catalog->present());
+        $data = $catalog->present();
+        if ($request->attributes->get('is_impersonating')) {
+            $data['checkoutAvailable'] = false;
+        }
+
+        return $this->json($data);
     }
 
     public function account(Request $request, ListingStudioAccountService $accounts)
     {
-        return $this->json($accounts->account($request->user()));
+        return $this->json($accounts->account($request->user(), readOnly: $request->attributes->get('is_impersonating', false)));
     }
 
     public function index(Request $request, ListingStudioAccountService $accounts)
@@ -31,7 +36,12 @@ class ListingStudioClientController extends Controller
             'service' => ['sometimes', Rule::in(array_keys(config('listing-studio.services', [])))],
             'status' => ['sometimes', Rule::in(ListingStudioOrderItem::STATUSES)]]);
 
-        return $this->json($accounts->orders($request->user(), $data));
+        $page = $accounts->orders($request->user(), $data);
+        if ($request->attributes->get('is_impersonating')) {
+            $page['orders'] = array_map($this->previewOrder(...), $page['orders']);
+        }
+
+        return $this->json($page);
     }
 
     public function transactions(Request $request, ListingStudioAccountService $accounts)
@@ -61,7 +71,18 @@ class ListingStudioClientController extends Controller
     {
         $order = ListingStudioOrder::where('client_id', $request->user()->id)->findOrFail($orderId);
 
-        return $this->json(['order' => $orders->present($order)]);
+        $data = $orders->present($order);
+
+        return $this->json(['order' => $request->attributes->get('is_impersonating') ? $this->previewOrder($data) : $data]);
+    }
+
+    private function previewOrder(array $order): array
+    {
+        $order['actions'] = array_fill_keys(array_keys($order['actions']), false);
+        $order['item']['downloadAvailable'] = false;
+        $order['aiRevisions']['canRequest'] = false;
+
+        return $order;
     }
 
     public function cancel(Request $request, string $orderId, ListingStudioOrderService $orders)

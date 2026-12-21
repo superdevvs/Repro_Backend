@@ -18,7 +18,7 @@ class ListingStudioAccountService
         private readonly ListingStudioOrderService $orders,
     ) {}
 
-    public function account(User $client): array
+    public function account(User $client, bool $readOnly = false): array
     {
         ListingStudioClientAccess::assert($client);
         $selection = $this->reservations->selection($client);
@@ -35,7 +35,7 @@ class ListingStudioAccountService
         }
         $enabled = (bool) config('listing-studio.paid_enabled', false);
 
-        return ['status' => $selection['billingAttention'] ? 'billing_attention' : ($enabled ? 'ready' : 'unavailable'),
+        $account = ['status' => $selection['billingAttention'] ? 'billing_attention' : ($enabled ? 'ready' : 'unavailable'),
             'subscription' => $subscription ? ['id' => (string) $subscription->id, 'planCode' => $subscription->plan_code,
                 'status' => $subscription->status, 'periodStart' => $subscription->current_period_start?->toIso8601String(),
                 'periodEnd' => $subscription->current_period_end?->toIso8601String(), 'cancelAtPeriodEnd' => $subscription->cancel_at_period_end] : null,
@@ -49,9 +49,17 @@ class ListingStudioAccountService
                 'canManageBilling' => $this->canManageBilling($client)],
             'notice' => $selection['billingAttention'] ? 'Your subscriptions need review before starting another purchase.'
                 : (! $enabled ? 'Paid editing is temporarily unavailable. Your order history is still available.' : null),
-            'pendingBilling' => app(ListingStudioBillingRequestService::class)->pending($client),
+            // pending() reconciles payment state and can expire a request on an ordinary account read.
+            'pendingBilling' => $readOnly ? ['count' => 0, 'requests' => []] : app(ListingStudioBillingRequestService::class)->pending($client),
             'subscriptionManagement' => $this->subscriptionManagement($client),
             'trialUsage' => ['allowancePerService' => 1, 'services' => $usage, 'startUrl' => 'https://reprophotos.com/listing-studio']];
+
+        if ($readOnly) {
+            $account['readOnly'] = true;
+            $account['capabilities'] = array_fill_keys(array_keys($account['capabilities']), false);
+        }
+
+        return $account;
     }
 
     private function subscriptionManagement(User $client): array
