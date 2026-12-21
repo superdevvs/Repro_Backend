@@ -127,6 +127,21 @@ final class SocialMedia
             'assetCount' => count($assets), 'assets' => $assets, 'coverId' => $cover['id']];
     }
 
+    /** Printed pieces and reel cuts may mix owner uploads with released files from several listings. */
+    public function designSources(User $user, array $ids): void
+    {
+        $uploads = array_filter($ids, fn ($id) => Str::isUuid($id));
+        $this->sources($user, null, $uploads);
+        $files = array_diff($ids, $uploads);
+        if (! $files) {
+            return;
+        }
+        $shoots = array_map(fn ($id) => $this->decode($id, 'f')['shoot'], $files);
+        $allowed = $this->eligible($user)->whereKey(array_unique($shoots))->get()
+            ->flatMap(fn ($shoot) => array_column($this->listing($user, $shoot)['assets'] ?? [], 'id'))->all();
+        abort_if(array_diff($files, $allowed), 404);
+    }
+
     public function sources(User $user, ?string $listing, array $ids, bool $verifyUploads = false): void
     {
         $uploads = array_filter($ids, fn ($id) => Str::isUuid($id));

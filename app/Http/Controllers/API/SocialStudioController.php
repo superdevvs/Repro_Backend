@@ -84,9 +84,7 @@ final class SocialStudioController extends Controller
 
     public function save(Request $request, ?string $id = null): JsonResponse
     {
-        $data = $this->payload($request, ['title' => 'required|string|max:160', 'format' => 'required|in:image,carousel,story,reel,custom',
-            'listingId' => 'nullable|string|max:64', 'assetIds' => 'sometimes|array|list|max:100',
-            'assetIds.*' => 'required|string|max:64', 'document' => 'present|array',
+        $data = $this->payload($request, SocialDesigns::DESIGN_RULES + [
             'version' => $id ? 'required|integer|min:1' : 'prohibited']);
 
         return $this->result($this->designs->save($request->user(), $data, $id), $id ? 200 : 201);

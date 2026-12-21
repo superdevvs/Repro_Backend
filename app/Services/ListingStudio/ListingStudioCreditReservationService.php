@@ -53,6 +53,38 @@ class ListingStudioCreditReservationService
                 'insufficient_credits', 409, ['quoteId' => $order->quote_id, 'shortfallCents' => $amount - $available,
                     'availableCreditCents' => $available, 'requiresNewQuote' => false]);
         }
+        [$allocations, $start] = $this->allocate($subscription, $amount);
+
+        return ListingStudioCreditReservation::create(['order_id' => $order->id, 'subscription_id' => $subscription->id,
+            'amount_cents' => $amount, 'allocations' => $allocations, 'status' => 'reserved',
+            'period_start' => $start, 'expires_at' => $subscription->current_period_end]);
+    }
+
+    /** Immediate capture for a delivered design inside the same transaction as its durable receipt. */
+    public function captureDesign(User $client, int $subscriptionId, string $receiptId, int $amount): void
+    {
+        $this->assertTransaction();
+        $subscription = ListingStudioSubscription::where('client_id', $client->id)
+            ->whereKey($subscriptionId)->lockForUpdate()->first();
+        if (! $subscription || ! $subscription->current_period_end?->isFuture() || $amount < 1
+            || $this->credits->summary($subscription)['available_cents'] < $amount) {
+            throw new PublicApiException('Review your available editing credit again.', 'insufficient_credits', 409);
+        }
+        [$allocations, $start] = $this->allocate($subscription, $amount);
+        foreach ($allocations as $allocation) {
+            DB::table('listing_studio_credit_entries')->insert([
+                'subscription_id' => $subscription->id, 'stripe_invoice_id' => $allocation['invoiceId'],
+                'source_type' => 'usage', 'source_key' => 'design:'.$receiptId.':'.$allocation['invoiceId'],
+                'plan_code' => $subscription->plan_code, 'amount_cents' => -$allocation['amountCents'], 'currency' => 'usd',
+                'period_start' => $start, 'expires_at' => $subscription->current_period_end,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+    }
+
+    /** Share invoice-lot accounting so a design can never spend credit held for an active order. */
+    private function allocate(ListingStudioSubscription $subscription, int $amount): array
+    {
         $entries = DB::table('listing_studio_credit_entries')->where('subscription_id', $subscription->id)
             ->where('expires_at', $subscription->current_period_end)->where('period_start', '<=', now())->orderBy('id')->get();
         $reserved = ListingStudioCreditReservation::where('subscription_id', $subscription->id)
@@ -76,10 +108,7 @@ class ListingStudioCreditReservationService
             throw new PublicApiException('Editing credit is being reconciled. Please try again shortly.', 'account_ineligible', 409);
         }
 
-        return ListingStudioCreditReservation::create(['order_id' => $order->id, 'subscription_id' => $subscription->id,
-            'amount_cents' => $amount, 'allocations' => $allocations, 'status' => 'reserved',
-            'period_start' => $subscription->current_period_start ?? $entries->min('period_start'),
-            'expires_at' => $subscription->current_period_end]);
+        return [$allocations, $subscription->current_period_start ?? $entries->min('period_start')];
     }
 
     public function capture(ListingStudioOrder $order): void

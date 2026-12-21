@@ -11,6 +11,12 @@ use Illuminate\Support\Str;
 
 final class SocialDesigns
 {
+    public const DESIGN_RULES = [
+        'title' => 'required|string|max:160', 'format' => 'required|in:image,carousel,story,reel,custom',
+        'listingId' => 'nullable|string|max:64', 'assetIds' => 'sometimes|array|list|max:100',
+        'assetIds.*' => 'required|string|max:64', 'document' => 'present|array',
+    ];
+
     public function __construct(private readonly SocialMedia $media) {}
 
     public static function iso(mixed $date): ?string

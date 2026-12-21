@@ -12,6 +12,7 @@ use Throwable;
 class AiUsageRecorder
 {
     public const FEATURES = [
+        'studio_design' => 'Robbie Studio design',
         'robbie_chat' => 'Robbie chat', 'email_assistant' => 'Email drafting',
         'crm_robbie' => 'Sales CRM Robbie', 'crm_content_check' => 'Sales CRM content checks',
         'property_description' => 'Property descriptions', 'photo_classification' => 'Photo classification',
