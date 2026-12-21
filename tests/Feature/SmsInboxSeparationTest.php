@@ -281,6 +281,77 @@ class SmsInboxSeparationTest extends TestCase
         }
     }
 
+    public function test_line_picker_and_filter_apply_before_pagination(): void
+    {
+        $actor = User::factory()->create(['role' => 'admin']);
+        Sanctum::actingAs($actor);
+        $this->message($this->thread(), 'Question', 'INBOUND', ['to_address' => '(202) 555-0100']);
+        $this->message($this->thread(), 'Answer', 'OUTBOUND', ['from_address' => '+12025550199', 'send_source' => 'MANUAL', 'created_by' => $actor->id]);
+        $url = '/api/messaging/sms/threads?per_page=1';
+        $this->getJson($url.'&line=%2B12025550100')->assertOk()->assertJsonCount(2, 'lines')
+            ->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.businessNumber', self::BUSINESS);
+        $this->getJson($url.'&line=%2B12025550199')->assertOk()->assertJsonPath('meta.total', 1);
+        $this->getJson($url.'&line=invalid')->assertStatus(422);
+    }
+
+    public function test_picker_labels_only_visible_lines_and_keeps_them_available_during_search(): void
+    {
+        Sanctum::actingAs(User::factory()->create(['role' => 'editing_manager']));
+        SmsNumber::create(['phone_number' => '(202) 555-0100', 'label' => 'Editing', 'provider' => 'TELNYX']);
+        SmsNumber::create(['phone_number' => self::BUSINESS, 'label' => 'Retired provider', 'provider' => 'TWILIO']);
+        SmsNumber::create(['phone_number' => '+12025550190', 'label' => 'System only', 'provider' => 'TELNYX']);
+        SmsNumber::create(['phone_number' => '+12025550191', 'label' => 'Unused', 'provider' => 'TELNYX']);
+        $this->message($this->thread(), 'Question', 'INBOUND');
+        $this->message($this->thread(), 'Second question', 'INBOUND', ['to_address' => '202.555.0100']);
+        $this->message($this->thread(), 'Support', 'INBOUND', ['to_address' => '+12025550199']);
+        $this->message($this->thread(), 'Reminder', 'OUTBOUND', ['from_address' => '+12025550190']);
+
+        $this->getJson('/api/messaging/sms/threads?search=support&line=%2B12025550199')->assertOk()
+            ->assertJsonPath('meta.total', 1)->assertJsonPath('lines', [
+                ['number' => self::BUSINESS, 'label' => 'Editing'],
+                ['number' => '+12025550199', 'label' => null],
+            ]);
+        $this->getJson('/api/messaging/sms/senders')->assertForbidden();
+        Sanctum::actingAs(User::factory()->create(['role' => 'admin']));
+        $this->getJson('/api/messaging/sms/threads?scope=system')->assertOk()->assertJsonPath('lines', [
+            ['number' => '+12025550190', 'label' => 'System only'],
+        ]);
+    }
+
+    public function test_line_follows_only_the_latest_visible_text_even_when_timestamps_tie(): void
+    {
+        Sanctum::actingAs(User::factory()->create(['role' => 'admin']));
+        $this->freezeTime();
+        $thread = $this->thread();
+        $this->message($thread, 'Question', 'INBOUND');
+        $this->message($thread, 'Response', 'OUTBOUND', ['from_address' => '(202) 555-0199']);
+        $this->message($thread, 'Hidden reply', 'INBOUND', ['to_address' => '+12025550188', 'hidden_from_inbox' => true]);
+
+        $url = '/api/messaging/sms/threads?';
+        $this->getJson($url.'line=%2B12025550199')->assertOk()->assertJsonPath('meta.total', 1)
+            ->assertJsonPath('data.0.lastDirection', 'OUTBOUND')
+            ->assertJsonPath('lines', [['number' => '+12025550199', 'label' => null]]);
+        foreach (['line=%2B12025550100', 'line=%2B12025550188'] as $filter) {
+            $this->getJson($url.$filter)->assertOk()->assertJsonPath('meta.total', 0);
+        }
+    }
+
+    public function test_photographer_picker_does_not_reveal_other_contacts_or_group_lines(): void
+    {
+        Sanctum::actingAs(User::factory()->create(['role' => 'photographer', 'phone' => self::PERSON,
+            'permission_overrides' => ['allow' => ['messaging-sms-view'], 'deny' => []]]));
+        $this->message($this->thread(), 'Mine', 'INBOUND');
+        $this->message($this->thread('Other', '+12025550113'), 'Private', 'INBOUND', ['to_address' => '+12025550177']);
+        $group = $this->thread();
+        $group->update(['sms_group_id' => SmsGroup::create(['name' => 'Crew'])->id]);
+        $this->message($group, 'Group only', 'INBOUND', ['to_address' => '+12025550188']);
+
+        $url = '/api/messaging/sms/threads';
+        $lines = [['number' => self::BUSINESS, 'label' => null]];
+        $this->getJson($url)->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('lines', $lines);
+        $this->getJson($url.'?line=%2B12025550177')->assertOk()->assertJsonPath('meta.total', 0)->assertJsonPath('lines', $lines);
+    }
+
     private function thread(string $name = 'Test Client', string $phone = self::PERSON): MessageThread
     {
         $contact = Contact::create(['name' => $name, 'phone' => $phone, 'email' => uniqid().'@example.com', 'type' => 'client']);

@@ -56,11 +56,20 @@ class SmsMessagingController extends Controller
         $inbox = app(SmsInboxPolicy::class);
         abort_unless($inbox->canSms($user) && ($scope !== 'system' || $inbox->isAdmin($user)), 403);
 
+        $filters = $request->validate([
+            'line' => ['nullable', 'string', 'regex:/^\\+[0-9]{11,15}$/D'],
+        ]);
+
         $threads = $this->messaging
             ->listThreads(['channel' => 'SMS'])
             ->with(['contact', 'assignedTo', 'latestSmsMessage', 'smsGroup' => fn ($query) => $query->withCount('members')])
             ->where(fn ($query) => $inbox->scope($query, $scope))
-            ->where(fn ($query) => $inbox->forUser($query, $user))
+            ->where(fn ($query) => $inbox->forUser($query, $user));
+
+        // Keep every accessible line available while changing filters or searching.
+        $lines = $inbox->lineOptions($threads);
+
+        $threads = $inbox->filterLatestText($threads, $filters['line'] ?? null)
             ->when($search !== '', fn ($query) => $this->searchThreads($query, $search))
             ->when($filter === 'unanswered', fn ($query) => $query->where('sms_needs_reply', true))
             ->when($filter === 'my_recents', function ($query) use ($user) {
@@ -73,7 +82,7 @@ class SmsMessagingController extends Controller
             })
             ->paginate($perPage);
 
-        return SmsThreadResource::collection($threads)->response();
+        return SmsThreadResource::collection($threads)->additional(['lines' => $lines])->response();
     }
 
     public function showThread(MessageThread $thread, Request $request, SmsReactionPresenter $reactions): JsonResponse

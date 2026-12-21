@@ -4,6 +4,7 @@ namespace App\Services\Messaging;
 
 use App\Models\Message;
 use App\Models\MessageThread;
+use App\Models\SmsNumber;
 use App\Models\User;
 use App\Support\LockedWrite;
 use Illuminate\Broadcasting\PrivateChannel;
@@ -14,6 +15,8 @@ use Illuminate\Support\Facades\DB;
 /** Persist conversation intent once, rather than inspecting every message on inbox reads. */
 class SmsInboxPolicy
 {
+    private const BUSINESS_ADDRESS = "(CASE WHEN messages.direction = 'INBOUND' THEN messages.to_address ELSE messages.from_address END)";
+
     public function isAdmin(?User $user): bool
     {
         return $user && in_array($this->role($user), ['admin', 'superadmin'], true);
@@ -49,7 +52,13 @@ class SmsInboxPolicy
         if (! $latest) {
             return null;
         }
-        $digits = $this->phone((string) ($latest->direction === 'INBOUND' ? $latest->to_address : $latest->from_address));
+
+        return $this->normalizeLine((string) ($latest->direction === 'INBOUND' ? $latest->to_address : $latest->from_address));
+    }
+
+    private function normalizeLine(string $address): ?string
+    {
+        $digits = $this->phone($address);
 
         return $digits ? '+'.$digits : null;
     }
@@ -174,6 +183,45 @@ class SmsInboxPolicy
             LockedWrite::run(fn () => DB::table('message_threads')->where('id', $message->thread_id)->where('channel', 'SMS')
                 ->update(['sms_needs_reply' => $latestKind === 'incoming']), 'sms.inbox.record');
         }
+    }
+
+    /** Match MessageThread::latestSmsMessage, including the tie-breaker for same-second texts. */
+    private function latestVisibleText(): Builder
+    {
+        return $this->visibleMessages(Message::query())
+            ->whereColumn('messages.thread_id', 'message_threads.id')
+            ->orderByDesc('messages.created_at')->orderByDesc('messages.id')->limit(1);
+    }
+
+    /** @return list<array{number: string, label: ?string}> */
+    public function lineOptions(Builder $visibleThreads): array
+    {
+        $latest = $this->latestVisibleText()->selectRaw(self::BUSINESS_ADDRESS);
+        $numbers = (clone $visibleThreads)->withoutEagerLoads()->reorder()->selectSub($latest, 'business')
+            ->distinct()->toBase()->pluck('business')
+            ->map(fn ($address) => $this->normalizeLine((string) $address))->filter()->unique()->sort()->values();
+        if ($numbers->isEmpty()) {
+            return [];
+        }
+
+        // A configured line may use national formatting. Only enrich numbers already visible in this scope.
+        $digits = $this->phoneSql('phone_number');
+        $labels = SmsNumber::query()->where('provider', 'TELNYX')
+            ->whereIn(DB::raw($digits), $numbers->map(fn ($number) => substr($number, 1)))
+            ->orderBy('is_default')->orderBy('id')->selectRaw("{$digits} as digits, label")->toBase()->pluck('label', 'digits');
+
+        return $numbers->map(fn ($number) => ['number' => $number, 'label' => $labels->get(substr($number, 1))])->all();
+    }
+
+    public function filterLatestText(Builder $threads, ?string $line): Builder
+    {
+        if ($line === null) {
+            return $threads;
+        }
+
+        $latest = $this->latestVisibleText()->selectRaw($this->phoneSql(self::BUSINESS_ADDRESS));
+
+        return $threads->where($latest, '=', substr($line, 1));
     }
 
     /** Shared by HTTP, realtime and badges; editing managers retain broad access. */
