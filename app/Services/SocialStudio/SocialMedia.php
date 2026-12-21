@@ -13,11 +13,13 @@ use App\Services\Shoots\ShootClientReleaseAccessService;
 use App\Services\Shoots\ShootFileAccessService;
 use App\Support\LockedWrite;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 final class SocialMedia
 {
@@ -136,10 +138,59 @@ final class SocialMedia
         if (! $files) {
             return;
         }
-        $shoots = array_map(fn ($id) => $this->decode($id, 'f')['shoot'], $files);
-        $allowed = $this->eligible($user)->whereKey(array_unique($shoots))->get()
-            ->flatMap(fn ($shoot) => array_column($this->listing($user, $shoot)['assets'] ?? [], 'id'))->all();
-        abort_if(array_diff($files, $allowed), 404);
+        abort_if(array_diff($files, array_keys($this->releasedFiles($user, $files))), 404);
+    }
+
+    /** Batch the current release checks for a page of designs. An expired source just loses its thumbnail. */
+    public function previewTypes(User $user, array $ids): array
+    {
+        $uploads = array_filter($ids, fn ($id) => Str::isUuid($id));
+        $files = array_diff($ids, $uploads);
+        $types = $files ? $this->releasedFiles($user, $files) : [];
+        if ($uploads) {
+            $owned = DB::table('social_assets')->where('client_id', $user->id)
+                ->whereIn('id', $uploads)->whereIn('mime', self::TYPES)->pluck('mime', 'id')->all();
+            if ($owned) {
+                try {
+                    $this->checkDerivatives($user, array_keys($owned));
+                } catch (ModelNotFoundException|NotFoundHttpException) {
+                    // Isolate any withdrawn derivative without hiding the other designs.
+                    foreach (array_keys($owned) as $id) {
+                        try {
+                            $this->checkDerivatives($user, [$id]);
+                        } catch (ModelNotFoundException|NotFoundHttpException) {
+                            unset($owned[$id]);
+                        }
+                    }
+                }
+            }
+            $types += $owned;
+        }
+
+        return $types;
+    }
+
+    private function releasedFiles(User $user, array $ids): array
+    {
+        $requested = [];
+        foreach ($ids as $id) {
+            $ref = $this->decode($id, 'f');
+            $requested[$ref['shoot']][$ref['file']] = $id;
+        }
+        $types = [];
+        foreach ($this->eligible($user)->whereKey(array_keys($requested))->get() as $shoot) {
+            if (! $this->payableAndReleased($shoot)) {
+                continue;
+            }
+            foreach ($shoot->files as $file) {
+                $id = $requested[$shoot->id][$file->id] ?? null;
+                if ($id && hash_equals($this->ref($user, $shoot, $file), $id) && $this->allowed($user, $shoot, $file)) {
+                    $types[$id] = $this->mediaType($file);
+                }
+            }
+        }
+
+        return $types;
     }
 
     public function sources(User $user, ?string $listing, array $ids, bool $verifyUploads = false): void

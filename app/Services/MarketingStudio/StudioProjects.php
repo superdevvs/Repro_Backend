@@ -32,6 +32,7 @@ final class StudioProjects
         $editId = (string) Str::uuid();
         $existing = LockedWrite::run(fn () => DB::transaction(function () use ($client, $data, $editId) {
             $project = $this->project($client, $data);
+            $this->checkVersion($project, $data);
             $hash = $this->hash($data);
             $previous = DB::table('marketing_design_edits')->where([
                 'project_id' => $project->id, 'request_id' => $data['request_id'],
@@ -44,7 +45,6 @@ final class StudioProjects
 
                 return ['edit_id' => $previous->id, 'plan' => json_decode($previous->plan, true, 32, JSON_THROW_ON_ERROR)];
             }
-            $this->checkVersion($project, $data);
             DB::table('marketing_design_edits')->insert([
                 'id' => $editId, 'project_id' => $project->id, 'base_version' => $project->version,
                 'request_id' => $data['request_id'], 'request_hash' => $hash, 'status' => 'pending',
@@ -61,7 +61,18 @@ final class StudioProjects
         try {
             // All network work is outside transactions, including when recovering a busy SQLite write.
             $fields = $this->planner->generate($data);
-            LockedWrite::run(fn () => $edit->update($fields + ['status' => 'ready', 'updated_at' => now('UTC')]), 'marketing.ready');
+            $ready = LockedWrite::run(fn () => DB::transaction(function () use ($client, $data, $edit, $fields) {
+                // Another tab may have saved while the request was in flight. Keep the meter
+                // for reconciliation, but never offer those layers for a newer revision.
+                $project = $this->project($client, $data, false);
+                $current = $data['version'] === (int) $project->version;
+                $updated = $edit->update($fields + ['status' => $current ? 'ready' : 'superseded', 'updated_at' => now('UTC')]);
+
+                return $current && $updated === 1;
+            }), 'marketing.ready');
+            if (! $ready) {
+                throw new PublicApiException('A newer version exists. Reload this design before continuing.', 'stale_design', 409);
+            }
         } catch (Throwable $error) {
             LockedWrite::run(fn () => $edit->update(['status' => 'failed', 'updated_at' => now('UTC')]), 'marketing.failed');
             if ($error instanceof PublicApiException) {
@@ -114,7 +125,7 @@ final class StudioProjects
                 throw new PublicApiException('Add editing credit to save these changes.', 'insufficient_credits', 409);
             }
 
-            $this->media->authorize($client, $data['format'], $data['document']);
+            $preview = $this->media->authorize($client, $data['format'], $data['document']);
             $socialVersion = $data['format'] === 'social' ? $this->saveSocial($client, $data) : null;
             $receipt = (string) Str::uuid();
             $total = $review['summary']['amount_cents'];
@@ -139,6 +150,7 @@ final class StudioProjects
             $changed = DB::table('marketing_projects')->where('id', $project->id)
                 ->where('version', $data['version'])->where('quote_id', $data['quote_id'])->update([
                     'version' => $version['version'], 'format' => $data['format'], 'updated_at' => $version['created_at'],
+                    'preview_asset_id' => $preview,
                     'quote_id' => null, 'quote_hash' => null, 'quote_expires_at' => null,
                 ]);
             if (! $changed) {
@@ -164,6 +176,12 @@ final class StudioProjects
     private function project(User $client, array $data, bool $create = true): object
     {
         $id = $data['project_id'];
+        if (DB::connection()->getDriverName() === 'sqlite') {
+            // SQLite can wait for a writer before the first read. Promoting a stale read
+            // snapshot instead fails immediately, even with busy_timeout configured.
+            DB::table('marketing_projects')->where(['id' => $id, 'client_id' => $client->id])
+                ->update(['version' => DB::raw('version')]);
+        }
         $format = $data['format'] ?? null;
         $social = DB::table('social_designs')->where('id', $id)->value('client_id');
         if ($social !== null || $format === 'social') {
@@ -247,10 +265,21 @@ final class StudioProjects
     public function recent(User $client, ?string $format, int $page): array
     {
         $versions = $this->query($client)->when($format, fn ($q) => $q->where('p.format', $format))
-            ->orderByDesc('p.updated_at')->orderByDesc('p.id')->offset(($page - 1) * 30)->limit(31)->get();
+            ->addSelect('p.preview_asset_id')->orderByDesc('p.updated_at')->orderByDesc('p.id')
+            ->offset(($page - 1) * 30)->limit(31)->get();
+        $rows = $versions->take(30);
+        $types = $this->media->previewTypes($client, $rows->pluck('preview_asset_id')->filter()->unique()->values()->all());
+        $projects = $rows->map(function ($row) use ($types) {
+            $summary = $this->summary($row, $row->format);
+            if (isset($types[$row->preview_asset_id])) {
+                $summary['preview_asset_id'] = $row->preview_asset_id;
+                $summary['preview_mime'] = $types[$row->preview_asset_id];
+            }
 
-        return ['projects' => $versions->take(30)->map(fn ($row) => $this->summary($row, $row->format))->all(),
-            'has_more' => $versions->count() > 30];
+            return $summary;
+        });
+
+        return ['projects' => $projects->all(), 'has_more' => $versions->count() > 30];
     }
 
     public function show(User $client, string $project, ?int $version): array

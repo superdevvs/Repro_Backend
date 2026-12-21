@@ -2,6 +2,7 @@
 
 namespace App\Services\MarketingStudio;
 
+use App\Exceptions\PublicApiException;
 use App\Models\StudioWorkspace;
 use App\Models\User;
 use App\Services\SocialStudio\SocialMedia;
@@ -15,28 +16,32 @@ final class ProjectMedia
 {
     public function __construct(private readonly SocialMedia $media) {}
 
-    public function authorize(User $client, string $format, string $document): void
+    /** Return a preview ID only from the validated, private sources in the actual design. */
+    public function authorize(User $client, string $format, string $document): ?string
     {
         if ($format === 'social') {
-            return;
+            return null;
         }
         $data = json_decode($document, true, 64, JSON_THROW_ON_ERROR);
         if ($format === 'print') {
             $ids = [];
             foreach (['hero', 'second', 'logo'] as $slot) {
                 $source = $data['art'][$slot] ?? '';
-                if (is_string($source) && str_starts_with($source, 'asset:')) {
+                if (! is_string($source)) {
+                    throw new PublicApiException('Use an uploaded photo or a Studio sample.', 'invalid_document');
+                }
+                if (str_starts_with($source, 'asset:')) {
                     $ids[] = substr($source, 6);
+                } elseif (preg_match('~^\s*(?:[a-z][a-z0-9+.-]*:|//)~i', $source)) {
+                    throw new PublicApiException('Use an uploaded photo or a Studio sample.', 'invalid_document');
                 }
             }
             $this->media->designSources($client, $ids);
 
-            return;
+            return $ids[0] ?? null;
         }
         if ($format === 'reel') {
-            $this->reel($client, $data);
-
-            return;
+            return $this->reel($client, $data);
         }
 
         Validator::make($data, [
@@ -56,9 +61,16 @@ final class ProjectMedia
             $this->media->sources($client, null, $chunk);
         }
         $this->media->sources($client, $data['listing']['id'] ?? null, array_diff($ids, $uploads));
+
+        return $data['sections'][0]['photos'][0]['assetId'] ?? null;
     }
 
-    private function reel(User $client, array $data): void
+    public function previewTypes(User $client, array $ids): array
+    {
+        return $this->media->previewTypes($client, $ids);
+    }
+
+    private function reel(User $client, array $data): ?string
     {
         Validator::make($data, [
             'listing' => 'sometimes|nullable|string|max:64',
@@ -81,5 +93,7 @@ final class ProjectMedia
             $keys = array_keys(app(ClipPlanner::class)->clipFingerprints($record));
             abort_if(array_diff($clips->pluck('id')->all(), $keys), 404);
         }
+
+        return $sources->firstWhere('kind', 'social')['id'] ?? null;
     }
 }

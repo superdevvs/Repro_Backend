@@ -14,6 +14,9 @@ final class MarketingStudioController extends Controller
 {
     private const FORMAT = 'string|in:reel,presentation,book,print,social';
 
+    // Keep public brand websites and ordinary copy. Block transient source URLs and credentials.
+    private const PRIVATE_MEDIA = '~(?:\b(?:javascript|blob|file):|\bdata:[^\s"\']*,|[?&](?:x-amz-signature|x-goog-signature|signature|access_token|sig|token)=|\bBearer\s+[a-z0-9_.-]{12,}|"(?:access_token|refresh_token|authorization|api_key)"\s*:)~i';
+
     private const REVIEW = [
         'project_id' => 'required|uuid',
         'version' => 'required|integer|min:0|max:2147483646',
@@ -39,8 +42,7 @@ final class MarketingStudioController extends Controller
         $data['version'] = (int) ($data['version'] ?? 0);
         if (isset($data['document'])) {
             $document = json_encode($body->document, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-            if (! is_object($body->document) || strlen($document) > 2097152 ||
-                preg_match('~"\s*(?:data|file|blob|javascript):~i', $document)) {
+            if (! is_object($body->document) || strlen($document) > 2097152 || preg_match(self::PRIVATE_MEDIA, $document)) {
                 throw new PublicApiException('Keep designs under 2 MB and save media separately.', 'invalid_document');
             }
             $data['document'] = $document;
@@ -76,7 +78,8 @@ final class MarketingStudioController extends Controller
             'pageCount' => 'sometimes|integer|min:1|max:20',
         ])->validate();
         $context = json_encode($data['context'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        if (strlen($context) > 16384 || preg_match('~(?:https?|blob|file|data|javascript)://?|"(?:data|blob):|Bearer\s+[a-z0-9_.-]{12,}~i', $context.' '.$data['brief'])) {
+        $input = $context.' '.$data['brief'];
+        if (strlen($context) > 16384 || preg_match('~https?://~i', $input) || preg_match(self::PRIVATE_MEDIA, $input)) {
             throw new PublicApiException('Use short descriptions and asset names without media links.', 'invalid_context');
         }
 

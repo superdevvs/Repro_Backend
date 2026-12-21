@@ -107,6 +107,11 @@ class LlmClient
         if (isset($options['response_format'])) {
             $payload['response_format'] = $options['response_format'];
         }
+        if (($options['usage_feature'] ?? null) === 'studio_design') {
+            // The Studio meter accepts confirmed standard-tier text usage only.
+            $payload['service_tier'] = 'default';
+            $payload['store'] = false;
+        }
 
         if (!empty($tools)) {
             $payload['tools'] = $tools;

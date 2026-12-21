@@ -3,20 +3,28 @@
 namespace Tests\Feature;
 
 use App\Models\ListingStudioSubscription;
+use App\Models\Shoot;
+use App\Models\ShootFile;
 use App\Models\User;
 use App\Services\ListingStudio\ListingStudioCreditService;
 use App\Services\ReproAi\LlmClient;
+use GuzzleHttp\Client;
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
+use Tests\Feature\Concerns\MarketingStudioWriters;
 use Tests\TestCase;
 
 class MarketingStudioTest extends TestCase
 {
-    use RefreshDatabase;
+    use MarketingStudioWriters, RefreshDatabase;
 
     private const API = '/api/marketing-studio/robbie/';
 
@@ -112,6 +120,169 @@ class MarketingStudioTest extends TestCase
 
         return $review + ['quote_id' => $quote['quote_id'], 'idempotency_key' => (string) Str::uuid(), 'mode' => 'draft',
             'format' => $format, 'title' => 'The quiet tour', 'document' => ['headline' => '  Space  ', 'caption' => '', 'layers' => []]];
+    }
+
+    public function test_simultaneous_retries_behind_a_busy_writer_share_one_receipt(): void
+    {
+        $this->subscription();
+        $this->provider($this->reply());
+        $this->raceSaves($this->save($this->review([$this->proposal()])));
+    }
+
+    public function test_a_plan_that_finishes_after_a_concurrent_save_never_returns_stale_layers(): void
+    {
+        $save = $this->save($this->review());
+        $prompt = $this->prompt();
+        $this->mock(LlmClient::class)->shouldReceive('chatCompletion')->once()->andReturnUsing(function () use ($save) {
+            $this->postJson(self::API.'save', $save)->assertOk();
+
+            return $this->reply();
+        });
+        $this->postJson(self::API.'plan', $prompt)->assertStatus(409)->assertJsonPath('code', 'stale_design');
+        $this->postJson(self::API.'plan', $prompt)->assertStatus(409)->assertJsonPath('code', 'stale_design');
+        $this->assertDatabaseCount('listing_studio_credit_entries', 0);
+    }
+
+    public function test_recent_previews_follow_private_listing_access_and_clear_on_replacement(): void
+    {
+        Storage::fake('public');
+        $shoot = Shoot::factory()->create([
+            'client_id' => $this->client->id, 'status' => 'completed', 'workflow_status' => 'delivered',
+            'address' => 'Maple Street', 'admin_verified_at' => now(), 'completed_at' => now(),
+            'total_quote' => 0, 'payment_status' => 'paid',
+        ]);
+        $file = ShootFile::create([
+            'shoot_id' => $shoot->id, 'filename' => 'front.png', 'stored_filename' => 'front.png',
+            'path' => 'social/front.png', 'file_type' => 'image/png', 'mime_type' => 'image/png', 'file_size' => 67,
+            'media_type' => 'photo', 'uploaded_by' => $this->client->id, 'workflow_stage' => ShootFile::STAGE_VERIFIED,
+            'scan_status' => 'clean', 'is_hidden' => false,
+        ]);
+        Storage::disk('public')->put('social/front.png', base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII='));
+        $listing = $this->getJson('/api/social-studio/listings')->assertOk()->json('data.listings.0');
+        $asset = $listing['assets'][0]['id'];
+        $save = $this->save($this->review(), 'print');
+        $save['document'] = ['art' => ['hero' => 'asset:'.$asset, 'second' => '', 'website' => 'https://example.org/visit']];
+        $this->postJson(self::API.'save', $save)->assertOk();
+        $list = self::API.'projects';
+        $this->getJson($list)->assertJsonPath('projects.0.preview_asset_id', $asset)
+            ->assertJsonPath('projects.0.preview_mime', 'image/png')->assertDontSee('social/front.png');
+        $file->update(['is_hidden' => true]);
+        $this->getJson($list)->assertOk()->assertJsonMissingPath('projects.0.preview_asset_id')->assertJsonMissingPath('projects.0.preview_mime');
+        $replace = $this->save($this->review([], 1), 'print');
+        $replace['document'] = ['art' => ['hero' => '/studio-assets/hero-after.webp']];
+        $this->postJson(self::API.'save', $replace)->assertOk();
+        $file->update(['is_hidden' => false]);
+        $this->getJson($list)->assertJsonMissingPath('projects.0.preview_asset_id');
+    }
+
+    public function test_recent_previews_only_return_owned_uploaded_covers_and_video_ids(): void
+    {
+        $asset = (string) Str::uuid();
+        $video = (string) Str::uuid();
+        foreach ([$asset => 'image/jpeg', $video => 'video/mp4'] as $id => $mime) {
+            DB::table('social_assets')->insert([
+                'id' => $id, 'client_id' => $this->client->id, 'mime' => $mime, 'name' => 'Private media',
+                'size' => 500, 'checksum' => hash('sha256', $id), 'created_at' => now(),
+            ]);
+        }
+        $save = $this->save($this->review(), 'reel');
+        $save['document'] = ['recipe' => ['shots' => [
+            ['clip' => 1], ['source' => ['kind' => 'social', 'id' => $video, 'name' => 'Private media', 'duration' => 8.2]],
+        ]]];
+        $this->postJson(self::API.'save', $save)->assertOk();
+        $this->id = (string) Str::uuid();
+        $save = $this->save($this->review(), 'presentation');
+        $save['document'] = ['edition' => 'book', 'assets' => [['id' => $asset]],
+            'sections' => [['title' => 'Intro', 'photos' => [['assetId' => $asset, 'alt' => 'Private caption']]]]];
+        $this->postJson(self::API.'save', $save)->assertOk();
+        $this->getJson(self::API.'projects?format=reel')->assertJsonPath('projects.0.preview_asset_id', $video)
+            ->assertJsonPath('projects.0.preview_mime', 'video/mp4')->assertDontSee('Private media');
+        $this->getJson(self::API.'projects?format=presentation')->assertJsonPath('projects.0.preview_asset_id', $asset)
+            ->assertJsonPath('projects.0.preview_mime', 'image/jpeg')->assertDontSee('Private caption');
+        DB::table('social_assets')->where('id', $asset)->update(['client_id' => User::factory()->create()->id]);
+        $this->getJson(self::API.'projects?format=presentation')->assertJsonMissingPath('projects.0.preview_asset_id');
+        $this->getJson(self::API.'projects?format=reel')->assertJsonPath('projects.0.preview_asset_id', $video);
+    }
+
+    public function test_timing_fits_even_if_the_initial_rough_cut_is_shorter_than_five_seconds(): void
+    {
+        $reply = $this->reply();
+        $reply['choices'][0]['message']['content'] = str_replace('"duration":2.5', '"duration":1.5', $reply['choices'][0]['message']['content']);
+        $this->provider($reply);
+        $data = $this->prompt();
+        $data['context'] = ['assets' => ['Front door', 'Kitchen'], 'score' => 'pulse', 'seconds' => 9,
+            'listing' => 'Maple Street', 'hook' => 'Step inside', 'closing' => 'Come see it', 'current' => ['Open house']];
+        $result = $this->postJson(self::API.'plan', $data)->assertOk()->json('plan.shots');
+        $this->assertEquals(9, array_sum(array_column($result, 'duration')));
+    }
+
+    public function test_no_stored_signed_links_or_embedded_credentials(): void
+    {
+        $save = $this->save($this->review(), 'print');
+        $save['document'] = ['art' => ['hero' => 'https://media.example/path?expires=123&signature=private-data']];
+        $this->postJson(self::API.'save', $save)->assertUnprocessable();
+        $save['document'] = ['art' => ['hero' => 'https://media.example/path']];
+        $this->postJson(self::API.'save', $save)->assertUnprocessable();
+        $save['document'] = ['art' => ['hero' => ''], 'meta' => ['notes' => 'https://example.org/a?X-Amz-Signature=private']];
+        $this->postJson(self::API.'save', $save)->assertUnprocessable();
+        $this->assertDatabaseCount('marketing_project_versions', 0);
+    }
+
+    public function test_private_data_urls_are_rejected_before_contacting_the_planner(): void
+    {
+        $prompt = $this->prompt('print');
+        $prompt['brief'] = 'data:image/jpeg;base64,abc';
+        $this->postJson(self::API.'plan', $prompt)->assertUnprocessable();
+    }
+
+    public function test_proposals_require_a_confirmed_tier(): void
+    {
+        $response = $this->reply(format: 'print');
+        unset($response['service_tier']);
+        $this->provider($response);
+        $this->postJson(self::API.'plan', $this->prompt('print'))->assertStatus(503);
+        $this->assertDatabaseCount('marketing_project_versions', 0);
+        $this->assertDatabaseCount('listing_studio_credit_entries', 0);
+    }
+
+    public function test_print_brief_uses_private_standard_tier_without_prompt_or_cost_leaks(): void
+    {
+        $reply = $this->reply(format: 'print');
+        $client = new LlmClient;
+        $provider = new MockHandler([new Response(200, ['x-request-id' => 'test-only'], json_encode($reply, JSON_THROW_ON_ERROR))]);
+        (new \ReflectionProperty($client, 'client'))->setValue($client, new Client([
+            'base_uri' => 'https://fixture.invalid/', 'handler' => HandlerStack::create($provider),
+        ]));
+        $this->instance(LlmClient::class, $client);
+        $data = $this->prompt('print');
+        $data['context'] = [
+            'format' => 'Brochure', 'address' => 'Maple Street', 'details' => 'Two rooms',
+            'price' => '$550,000', 'title' => 'Listing preview', 'description' => 'Near the park',
+            'ink' => '#173432', 'assets' => ['Front door', 'Kitchen'],
+        ];
+        $this->postJson(self::API.'plan', $data)->assertOk()->assertJsonCount(1, 'plan.pages')
+            ->assertDontSee($reply['id'])->assertDontSee('direct_nanos')->assertDontSee('meter');
+        $wire = json_decode((string) $provider->getLastRequest()->getBody(), true, 64, JSON_THROW_ON_ERROR);
+        $this->assertSame('default', $wire['service_tier']);
+        $this->assertFalse($wire['store']);
+        $this->assertSame($data['context'], json_decode($wire['messages'][1]['content'], true)['context']);
+        $this->assertArrayNotHasKey('tools', $wire);
+        $row = DB::table('ai_provider_usage')->where('feature', 'studio_design')->first();
+        $this->assertSame('success', $row->status);
+        $this->assertStringNotContainsString('Maple Street', json_encode($row, JSON_THROW_ON_ERROR));
+        $this->assertDatabaseCount('listing_studio_credit_entries', 0);
+    }
+
+    public function test_duplicate_provider_receipt_cannot_fund_another_proposal_or_charge(): void
+    {
+        $this->subscription();
+        $reply = $this->reply();
+        $this->provider($reply, $reply);
+        $accepted = $this->proposal();
+        $this->postJson(self::API.'plan', $this->prompt())->assertStatus(503)->assertDontSee($reply['id']);
+        $this->postJson(self::API.'save', $this->save($this->review([$accepted])))->assertOk()->assertJsonPath('amount_cents', 100);
+        $this->assertSame(1, DB::table('marketing_design_edits')->whereNotNull('receipt_id')->count());
+        $this->assertSame(1, DB::table('listing_studio_credit_entries')->where('source_type', 'usage')->count());
     }
 
     public function test_free_manual_saves_keep_original_text_versions_and_owner_only_access(): void

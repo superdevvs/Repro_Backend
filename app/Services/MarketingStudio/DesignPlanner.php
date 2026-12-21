@@ -90,6 +90,9 @@ TEXT;
         if (isset($seconds)) {
             $normalized['shots'] = $this->fitDuration($normalized['shots'], $seconds);
         }
+        if ($reel && array_sum(array_column($normalized['shots'], 'duration')) < 5) {
+            throw new UnexpectedValueException('Reel is too short.');
+        }
         $meter = $this->meter($response, $model, $rates);
 
         return $meter + ['rate_version' => $version, 'plan' => json_encode($normalized, JSON_THROW_ON_ERROR)];
@@ -157,9 +160,6 @@ TEXT;
             }
             $result[$section][] = $row;
         }
-        if ($section === 'shots' && array_sum(array_column($result['shots'], 'duration')) < 5) {
-            throw new UnexpectedValueException('Reel is too short.');
-        }
 
         return $result;
     }
@@ -209,7 +209,7 @@ TEXT;
         $output = $usage['completion_tokens'] ?? null;
         if (! is_string($id) || ! preg_match('/^[a-zA-Z0-9_-]{1,150}$/D', $id)
             || preg_replace('/-\d{4}-\d{2}-\d{2}$/', '', $actual) !== $model
-            || ($response['service_tier'] ?? 'default') !== 'default'
+            || ($response['service_tier'] ?? null) !== 'default'
             || ! is_int($input) || ! is_int($cached) || ! is_int($output)
             || $input <= 0 || $input > 50000 || $cached < 0 || $cached > $input || $output <= 0 || $output > 5200
             || ($usage['total_tokens'] ?? null) !== $input + $output) {
