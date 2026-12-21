@@ -53,6 +53,28 @@ class ShootClientReleaseAccessService
         return $paymentStatus;
     }
 
+    /** Selective delivery and staff Studio outputs remain private until the exact version is approved.
+     * Existing client curation may still show previously approved gallery-hidden photos for restoration.
+     */
+    public function allowsClientPreview(Shoot $shoot, ShootFile $file): bool
+    {
+        if ($file->isClientHidden() || (int) $file->shoot_id !== (int) $shoot->id) return false;
+        $planner = app(DeliveryPlanService::class);
+        if (! data_get($file->metadata, 'ordered_studio_edit_id') && ! data_get($file->metadata, 'requires_release_review')
+            && ! $planner->usesFileSelection($shoot)) return true;
+        if ($file->workflow_stage !== ShootFile::STAGE_VERIFIED) return false;
+        $candidate = clone $file;
+        $candidate->is_hidden = false;
+        $candidate->setRelation('shoot', $shoot);
+        if ($file->is_hidden) {
+            // The normal release cache intentionally excludes every hidden file.
+            // Restoring one's own curation requires the exact underlying receipt.
+            return $planner->usableOutput($candidate) && ShootFile::whereKey($file->id)
+                ->where('shoot_id', $shoot->id)->verifiedForFinalizedDelivery()->exists();
+        }
+        return $this->isApprovedFile($shoot, $candidate);
+    }
+
     /** Approved component files plus unchanged, grandfathered delivery history. */
     public function isApprovedFile(Shoot $shoot, ShootFile $file): bool
     {
@@ -61,6 +83,7 @@ class ShootClientReleaseAccessService
             || in_array(strtolower((string) $file->media_type), ['raw', 'extra', 'reference', 'additional'], true)
             || data_get($file->metadata, 'reference_only')) return false;
         if (app(DeliveryPlanService::class)->releasedFile($file)) return true;
+        if (data_get($file->metadata, 'ordered_studio_edit_id')) return false;
         if (! $file->shoot_service_id) {
             if ($shoot->active_work_started_at && $shoot->admin_verified_at && $shoot->admin_verified_at->lte($shoot->active_work_started_at)) {
                 return $shoot->admin_verified_at && $shoot->admin_verified_at->lte($shoot->active_work_started_at)

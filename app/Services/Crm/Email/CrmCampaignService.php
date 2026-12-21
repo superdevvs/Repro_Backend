@@ -9,6 +9,7 @@ use App\Models\Crm\CrmContact;
 use App\Models\Crm\CrmEmailTemplate;
 use App\Models\User;
 use App\Services\Crm\CrmAccess;
+use App\Services\Crm\CrmContactLists;
 use App\Services\Crm\CrmNoticeService;
 use App\Support\LockedWrite;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -40,6 +41,10 @@ class CrmCampaignService
         $template = $this->approvedTemplate((int) $data['template_id']);
         $version = $template->approvedVersion;
 
+        $audience = $data['audience'] ?? [];
+        $selection = isset($audience['list_id'])
+            ? app(CrmContactLists::class)->snapshot($owner, (int) $audience['list_id'], $audience['list_group'] ?? null)
+            : [];
         return CrmCampaign::create([
             'name' => $data['name'],
             'owner_id' => $owner->id,
@@ -48,7 +53,7 @@ class CrmCampaignService
             'subject' => $data['subject'] ?? $version->subject,
             'body_html' => CrmHtmlSanitizer::clean($data['body_html'] ?? $version->body_html),
             'image_url' => $data['image_url'] ?? $version->image_url,
-            'audience' => $this->normalizeAudience($data['audience'] ?? []),
+            'audience' => $selection + $this->normalizeAudience($audience),
             'status' => 'draft',
         ]);
     }
@@ -69,7 +74,13 @@ class CrmCampaignService
             $changes['body_html'] = CrmHtmlSanitizer::clean($data['body_html']);
         }
         if (array_key_exists('audience', $data)) {
-            $changes['audience'] = $this->normalizeAudience($data['audience']);
+            $before = $campaign->audience ?? [];
+            // Never let an older client, a modified draft or a deleted list broaden a frozen selection.
+            $frozen = array_intersect_key($before, array_flip(['list_id', 'list_name', 'list_group', 'list_snapshot']));
+            if (isset($data['audience']['list_id']) && (int) $data['audience']['list_id'] !== (int) ($before['list_id'] ?? 0)) {
+                throw ValidationException::withMessages(['audience' => 'Create a new campaign to change the contact list.']);
+            }
+            $changes['audience'] = $frozen + $this->normalizeAudience($data['audience']);
         }
         $campaign->forceFill($changes);
         $contentChanged = $campaign->isDirty(['subject', 'body_html', 'image_url', 'audience']);
@@ -146,6 +157,18 @@ class CrmCampaignService
             $query->where('assigned_rep_id', $owner?->id ?? 0);
         }
         $audience = $campaign->audience ?? [];
+        if (isset($audience['list_id'])) {
+            $lists = app(CrmContactLists::class);
+            if (! $owner || ! $owner->isAccountEligibleForAuthentication()
+                || ! $this->access->can($owner, 'crm-campaigns', 'create')
+                || ! $this->access->can($owner, 'crm-contacts', 'view')
+                || ! $lists->owned($owner)->where('id', $audience['list_id'])->exists()) {
+                return $query->whereRaw('1 = 0');
+            }
+            $query->whereIntegerInRaw('id', $audience['list_snapshot'] ?? [])
+                ->whereIn('id', $lists->members($audience['list_id']));
+            CrmContactLists::group($query, $audience['list_group'] ?? null);
+        }
         if (! empty($audience['contact_ids'])) {
             $query->whereIn('id', array_map('intval', $audience['contact_ids']));
         }
@@ -165,6 +188,7 @@ class CrmCampaignService
     public function audienceSummary(CrmCampaign $campaign): array
     {
         $all = $this->audienceQuery($campaign)->get(['id', 'email_normalized', 'email_opt_out_at', 'email_status', 'marketing_consent_email', 'marketing_consent_at']);
+        if (isset($campaign->audience['list_id'])) $all = $all->sortBy('id')->unique('email_normalized');
         $suppressed = \App\Models\Crm\EmailSuppression::query()->whereIn('email_normalized', $all->pluck('email_normalized'))->pluck('email_normalized')->flip();
         $optedOut = $all->filter(fn ($c) => $c->email_opt_out_at || isset($suppressed[$c->email_normalized]))->count();
         $bounced = $all->filter(fn ($c) => in_array($c->email_status, ['bounced', 'complained'], true))->count();
@@ -208,7 +232,12 @@ class CrmCampaignService
         $template = CrmEmailTemplate::query()->find($campaign->template_id);
         $version = $template?->versions()->whereKey($campaign->template_version_id)->first();
 
+        $seen = [];
         foreach ($this->audienceQuery($campaign)->orderBy('id')->cursor() as $contact) {
+            if (isset($campaign->audience['list_id'])) {
+                if (isset($seen[$contact->email_normalized])) continue;
+                $seen[$contact->email_normalized] = true;
+            }
             $recipient = CrmCampaignRecipient::query()->firstOrCreate(['campaign_id' => $campaign->id, 'contact_id' => $contact->id], ['status' => 'pending']);
             if ($recipient->status !== 'pending') {
                 continue;
@@ -262,6 +291,28 @@ class CrmCampaignService
             ->orderBy('crm_campaign_recipients.id')->limit(100)
             ->get(['c.id as contact_id', 'c.name', 'crm_campaign_recipients.status', 'crm_campaign_recipients.reason'])
             ->toArray();
+    }
+
+    /** Staff preview goes only to the signed-in owner, never to live list members. */
+    public function testCopy(CrmCampaign $campaign, User $actor, string $key): string
+    {
+        abort_unless((int) $campaign->owner_id === (int) $actor->id && $this->access->can($actor, 'crm-campaigns', 'create'), 403);
+        abort_unless(in_array($campaign->status, ['draft', 'sent_back', 'approved'], true), 409);
+        $version = $campaign->template?->versions()->whereKey($campaign->template_version_id)->firstOrFail();
+        try {
+            $send = $this->sender->send([
+                'source_type' => 'campaign_test', 'source_id' => $campaign->id,
+                'to_email' => $actor->email, 'sender' => $actor, 'template_version' => $version,
+                'marketing' => false, 'counts_as_contact' => false,
+                'idempotency_key' => 'crm-test-'.$actor->id.'-'.$campaign->id.'-'.$key,
+                'content' => ['subject' => '[Test] '.$campaign->subject, 'body_html' => $campaign->body_html,
+                    'image_url' => $campaign->image_url, 'preheader' => $version->preheader,
+                    'cta_label' => $version->cta_label, 'cta_url' => $version->cta_url],
+            ]);
+        } catch (CrmSendBlocked $e) {
+            throw ValidationException::withMessages(['test' => $e->getMessage()]);
+        }
+        return $send->acceptedByProvider() ? 'sent' : $send->status;
     }
 
     public function runCheck(CrmCampaign $campaign): array

@@ -34,6 +34,51 @@ class CrmMarketingTest extends CrmTestCase
         return $t->fresh();
     }
 
+    public function test_imported_lists_are_scoped_across_tabs_and_never_expand_an_email_audience(): void
+    {
+        $this->fakeAcceptedCrmMail();
+        $owner = $this->signed($this->rep());
+        $other = $this->rep();
+        $template = $this->template('Invitations', 'campaign');
+        $hidden = $this->contactFor($other, ['email' => 'other@x.com']);
+        $one = $this->contactWithMarketingOptIn($owner, ['email' => 'one@x.com']);
+        $two = $this->contactWithMarketingOptIn($owner, ['email' => 'two@x.com']);
+        $client = $this->contactWithMarketingOptIn($owner, ['email' => 'client@x.com', 'stage' => 'client_pool']);
+        $this->actAs($owner);
+        $csv = "Name,Email,Segment\nPat,pat@x.com,residential\nOne,one@x.com,commercial\nHidden,other@x.com,commercial";
+        $input = ['csv' => $csv, 'list_name' => 'Open house', 'include_matches' => true];
+        $id = $this->postJson('/api/crm/imports/commit', $input)->assertOk()->assertJsonPath('created', 1)
+            ->assertJsonPath('added', 2)->json('list_id');
+        $this->postJson('/api/crm/imports/commit', $input)->assertOk()->assertJsonPath('added', 0);
+        $this->postJson("/api/crm/lists/$id", ['action' => 'add', 'ids' => [$hidden->id]])->assertNotFound();
+        $this->postJson("/api/crm/lists/$id", ['action' => 'add', 'ids' => [$client->id]])->assertOk();
+        $this->getJson('/api/crm/lists')->assertOk()->assertJsonPath('data.0.count', 3);
+        $this->getJson("/api/crm/contacts?list_id=$id&group=prospects")->assertOk()->assertJsonPath('meta.total', 2);
+        $this->getJson("/api/crm/contacts?list_id=$id&group=clients")->assertOk()->assertJsonPath('meta.total', 1);
+        $draft = ['name' => 'Invite', 'template_id' => $template->id, 'audience' => ['list_id' => $id, 'list_group' => 'prospects']];
+        $cid = $this->postJson('/api/crm/campaigns', $draft)->assertCreated()->assertJsonPath('campaign.audience_summary.reachable', 1)
+            ->assertJsonMissingPath('campaign.audience.list_snapshot')->json('campaign.id');
+        $test = ['key' => (string) \Illuminate\Support\Str::uuid(), 'to' => 'other@x.com'];
+        $this->postJson("/api/crm/campaigns/$cid/test-copy", $test)->assertOk()->assertJsonPath('status', 'sent');
+        $this->postJson("/api/crm/campaigns/$cid/test-copy", $test)->assertOk();
+        $this->assertSame($owner->email, CrmEmailSend::where('source_type', 'campaign_test')->sole()->to_email);
+        $this->postJson("/api/crm/lists/$id", ['action' => 'add', 'ids' => [$two->id]])->assertOk();
+        $this->patchJson("/api/crm/campaigns/$cid", ['audience' => []])->assertOk()->assertJsonPath('campaign.audience_summary.reachable', 1);
+        $one->forceFill(['stage' => 'client_pool'])->save();
+        $this->getJson("/api/crm/campaigns/$cid")->assertOk()->assertJsonPath('campaign.audience_summary.reachable', 0);
+        $this->actAs($other);
+        $this->getJson("/api/crm/contacts?list_id=$id")->assertNotFound();
+        $this->postJson('/api/crm/campaigns', $draft)->assertNotFound();
+        $this->actAs($owner);
+        $this->postJson("/api/crm/lists/$id", ['action' => 'delete'])->assertOk();
+        $this->getJson("/api/crm/campaigns/$cid")->assertOk()->assertJsonPath('campaign.audience_summary.total', 0);
+        $this->postJson("/api/crm/campaigns/$cid/submit")->assertUnprocessable();
+        $this->assertDatabaseHas('crm_contacts', ['id' => $one->id]);
+        $empty = $this->postJson('/api/crm/lists', ['name' => 'Empty'])->assertCreated()->json('id');
+        $draft['audience']['list_id'] = $empty;
+        $this->postJson('/api/crm/campaigns', $draft)->assertUnprocessable();
+    }
+
     private function liveDrip(): CrmDripCampaign
     {
         $admin = User::query()->where('role', 'admin')->first() ?? $this->admin();

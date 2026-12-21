@@ -11,6 +11,7 @@ use App\Services\TelnyxAi\TelnyxVoiceCallService;
 use App\Services\TelnyxAi\VoiceCallStatsService;
 use App\Services\TelnyxAi\VoiceIntelligenceService;
 use App\Services\Voice\VoiceCallService;
+use App\Services\Voice\VoiceLinePolicyService;
 use App\Services\Voice\VoiceRecordingService;
 use App\Services\Voice\VoiceWrapUpService;
 use App\Support\LockedWrite;
@@ -23,7 +24,13 @@ class VoiceCallController extends Controller
     public function index(Request $request): JsonResponse
     {
         $query = VoiceCall::query()->with(['callerUser:id,name,email', 'callerContact:id,name,email,phone', 'relatedShoot:id,address,status', 'scheduledCallback', 'voicemail']);
-        app(\App\Services\Voice\VoiceLinePolicyService::class)->scope($query, $request->user());
+        $input = $request->validate(['line' => ['nullable', 'string', 'regex:/^\+[0-9]{11,15}$/D']]);
+        $policy = app(VoiceLinePolicyService::class);
+        $policy->scope($query, $request->user());
+        $lines = $request->boolean('include_lines') ? $policy->lineOptions($query, $request->user()) : null;
+        if ($line = $input['line'] ?? null) {
+            $query->whereRaw($policy->businessLineSql().' = ?', [substr($line, 1)]);
+        }
 
         if ($status = $request->query('status')) {
             $query->where('status', $status);
@@ -42,6 +49,7 @@ class VoiceCallController extends Controller
         }
         if ($filter = $request->query('filter')) {
             match ($filter) {
+                'unanswered' => $query->whereRaw(VoiceLinePolicyService::UNANSWERED),
                 'missed' => $query->where('direction', 'INBOUND')->whereNull('answered_at')
                     ->where(fn ($q) => $q->whereNotNull('ended_at')->orWhereIn('status', ['missed', 'failed'])),
                 'transferred' => $query->where(function ($q): void {
@@ -86,7 +94,9 @@ class VoiceCallController extends Controller
             $query->whereNotNull('verified_at');
         }
 
-        return response()->json($query->latest()->paginate(max(1, min(100, (int) $request->query('per_page', 25)))));
+        $page = $query->latest()->orderByDesc('id')->paginate(max(1, min(100, (int) $request->query('per_page', 25))));
+
+        return response()->json($lines === null ? $page : $page->toArray() + ['lines' => $lines]);
     }
 
     public function show(VoiceCall $call): JsonResponse

@@ -71,7 +71,7 @@ class MediaVersionPublisher
             // Lightbox photo edits originate from a raw exposure, including legacy files without a workflow stage.
             $raw = $fresh->workflow_stage === ShootFile::STAGE_TODO || isset($metadata['raw_enhancement_id']) || ! empty($metadata['lightbox_raw']);
             $version = ShootFileVersion::create(['id' => $id, 'shoot_id' => $source->shoot_id, 'source_file_id' => $source->id,
-                'target_file_id' => $raw ? null : $source->id, 'expected_version' => $expectedVersion, 'request_key' => $requestKey,
+                'target_file_id' => ($raw || isset($metadata['ordered_service_id'])) ? null : $source->id, 'expected_version' => $expectedVersion, 'request_key' => $requestKey,
                 'sha256' => $hash, 'status' => 'queued', 'snapshot' => $snapshot, 'metadata' => $metadata + ['source_was_raw' => $raw, 'requested_version' => $expectedVersion, 'source_service_id' => $source->shoot_service_id],
                 'created_by' => $user->id, 'dispatch_item_id' => $metadata['dispatch_item_id'] ?? null]);
             if ($version->dispatch_item_id) {
@@ -184,10 +184,13 @@ class MediaVersionPublisher
                         if (! $video && ($version->metadata['origin'] ?? '') === 'ai') $snapshot['filename'] = app(\App\Services\Studio\AiEditedFilename::class)->next($source->shoot_id)['filename'];
                         $treatment = ($version->metadata['origin'] ?? '') === 'ai'
                             ? ShootFile::normalizeTreatment(str_replace('-', '_', $version->metadata['ai_editing_metadata']['workflow'] ?? '')) : $source->treatment;
+                        $orderedService = $version->metadata['ordered_service_id'] ?? null;
                         $target = ShootFile::create(Arr::only($snapshot, self::CONTENT_FIELDS) + [
-                            'shoot_id' => $source->shoot_id, 'shoot_service_id' => $source->shoot_service_id, 'source_file_id' => $source->id,
+                            'shoot_id' => $source->shoot_id, 'shoot_service_id' => $orderedService ?? $source->shoot_service_id, 'source_file_id' => $source->id,
+                            ...($orderedService ? ['metadata' => ['ordered_studio_edit_id' => $version->metadata['lightbox_edit_id']] + ($snapshot['image_dimensions'] ?? [])] : []),
                             'media_type' => $treatment ?? ($source->media_type === 'drone' ? 'drone' : (str_starts_with((string) $snapshot['mime_type'], 'video/') ? 'video' : 'edited')), 'treatment' => $treatment,
-                            'workflow_stage' => ShootFile::STAGE_VERIFIED, 'verified_at' => now(), 'moved_to_completed_at' => now(),
+                            'workflow_stage' => $orderedService ? ShootFile::STAGE_COMPLETED : ShootFile::STAGE_VERIFIED,
+                            'verified_at' => $orderedService ? null : now(), 'moved_to_completed_at' => now(),
                             'uploaded_by' => $version->created_by, 'uploaded_at' => now(), 'required_for_editing' => false, 'content_version' => 1,
                         ]);
                     }

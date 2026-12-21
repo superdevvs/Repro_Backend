@@ -589,6 +589,10 @@ class ShootMediaStorageService
             $isOpaqueIguidePackage ? [] : $this->extractImageMetadata($file),
             $metadataOverride ?? []
         );
+        if ($stage === ShootFile::STAGE_TODO) {
+            // This is replaced together with the source bytes, never on a display rename.
+            $metadata['intake_filename'] = $file->getClientOriginalName();
+        }
 
         // Heavy image processing during upload can exhaust PHP memory for large files.
         // Store first, then process after the response/through the queue.

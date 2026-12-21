@@ -160,6 +160,7 @@ class LightboxAiEditController extends Controller
         $actor = $this->actor($request);
         $this->access->authorizeJob($actor, $shoot, $file, $edit);
         abort_if($edit->expired(), 410, 'This draft has expired.');
+        abort_if($asset === 'download' && $edit->source_kind === 'ordered', 403, 'Save this edit for review first.');
         abort_unless($edit->usable(), 409, 'This preview is not ready.');
         $disk = Storage::disk(LightboxAiEdit::DISK);
         $path = match ($asset) {

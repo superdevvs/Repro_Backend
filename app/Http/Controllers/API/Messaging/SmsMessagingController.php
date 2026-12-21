@@ -69,7 +69,7 @@ class SmsMessagingController extends Controller
             ->where(fn ($query) => $inbox->forUser($query, $user));
 
         // Keep every accessible line available while changing filters or searching.
-        $lines = $inbox->lineOptions($threads);
+        $lines = $inbox->lineOptions($threads, $scope === 'inbox' && $inbox->isSuperadmin($user) && $request->boolean('include_line_counts'));
 
         $threads = $inbox->filterLatestText($threads, $filters['line'] ?? null, $incoming)
             ->when($search !== '', fn ($query) => $this->searchThreads($query, $search))

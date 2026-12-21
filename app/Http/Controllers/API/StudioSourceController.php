@@ -272,6 +272,10 @@ class StudioSourceController extends StudioController
         if ($path === false) {
             throw new \RuntimeException('Studio upload storage failed.');
         }
+        if ($workflow === 'photo-enhancement') {
+            // The public object keeps its opaque key. Only the server can supply a provider filename.
+            app(\App\Services\Studio\FotelloOriginals::class)->rememberUpload($path, $file->getClientOriginalName());
+        }
 
         $url = \Illuminate\Support\Facades\Storage::disk($disk)->url($path);
         if (! \Illuminate\Support\Str::startsWith($url, ['http://', 'https://'])) {

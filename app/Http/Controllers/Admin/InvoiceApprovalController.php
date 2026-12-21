@@ -38,7 +38,7 @@ class InvoiceApprovalController extends Controller
 
         $filters = $request->validate([
             'role' => 'nullable|string|in:photographer,salesRep,salesrep',
-            'approval_status' => 'nullable|string|in:pending,pending_approval,approved,accounts_approved,rejected',
+            'approval_status' => 'nullable|string|in:pending,pending_approval,approved,accounts_approved,rejected,approved_unpaid',
             'search' => 'nullable|string|max:255',
             'start' => 'nullable|date',
             'end' => 'nullable|date',
@@ -328,7 +328,16 @@ class InvoiceApprovalController extends Controller
             ]);
 
         if (! empty($filters['approval_status'])) {
-            if ($filters['approval_status'] === Invoice::APPROVAL_STATUS_PENDING_APPROVAL) {
+            if ($filters['approval_status'] === 'approved_unpaid') {
+                $query->where('role', Invoice::ROLE_PHOTOGRAPHER)
+                    ->whereIn('approval_status', [Invoice::APPROVAL_STATUS_APPROVED, Invoice::APPROVAL_STATUS_LEGACY_APPROVED])
+                    ->whereIn('status', [Invoice::STATUS_SENT, Invoice::STATUS_DRAFT])
+                    ->whereNull('paid_at')->where('is_paid', false)->where('payment_required', true)
+                    ->whereRaw('COALESCE(payments_total, 0) = 0')
+                    ->whereDoesntHave('items', fn ($q) => $q->where('type', InvoiceItem::TYPE_PAYMENT)->where('total_amount', '!=', 0))
+                    ->whereDoesntHave('auditEvents', fn ($q) => $q->whereIn('event', ['paid', 'payment_recorded']))
+                    ->where('total_amount', '>', 0)->whereRaw('COALESCE(amount_paid, 0) = 0');
+            } elseif ($filters['approval_status'] === Invoice::APPROVAL_STATUS_PENDING_APPROVAL) {
                 $query->where('approval_status', Invoice::APPROVAL_STATUS_PENDING_APPROVAL);
             } elseif ($filters['approval_status'] === Invoice::APPROVAL_STATUS_LEGACY_APPROVED) {
                 $query->whereIn('approval_status', [
@@ -396,6 +405,9 @@ class InvoiceApprovalController extends Controller
             'role' => $role,
             'status' => $invoice->status,
             'approval_status' => $invoice->approval_status,
+            'is_paid' => (bool) $invoice->is_paid,
+            'paid_at' => $invoice->paid_at?->toISOString(),
+            'bulk_payable' => \App\Services\Invoices\PhotographerPaymentGuard::reason($invoice) === null,
             'payout_review' => $invoice->payout_review,
             'billing_period_start' => optional($invoice->billing_period_start)->toDateString(),
             'billing_period_end' => optional($invoice->billing_period_end)->toDateString(),

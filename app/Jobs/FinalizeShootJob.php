@@ -296,7 +296,13 @@ class FinalizeShootJob implements ShouldQueue
             }
 
             $reviewedComponents = [];
-            if ($shoot->serviceItems()->exists()) {
+            $hasServices = $shoot->serviceItems()->exists();
+            // A scoped release must never fall back to whole-shoot legacy approval.
+            if (! $hasServices && ($this->deliveryIntent['mode'] ?? null) === \App\Services\Shoots\ShootMediaRelease::MODE) {
+                $progress->fail($shoot->id, 'Booked services changed. Review the selected files again.', FinalizeProgressTracker::STAGE_COMMIT);
+                return null;
+            }
+            if ($hasServices) {
                 $actor = User::find($this->userId);
                 if (! $actor && $this->providerSelections === null) { $progress->fail($shoot->id, 'The delivery actor is unavailable.', FinalizeProgressTracker::STAGE_COMMIT); return null; }
                 try {

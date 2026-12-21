@@ -62,6 +62,15 @@ class CrmImportController extends CrmController
 
         $parsed = $this->imports->parse($input['csv']);
         $mapping = $input['mapping'] ?? $this->imports->guessMapping($parsed['headers']);
+        $target = $request->validate(['list_id' => 'nullable|integer|min:1|prohibits:list_name', 'list_name' => 'nullable|string|max:100',
+            'include_matches' => 'sometimes|boolean']);
+        $lists = app(\App\Services\Crm\CrmContactLists::class);
+        $list = isset($target['list_id']) ? $lists->get($this->actor($request), $target['list_id'])
+            : (isset($target['list_name']) ? $lists->create($this->actor($request), $target['list_name']) : null);
+        if ($list) {
+            $input['options']['list_id'] = $list->id;
+            $input['options']['include_matches'] = $target['include_matches'] ?? false;
+        }
         $result = $this->imports->commit($parsed, $mapping, $this->actor($request), $assignTo !== null ? (int) $assignTo : null, $input['options']);
 
         return response()->json($result);

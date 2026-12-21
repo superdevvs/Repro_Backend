@@ -520,8 +520,7 @@ class ShootListingService
 
         $cardMedia = app(DeliveredCardMedia::class);
         $authorization = app(ShootAuthorizationSupport::class);
-        // Batch assignment checks without attaching unsanitized serviceItems
-        // to the original page models consumed by ShootPresenter.
+        // Keep policy-only assignments off the original page models consumed by ShootPresenter.
         $policyShoots = new \Illuminate\Database\Eloquent\Collection($shoots->map(fn (Shoot $shoot) => clone $shoot)->all());
         if ($viewer && ($authorization->hasRole($viewer, ['editor', 'photographer'])
             || ($authorization->isClientUser($viewer) && $shoots->contains(fn (Shoot $shoot) => app(ShootActiveWorkLifecycle::class)->hasActiveWork($shoot))))) {
@@ -532,7 +531,6 @@ class ShootListingService
                     return true;
                 }
 
-                // Keep policy-only assignments off the serialized page model.
                 $policyShoot->setRelation('serviceItems', new \Illuminate\Database\Eloquent\Collection($items->all()));
 
                 return false;
@@ -550,6 +548,8 @@ class ShootListingService
                     $allowed = array_flip($dispatchFiles[(int) $shoot->id] ?? []);
                     $group = $group->filter(fn (ShootFile $file) => isset($allowed[(int) $file->id]))->values();
                 }
+                if ($authorization->isClientUser($viewer) && (app(DeliveryPlanService::class)->usesFileSelection($policyShoot)
+                    || $group->contains(fn (ShootFile $file) => data_get($file->metadata, 'ordered_studio_edit_id')))) $shoot->hero_image = null;
                 $group = $viewer ? $group->filter(fn (ShootFile $file) => $authorization->canViewShootMediaFile($policyShoot, $file, $viewer))->values() : collect();
                 $shoot->setRelation('list_preview_files', $group->take(6)->values());
                 $shoot->setAttribute('delivery_card_media', $cardMedia->forShoot($policyShoot, $group, $viewer));

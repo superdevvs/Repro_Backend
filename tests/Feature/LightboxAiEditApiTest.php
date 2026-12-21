@@ -48,6 +48,66 @@ class LightboxAiEditApiTest extends TestCase
             'scan_status' => 'clean', 'content_version' => 1, 'metadata' => ['width' => 1200, 'height' => 800]])->fresh();
     }
 
+    public function test_ordered_edits_are_private_limited_and_saved_for_review_without_releasing_source(): void
+    {
+        $editor = User::factory()->create(['role' => 'editor', 'secondary_roles' => []]);
+        $this->shoot->update(['workflow_status' => 'editing', 'status' => 'editing', 'editor_id' => $editor->id]);
+        $add = fn ($name) => $this->shoot->serviceItems()->create(['service_id' => \App\Models\Service::factory()->create(['name' => $name])->id,
+            'editor_id' => $editor->id, 'quantity' => 1, 'price' => 50, 'workflow_status' => 'in_progress']);
+        $photos = $add('HDR Photos');
+        $twilight = $add('Digital Twilight/Dusk');
+        $this->file->update(['workflow_stage' => 'completed', 'shoot_service_id' => $photos->id]);
+        $this->getJson($this->url())->assertForbidden();
+        Sanctum::actingAs(User::factory()->create(['role' => 'editor', 'secondary_roles' => []]));
+        $this->getJson($this->url())->assertForbidden();
+        foreach (['admin', 'superadmin'] as $role) {
+            Sanctum::actingAs(User::factory()->create(compact('role')));
+            $this->getJson($this->url())->assertOk()->assertJsonPath('data.destination', 'review');
+        }
+        Sanctum::actingAs($editor);
+        $this->correct();
+        $this->getJson($this->url())->assertOk()->assertJsonPath('data.source.kind', 'ordered')
+            ->assertJsonCount(1, 'data.tools')->assertJsonPath('data.tools.0.order_label', 'Digital Twilight/Dusk');
+        $this->postJson($this->url(), $this->request())->assertConflict();
+        $input = $this->request(['tool' => 'twilight']);
+        $this->postJson($this->url(), $input)->assertAccepted();
+        $this->postJson($this->url(), $input)->assertAccepted();
+        $edit = LightboxAiEdit::sole();
+        $this->assertSame('ordered-'.$twilight->id, $edit->quota_bucket);
+        $this->assertSame($editor->id, $edit->quota_owner_id);
+        $other = $this->file(['workflow_stage' => 'completed', 'shoot_service_id' => $photos->id]);
+        $this->correct($other);
+        $this->postJson($this->url($other), $this->request(['tool' => 'twilight']))->assertConflict();
+        $add('Green Grass Enhancement');
+        $twilight->update(['editor_id' => $this->manager->id]);
+        $this->getJson($this->url())->assertOk()->assertJsonCount(0, 'data.jobs');
+        $this->postJson($this->url(), $input)->assertForbidden();
+        $this->getJson($this->url().'/'.$edit->id)->assertForbidden();
+        $twilight->update(['editor_id' => $editor->id]);
+        $edit->update(['status' => 'ready', 'result_path' => 'draft.jpg', 'preview_path' => 'draft.jpg']);
+        $image = imagecreatetruecolor(500, 400);
+        ob_start();
+        imagejpeg($image);
+        EditFiles::disk()->put('draft.jpg', ob_get_clean());
+        $this->getJson($this->url())->assertOk()->assertJsonPath('data.jobs.0.has_download', false);
+        $this->getJson($this->url().'/'.$edit->id.'/download')->assertForbidden();
+        $publisher = app(\App\Services\LightboxAi\EditPublisher::class);
+        $publisher->publish($edit, $editor, false, 1);
+        $publisher->stage($edit->fresh(), 1, false);
+        $version = \App\Models\ShootFileVersion::findOrFail($edit->fresh()->version_id);
+        $this->assertNull($version->target_file_id);
+        $version->update(['status' => 'ready', 'snapshot' => $version->snapshot + ['scan_status' => 'clean', 'processed_at' => now()->toISOString(),
+            'thumbnail_path' => 'thumb.jpg', 'grid_path' => 'grid.jpg', 'web_path' => 'web.jpg', 'placeholder_path' => 'placeholder.jpg']]);
+        $published = app(\App\Services\Shoots\MediaVersionPublisher::class)->publish($version);
+        $copy = ShootFile::findOrFail($published->published_file_id);
+        $this->assertSame('completed', $copy->workflow_stage);
+        $this->assertSame($twilight->id, $copy->shoot_service_id);
+        $this->assertSame($edit->id, $copy->metadata['ordered_studio_edit_id']);
+        $this->assertNull($copy->verified_at);
+        $this->assertSame(1, $this->file->fresh()->content_version);
+        $this->assertDatabaseCount('shoot_delivery_receipts', 0);
+    }
+
     private function url(?ShootFile $file = null): string
     {
         return '/api/shoots/'.$this->shoot->id.'/files/'.($file ?? $this->file)->id.'/ai-edits';

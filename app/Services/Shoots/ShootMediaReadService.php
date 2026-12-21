@@ -154,14 +154,12 @@ class ShootMediaReadService
             });
         }
 
-        if ($isClientUser) {
+        if ($isClientUser || $type === 'edited') {
             $filesQuery->whereIn('workflow_stage', [ShootFile::STAGE_COMPLETED, ShootFile::STAGE_VERIFIED]);
         } elseif ($type === 'raw') {
             $filesQuery->where(function ($query) {
                 $query->where('workflow_stage', ShootFile::STAGE_TODO)->orWhereNull('workflow_stage');
             });
-        } elseif ($type === 'edited') {
-            $filesQuery->whereIn('workflow_stage', [ShootFile::STAGE_COMPLETED, ShootFile::STAGE_VERIFIED]);
         }
 
         $files = $filesQuery->get();
@@ -172,7 +170,8 @@ class ShootMediaReadService
             $files = $this->filterFilesForPhotographer($files, $shoot, $user);
         }
         $files = $files->filter(fn (ShootFile $file) => $customerCurationRead
-            ? (((! $file->is_hidden || $includeHidden) && $this->authorizationSupport->isCustomerCuratableFile($file))
+            ? (((! $file->is_hidden || $includeHidden) && $this->authorizationSupport->isCustomerCuratableFile($file)
+                    && (! $isClientUser || $this->shootClientReleaseAccessService->allowsClientPreview($shoot, $file)))
                 || ($assignedRepExtraRead && $this->isSafeVisibleExtraFile($file))
                 || ($this->authorizationSupport->hasRole($user, ['photographer', 'editor']) && $this->authorizationSupport->canInteractWithShootMediaFile($shoot, $file, $user)))
             : $this->authorizationSupport->canViewShootMediaFile($shoot, $file, $user))->values();

@@ -18,6 +18,7 @@ class EditAccess
 
     public function kind(ShootFile $file): string
     {
+        if ($file->workflow_stage === ShootFile::STAGE_COMPLETED) return 'ordered';
         return $file->workflow_stage === ShootFile::STAGE_VERIFIED ? 'delivered' : 'raw';
     }
 
@@ -25,6 +26,11 @@ class EditAccess
     {
         abort_unless((int) $file->shoot_id === (int) $shoot->id, 404);
         $file->setRelation('shoot', $shoot);
+        if ($this->kind($file) === 'ordered') {
+            abort_unless(app(OrderedEdits::class)->orders($actor, $shoot, $file), 403);
+            abort_if(array_diff($hint, [$file->id]), 422);
+            return collect([$file]);
+        }
         abort_unless($this->access->canReadSource($actor, $shoot, $file), 403);
 
         if ($this->kind($file) === 'delivered') {
@@ -57,6 +63,7 @@ class EditAccess
         abort_unless($edit->source_ids === $members->pluck('id')->values()->all()
             && $edit->source_kind === $this->kind($members->first()), 409, 'The source exposures have changed.');
 
+        if ($edit->source_kind === 'ordered') app(OrderedEdits::class)->orderFor($edit, $actor, $shoot, $file);
         return $members;
     }
 

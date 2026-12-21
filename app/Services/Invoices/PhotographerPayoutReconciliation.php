@@ -11,12 +11,13 @@ use Illuminate\Support\Facades\DB;
 
 final class PhotographerPayoutReconciliation
 {
-    public function rows(Carbon $start, Carbon $end, bool $includeLate = true, ?int $recipientId = null): Collection
+    public function rows(Carbon $start, Carbon $end, bool $includeLate = true, ?int $recipientId = null, bool $unallocatedOnly = false): Collection
     {
         $basis = app(PhotographerPayoutBasis::class);
         $shoots = Shoot::with(['services.category', 'units', 'service.category', 'files' => fn ($q) => $q
             ->select(['shoot_id', 'shoot_service_id', 'media_type'])->distinct()->whereIn('media_type', ['raw', 'floorplan'])])
             ->excludeHistoricalImportsFromNewBilling()
+            ->when($unallocatedOnly, fn ($q) => $q->whereNull('photographer_paid_at'))
             ->where(fn ($q) => $q->whereNull('shoot_type')->orWhereNotIn('shoot_type', [Shoot::SHOOT_TYPE_COMPLIMENTARY_RESHOOT, Shoot::SHOOT_TYPE_INTERNAL_TEST]))
             ->whereDate('scheduled_date', '<=', $end->toDateString())
             ->when(! $includeLate, fn ($q) => $q->whereDate('scheduled_date', '>=', $start->toDateString()))
@@ -38,7 +39,7 @@ final class PhotographerPayoutReconciliation
         foreach ($items as $item) {
             $lineOwners[$item->invoice->photographer_id.'|'.$item->shoot_id.'|'.(data_get($item->meta, 'shoot_service_id') ?? 'legacy')] = $item->invoice_id;
         }
-        $periodIds = Invoice::where('role', Invoice::ROLE_PHOTOGRAPHER)
+        $periodIds = $unallocatedOnly ? [] : Invoice::where('role', Invoice::ROLE_PHOTOGRAPHER)
             ->whereDate('billing_period_start', '>=', $start->toDateString())->whereDate('billing_period_end', '<=', $end->toDateString())->pluck('id')->all();
         $earned = DB::table('shoot_service_earning_snapshots')
             ->whereDate('scheduled_date', '<=', $end->toDateString())
@@ -64,9 +65,6 @@ final class PhotographerPayoutReconciliation
                 if ($line->photographer_id === null && $service->isDigitalEnhancement()) continue;
                 $recipient = $basis->recipientForLine($line, $shoot);
                 if (! $recipient || ($recipientId && (int) $recipient !== $recipientId) || $line->cancelled_at || in_array($line->workflow_status, ['cancelled', 'declined'], true)) continue;
-                $snapshot = $basis->forLine($line, $shoot, $service);
-                $amount = $basis->amount($line, $shoot, $service);
-                if (abs($amount) < 0.005) continue;
                 $key = $line->id ? 'service:'.$line->id : 'shoot:'.$shoot->id.':service:'.$service->id;
                 $owner = $allocations->get($recipient.'|'.$key)?->invoice_id
                     ?? $lineOwners[$recipient.'|'.$shoot->id.'|'.($line->id ?? 'legacy')]
@@ -77,6 +75,9 @@ final class PhotographerPayoutReconciliation
                 $late = $shoot->scheduled_date->toDateString() < $start->toDateString();
                 if ($owner && ! in_array((int) $owner, $periodIds, true)) continue;
                 if ($shoot->photographer_paid_at && ! $owner) continue;
+                $snapshot = $basis->forLine($line, $shoot, $service);
+                $amount = $basis->amount($line, $shoot, $service);
+                if (abs($amount) < 0.005) continue;
                 $completed = $basis->completion($shoot, $line);
                 $unit = $shoot->units->firstWhere('id', $line->shoot_unit_id);
                 $rows->push([

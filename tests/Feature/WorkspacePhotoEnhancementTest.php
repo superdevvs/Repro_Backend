@@ -68,6 +68,29 @@ class WorkspacePhotoEnhancementTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_direct_upload_preserves_original_name_and_pixels_even_when_a_display_label_is_changed(): void
+    {
+        $workspace = $this->workspace();
+        $actor = User::findOrFail($workspace->created_by);
+        $photo = \Illuminate\Http\UploadedFile::fake()->image('North Room.JPG', 80, 40);
+        $original = file_get_contents($photo->getRealPath());
+        $response = $this->actingAs($actor, 'sanctum')->post('/api/studio/uploads', [
+            'workflow' => 'photo-enhancement', 'files' => [$photo],
+        ])->assertCreated();
+        $media = $workspace->media;
+        $media[0]['mediaRef'] = $response->json('data.accepted.0.mediaRef');
+        $media[0]['name'] = 'renamed.jpg';
+        $workspace->update(['media' => $media]);
+        $this->client->shouldReceive('createListing')->once()->andReturn(['id' => 'listing-1']);
+        $this->client->shouldReceive('createUpload')->once()->with(['filename' => 'North Room.JPG'])->andReturn($this->upload());
+        $this->client->shouldReceive('uploadBytes')->once()->with($this->upload(), $original);
+        $this->client->shouldReceive('createEnhance')->once()->andReturn(['id' => 'enhance-1']);
+        $this->client->shouldReceive('getEnhance')->once()->andReturn($this->completed());
+        $this->client->shouldReceive('downloadBytes')->once()->andReturn($this->source);
+        app(WorkspaceProcessor::class)->process($workspace, 'operation-1');
+        $this->assertSame('completed', $workspace->fresh()->status);
+    }
+
     public function test_upload_interruption_reuses_the_saved_upload_before_creating_the_enhancement(): void
     {
         $workspace = $this->workspace();
@@ -267,20 +290,21 @@ class WorkspacePhotoEnhancementTest extends TestCase
     public function test_different_shoots_get_separate_listings_while_each_shoot_reuses_its_listing(): void
     {
         $workspace = $this->workspace();
+        Storage::disk('public')->put('source.jpg', $this->source);
         $items = [['id' => 'a', 'shootId' => 10], ['id' => 'b', 'shootId' => 20], ['id' => 'c', 'shootId' => 10]];
         foreach ([10, 20] as $shootId) {
             \App\Models\Shoot::factory()->create(['id' => $shootId]);
         }
         foreach ($items as &$item) {
             $file = \App\Models\ShootFile::create(['shoot_id' => $item['shootId'], 'filename' => $item['id'].'.jpg', 'stored_filename' => $item['id'].'.jpg',
-                'uploaded_by' => $workspace->created_by, 'path' => 'source.jpg', 'file_type' => 'image/jpeg', 'file_size' => 100, 'workflow_stage' => 'todo']);
+                'uploaded_by' => $workspace->created_by, 'path' => 'source.jpg', 'file_type' => 'image/jpeg', 'file_size' => 100, 'workflow_stage' => 'todo', 'scan_status' => 'clean']);
             $item['fileId'] = $file->id;
         }
         unset($item);
         $workspace->update(['media' => $items, 'config' => array_replace($workspace->config, ['frames' => []])]);
         $this->client->shouldReceive('createListing')->twice()->with(Mockery::on(fn ($body) => $body['num_total_brackets'] === 1))->andReturn(['id' => 'listing-10'], ['id' => 'listing-20']);
         foreach ([['a', 'listing-10'], ['b', 'listing-20'], ['c', 'listing-10']] as [$id, $listing]) {
-            $this->client->shouldReceive('createUpload')->once()->with(Mockery::on(fn ($body) => $body['listingId'] === $listing && $body['filename'] === $this->key($id).'.jpg'))->andReturn($this->upload($id));
+            $this->client->shouldReceive('createUpload')->once()->with(['filename' => $id.'.jpg'])->andReturn($this->upload($id));
             $this->client->shouldReceive('uploadBytes')->once()->with($this->upload($id), $this->source);
             $this->client->shouldReceive('createEnhance')->once()->with(Mockery::on(fn ($body) => $body['listing_id'] === $listing && $body['upload_ids'] === ['upload-'.$id]))->andReturn(['id' => 'enhance-'.$id]);
             $this->client->shouldReceive('getEnhance')->once()->with('enhance-'.$id)->andReturn($this->completed('enhance-'.$id));

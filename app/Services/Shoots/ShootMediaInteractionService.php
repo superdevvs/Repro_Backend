@@ -340,10 +340,10 @@ class ShootMediaInteractionService
      * existing tour, archive, share and delivery exclusions apply; delivery
      * receipts ignore visibility, so delivered work stays delivered.
      */
-    public function setClientHidden(Shoot $shoot, array $fileIds, bool $hidden, User $actor): array
+    public function setClientHidden(Shoot $shoot, array $fileIds, bool $hidden, User $actor, bool $requireApproval = false): array
     {
         $fileIds = array_values(array_unique(array_map('intval', $fileIds)));
-        $updated = \App\Support\LockedWrite::run(fn () => DB::transaction(function () use ($shoot, $fileIds, $hidden, $actor) {
+        $updated = \App\Support\LockedWrite::run(fn () => DB::transaction(function () use ($shoot, $fileIds, $hidden, $actor, $requireApproval) {
             $selected = ShootFile::where('shoot_id', $shoot->id)->whereIn('id', $fileIds)->get();
             abort_unless($selected->count() === count($fileIds), 422, 'These files changed. Reload before changing visibility.');
             abort_if($selected->contains(fn (ShootFile $file) => ! in_array($file->workflow_stage, [ShootFile::STAGE_COMPLETED, ShootFile::STAGE_VERIFIED], true)),
@@ -362,6 +362,7 @@ class ShootMediaInteractionService
                 } else {
                     $restoreHidden = (bool) ($metadata['client_hidden_restore_is_hidden'] ?? false);
                     unset($metadata['client_hidden_restore_is_hidden']);
+                    if ($requireApproval) $metadata['requires_release_review'] = true;
                     $file->forceFill(['is_client_hidden' => false, 'is_hidden' => $restoreHidden,
                         'client_hidden_at' => null, 'client_hidden_by' => null, 'metadata' => $metadata]);
                 }

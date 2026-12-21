@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Invoice;
 use App\Models\Payment;
 use App\Services\Invoices\InvoiceAdjustmentService;
+use App\Services\Invoices\PhotographerPaymentGuard;
 use App\Services\MailService;
 use App\Services\Messaging\AutomationService;
 use Carbon\Carbon;
@@ -414,6 +415,34 @@ class InvoiceController extends Controller
             return response()->json(['message' => 'You do not have permission to mark this invoice as paid'], 403);
         }
 
+        if ($invoice->role === Invoice::ROLE_PHOTOGRAPHER) {
+            return $this->recordPhotographerPayment($request, $invoice->id);
+        }
+
+        return $this->recordPayment($request, $invoice);
+    }
+
+    /** Single and bulk payouts serialize on the same row, including stale retries. */
+    public function recordPhotographerPayment(Request $request, int $id, ?array $expected = null)
+    {
+        return \App\Support\LockedWrite::run(fn () => DB::transaction(function () use ($request, $id, $expected) {
+            $invoice = Invoice::query()->where('role', Invoice::ROLE_PHOTOGRAPHER)->lockForUpdate()->find($id);
+            if (! $invoice) {
+                return response()->json(['message' => 'Photographer invoice unavailable.'], 404);
+            }
+            if ($invoice->is_paid || $invoice->paid_at || $invoice->status === Invoice::STATUS_PAID) {
+                return response()->json(['message' => 'Already paid.'], 409);
+            }
+            if ($expected && ($reason = PhotographerPaymentGuard::reason($invoice, $expected))) {
+                return response()->json(['message' => $reason], 409);
+            }
+
+            return $this->recordPayment($request, $invoice, $expected !== null);
+        }), 'photographer-invoice-payment');
+    }
+
+    private function recordPayment(Request $request, Invoice $invoice, bool $compact = false)
+    {
         if (! $invoice->requiresPayment()) {
             return response()->json([
                 'message' => 'This complimentary receipt does not require payment.',
@@ -566,14 +595,28 @@ class InvoiceController extends Controller
                 'invoice' => $invoice,
                 'invoice_id' => $invoice->id,
             ];
-            if ($invoice->client) {
+            if ($invoice->client && $invoice->role !== Invoice::ROLE_PHOTOGRAPHER) {
                 $context['client'] = $invoice->client;
                 $context['account_id'] = $invoice->client_id;
             } elseif ($invoice->photographer) {
                 $context['photographer'] = $invoice->photographer;
                 $context['account_id'] = $invoice->photographer_id;
             }
-            app(AutomationService::class)->handleEvent('INVOICE_PAID', $context);
+            if ($invoice->role === Invoice::ROLE_PHOTOGRAPHER) {
+                DB::afterCommit(static function () use ($context) {
+                    try {
+                        app(AutomationService::class)->handleEvent('INVOICE_PAID', $context);
+                    } catch (\Throwable $error) {
+                        report($error);
+                    }
+                });
+            } else {
+                app(AutomationService::class)->handleEvent('INVOICE_PAID', $context);
+            }
+        }
+
+        if ($compact) {
+            return response()->json(['id' => $invoice->id, 'amount' => $amountPaid]);
         }
 
         // Queue the receipt from the exact Payment row so equal-value partial

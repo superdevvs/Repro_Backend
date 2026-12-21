@@ -53,7 +53,8 @@ class WorkspaceProcessor
         }
         // Old paid single-image checkpoints must remain resumable without submitting a second batch.
         $legacyFotello = collect(array_keys($workspace->operation['providerState'] ?? []))->contains(fn ($key) => str_starts_with($key, 'photo-listing-'));
-        if ($type === 'generate' && $workspace->preset_id === 'full-shoot' && $workspace->shoot_id && ! $legacyFotello) {
+        if ($type === 'generate' && $workspace->preset_id === 'full-shoot' && ! $legacyFotello
+            && ($workspace->shoot_id || ($workspace->operation['routing']['full-shoot']['provider'] ?? null) === 'fotello')) {
             if (app(WorkspaceFullShoot::class)->run($workspace, $operationId)) {
                 $this->finish($workspace, $operationId, 'completed');
             } elseif ($this->active($workspace, $operationId)) {

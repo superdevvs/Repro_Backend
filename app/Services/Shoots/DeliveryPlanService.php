@@ -16,10 +16,29 @@ class DeliveryPlanService
     private array $releasedEvidence = [];
     private array $managedCache = [];
     private array $readPlanCache = [];
+    private array $selectionCache = [];
     private ?bool $ledgerExists = null;
     private function ledgerExists(): bool { return $this->ledgerExists ??= \Illuminate\Support\Facades\Schema::hasTable('shoot_delivery_receipts'); }
 
-    public function forgetReleasedFiles(?Shoot $shoot = null): void { if ($shoot) { unset($this->releasedCache[$shoot->id], $this->releasedEvidence[$shoot->id], $this->managedCache[$shoot->id], $this->readPlanCache[$shoot->id]); } else { $this->releasedCache = []; $this->releasedEvidence = []; $this->managedCache = []; $this->readPlanCache = []; $this->ledgerExists = null; } }
+    public function forgetReleasedFiles(?Shoot $shoot = null): void
+    {
+        if ($shoot) {
+            unset($this->releasedCache[$shoot->id], $this->releasedEvidence[$shoot->id], $this->managedCache[$shoot->id],
+                $this->readPlanCache[$shoot->id], $this->selectionCache[$shoot->id]);
+        } else {
+            $this->releasedCache = $this->releasedEvidence = $this->managedCache = $this->readPlanCache = $this->selectionCache = [];
+            $this->ledgerExists = null;
+        }
+    }
+
+    public function usesFileSelection(Shoot $shoot): bool
+    {
+        if (! $shoot->id || ! $this->ledgerExists()) return false;
+        return $this->selectionCache[$shoot->id] ??= ShootListReadContext::current()?->deliveryReceipts($shoot)
+            ?->contains(fn ($row) => (json_decode($row->evidence, true)['operation_mode'] ?? null) === ShootMediaRelease::MODE)
+            ?? DB::table('shoot_delivery_receipts')->where('shoot_id', $shoot->id)
+                ->where('evidence->operation_mode', ShootMediaRelease::MODE)->exists();
+    }
 
     public function usesComponents(Shoot $shoot): bool
     {
@@ -287,9 +306,15 @@ class DeliveryPlanService
     /** Owning caller holds the short write transaction. This method has no external side effects. */
     public function commitSelection(Shoot $shoot, User $actor, array $intent): array
     {
-        if ($this->isReplay($shoot, $actor, $intent)) return ['file_ids' => [], 'service_ids' => [], 'already_applied' => true];
-        $intent = $this->validateSelection($shoot, $actor, $intent);
-        $plan = $this->plan($shoot, $actor);
+        $replay = ['file_ids' => [], 'service_ids' => [], 'already_applied' => true];
+        if (($intent['mode'] ?? null) === ShootMediaRelease::MODE) {
+            [$intent, $plan] = app(ShootMediaRelease::class)->prepare($shoot, $actor, $intent);
+            if (! $intent) return $replay;
+        } else {
+            if ($this->isReplay($shoot, $actor, $intent)) return $replay;
+            $intent = $this->validateSelection($shoot, $actor, $intent);
+            $plan = $this->plan($shoot, $actor);
+        }
         $ids = []; $services = []; $approvedComponents = [];
         foreach ($plan['components'] as $component) {
             if (! in_array($component['id'], $intent['component_ids'], true)) continue;
@@ -315,7 +340,8 @@ class DeliveryPlanService
                 'operation_key' => $intent['idempotency_key'], 'delivered_at' => now()]);
             if ($method === 'media') $ids = array_merge($ids, $component['file_ids']);
             $services[] = (int) $serviceId;
-            $approvedComponents[] = ['shoot_service_id' => (int) $serviceId, 'kind' => $component['kind'], 'method' => $method];
+            // A subset grants file access but does not complete the editor's lane.
+            if (empty($component['partial'])) $approvedComponents[] = ['shoot_service_id' => (int) $serviceId, 'kind' => $component['kind'], 'method' => $method];
         }
         $shoot->workflowLogs()->create(['user_id' => $actor->id, 'action' => 'delivery_components_approved', 'details' => $intent['reason'] ?: 'Reviewed component delivery',
             'metadata' => ['component_ids' => $intent['component_ids'], 'method' => $intent['mode'], 'operation_key' => $intent['idempotency_key'], 'plan_revision' => $intent['plan_revision']]]);

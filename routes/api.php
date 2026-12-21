@@ -753,6 +753,9 @@ Route::middleware(['auth:sanctum', 'role:admin,superadmin,editing_manager'])->pr
         Route::post('invoices/generate', [App\Http\Controllers\Admin\InvoiceController::class, 'generate']);
         Route::get('invoices/pending-approval', [App\Http\Controllers\Admin\InvoiceApprovalController::class, 'pending']);
         Route::get('invoices/review-queue', [App\Http\Controllers\Admin\InvoiceApprovalController::class, 'reviewQueue']);
+        Route::get('invoices/photographer-earnings', [App\Http\Controllers\PhotographerAccountingController::class, 'allEarnings']);
+        Route::post('invoices/photographer-payments', [App\Http\Controllers\PhotographerAccountingController::class, 'markPaid'])
+            ->middleware('permission:payments,mark-paid');
         // Wildcard routes
         Route::get('invoices/{invoice}/download', [InvoiceController::class, 'download']);
         Route::get('invoices/{invoice}/review-detail', [App\Http\Controllers\Admin\InvoiceApprovalController::class, 'reviewDetail']);
@@ -1030,6 +1033,8 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // Finalize a shoot (admin toggle triggers this)
     Route::get('/shoots/{shoot}/delivery-plan', [ShootPaymentsController::class, 'deliveryPlan']);
+    Route::get('/shoots/{shoot}/media-release', [\App\Http\Controllers\API\ShootMediaReleaseController::class, 'show']);
+    Route::post('/shoots/{shoot}/media-release', [\App\Http\Controllers\API\ShootMediaReleaseController::class, 'store']);
     Route::get('/shoots/{shoot}/mls-video', [\App\Http\Controllers\API\ShootMlsVideoController::class, 'show']);
     Route::patch('/shoots/{shoot}/mls-video', [\App\Http\Controllers\API\ShootMlsVideoController::class, 'update']);
     Route::patch('/shoots/{shoot}/auto-delivery', \App\Http\Controllers\API\ShootAutoDeliveryController::class);
@@ -1373,6 +1378,7 @@ Route::middleware(['auth:sanctum', 'role:salesRep'])->prefix('reports/sales')->g
 
 // Photographer invoice management
 Route::middleware(['auth:sanctum', 'role:photographer'])->prefix('photographer/invoices')->group(function () {
+    Route::get('earnings', [App\Http\Controllers\PhotographerAccountingController::class, 'earnings']);
     Route::get('{invoice}/edit', [App\Http\Controllers\PayoutInvoiceEditController::class, 'show']);
     Route::get('{invoice}/shoot-candidates', [App\Http\Controllers\PayoutInvoiceEditController::class, 'candidates']);
     Route::post('{invoice}/edit/items', [App\Http\Controllers\PayoutInvoiceEditController::class, 'store']);

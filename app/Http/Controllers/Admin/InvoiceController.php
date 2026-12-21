@@ -116,6 +116,10 @@ class InvoiceController extends Controller
 
     public function markPaid(Request $request, Invoice $invoice)
     {
+        if ($invoice->role === Invoice::ROLE_PHOTOGRAPHER) {
+            return app(\App\Http\Controllers\InvoiceController::class)->markPaid($request, $invoice);
+        }
+
         if (! $invoice->requiresPayment()) {
             return response()->json([
                 'message' => 'This complimentary receipt does not require payment.',

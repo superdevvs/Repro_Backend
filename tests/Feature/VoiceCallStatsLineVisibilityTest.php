@@ -74,6 +74,22 @@ class VoiceCallStatsLineVisibilityTest extends TestCase
         $this->createCall(self::LINE_B, $previous);
     }
 
+    public function test_line_picker_and_filter_are_limited_to_permitted_calls_even_with_formatted_numbers(): void
+    {
+        $this->hiddenOutbound->update(['from_phone' => '202.555.0102']);
+        $this->actingAs($this->staff, 'sanctum');
+        $url = '/api/voice/calls?include_lines=1&per_page=1';
+        $this->getJson($url.'&line=%2B12025550102')->assertOk()->assertJsonPath('total', 0)
+            ->assertJsonPath('lines', [['number' => self::LINE_A, 'label' => null]]);
+        $this->getJson($url.'&line=%2B12025550101')->assertOk()->assertJsonPath('total', 3)
+            ->assertJsonCount(1, 'data');
+        $this->actingAs(User::factory()->create(['role' => 'superadmin']), 'sanctum');
+        $this->getJson($url.'&line=%2B12025550102&search=absent')->assertOk()->assertJsonPath('total', 0)
+            ->assertJsonPath('lines.0.unanswered', 1)->assertJsonPath('lines.1.unanswered', 1);
+        $this->getJson($url.'&line=%2B12025550102&filter=unanswered')->assertOk()->assertJsonPath('total', 1);
+        $this->getJson($url.'&line=invalid')->assertUnprocessable();
+    }
+
     public function test_all_stats_cards_and_sparklines_match_the_call_list_visibility(): void
     {
         $this->actingAs($this->staff, 'sanctum');

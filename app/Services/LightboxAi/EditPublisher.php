@@ -30,6 +30,14 @@ class EditPublisher
             $file = ShootFile::findOrFail($edit->shoot_file_id);
             app(EditAccess::class)->members($actor, $file->shoot()->firstOrFail(), $file);
             if ($undo ? $edit->undone_at : $edit->published_at) return $edit;
+            if ($edit->source_kind === 'ordered') {
+                abort_if($undo, 409);
+                $orders = app(OrderedEdits::class);
+                $shoot = $file->shoot()->firstOrFail();
+                $orders->orders($actor, $shoot, $file, true);
+                $order = $orders->orderFor($edit, $actor, $shoot, $file);
+                abort_if($edit->status !== 'publishing' && ! $orders->available($order, $file), 409, 'This order already has a selected result.');
+            }
             if ($edit->status === 'publishing') {
                 abort_unless(($edit->phase === 'undoing') === $undo, 409, 'A gallery update is in progress.');
                 return $edit;
@@ -71,6 +79,10 @@ class EditPublisher
         app(EditAccess::class)->members($actor, $file->shoot()->firstOrFail(), $file);
         abort_unless((int) $file->content_version === $expected, 409, 'The gallery version changed during saving.');
         $metadata = ['origin' => 'ai', 'lightbox_edit_id' => $edit->id, 'lightbox_operation' => $undo ? 'undo' : 'publish'];
+        if ($edit->source_kind === 'ordered') {
+            $order = app(OrderedEdits::class)->orderFor($edit, $actor, $file->shoot()->firstOrFail(), $file);
+            $metadata['ordered_service_id'] = $order['id'];
+        }
         $temporary = false;
         if ($undo) {
             $previous = ShootFileVersion::where('published_file_id', $file->id)->where('version', $expected - 1)->firstOrFail();
@@ -120,6 +132,8 @@ class EditPublisher
         if (! $edit || ! $actor || ! $actor->isAccountEligibleForAuthentication() || (int) $edit->actor_id !== (int) $actor->id || (int) $edit->shoot_file_id !== (int) $source->id
             || $edit->status !== 'publishing' || (int) $source->content_version !== (int) $version->expected_version) return false;
         try {
+            if ($edit->source_kind === 'ordered' && ($version->target_file_id
+                || 'ordered-'.($version->metadata['ordered_service_id'] ?? '') !== $edit->quota_bucket)) return false;
             if ($version->metadata['lightbox_operation'] === 'undo') {
                 $prior = ShootFileVersion::find($edit->version_id);
                 app(EditAccess::class)->members($actor, $source->shoot()->firstOrFail(), $source);
@@ -147,7 +161,7 @@ class EditPublisher
                 'error' => $version->error ?: 'The gallery could not be updated.'];
         }
         $transitioned = LockedWrite::run(fn () => LightboxAiEdit::whereKey($id)->where('status', 'publishing')->where('phase', $undo ? 'undoing' : 'saving')->update($updates), 'lightbox.version.sync');
-        if ($transitioned && $version->status === 'published') {
+        if ($transitioned && $version->status === 'published' && empty($version->metadata['ordered_service_id'])) {
             event(new ShootGalleryChanged((int) $version->shoot_id));
         }
     }

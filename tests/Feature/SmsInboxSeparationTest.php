@@ -73,6 +73,20 @@ class SmsInboxSeparationTest extends TestCase
         $this->getJson('/api/messaging/sms/threads?line=%2B442079460123')->assertOk()->assertJsonPath('meta.total', 6);
     }
 
+    public function test_superadmin_sees_unanswered_counts_per_line_before_search_and_pagination(): void
+    {
+        Sanctum::actingAs($admin = User::factory()->create(['role' => 'superadmin']));
+        $first = $this->thread();
+        $this->message($first, 'Hello', 'INBOUND');
+        $this->message($this->thread(), 'Second', 'INBOUND', ['to_address' => '+12025550199']);
+        $this->message($first, 'Reminder', 'OUTBOUND');
+        $url = '/api/messaging/sms/threads?include_line_counts=1&filter=unanswered&per_page=1&line=%2B12025550100';
+        $this->getJson($url)->assertOk()->assertJsonPath('lines.0.unanswered', 1)->assertJsonPath('lines.1.unanswered', 1);
+        $this->message($first, 'Reply', 'OUTBOUND', ['send_source' => 'MANUAL', 'created_by' => $admin->id]);
+        $this->getJson($url.'&search=absent')->assertOk()->assertJsonPath('meta.total', 0)
+            ->assertJsonPath('lines.0.unanswered', 0)->assertJsonPath('lines.1.unanswered', 1);
+    }
+
     public function test_undated_legacy_text_without_a_latest_message_does_not_supply_a_line(): void
     {
         Sanctum::actingAs(User::factory()->create(['role' => 'admin']));

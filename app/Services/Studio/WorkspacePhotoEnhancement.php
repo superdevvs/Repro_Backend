@@ -34,6 +34,11 @@ class WorkspacePhotoEnhancement
             throw new StudioProviderException('The editing account changed while this job was running. Restore the original account to resume it.');
         }
         $state->put('photo-team', $fingerprint);
+        $checkpoints = $workspace->operation['providerState'] ?? [];
+        $originals = app(FotelloOriginals::class)->manifest([$item], $checkpoints, false);
+        if (($checkpoints['fotello-originals'] ?? []) !== $originals) {
+            $state->put('fotello-originals', $originals);
+        }
         $client = app()->makeWith(FotelloClient::class, ['configuration' => $credentials]);
         // Keep shoots distinct even when an administrator edits multiple shoots in one workspace.
         $listingKey = 'photo-listing-'.($item['shootId'] ?? 'uploads');
@@ -46,9 +51,9 @@ class WorkspacePhotoEnhancement
                 $state->put($key.'-upload', null);
             }
         }
-        $upload = $this->uploadSlot($state, $key.'-upload', fn () => $client->createUpload(['filename' => $key.'.jpg', 'listingId' => $listing['id']]));
+        $upload = $this->uploadSlot($state, $key.'-upload', fn () => $client->createUpload(['filename' => $originals[$item['id']]['filename']]));
         if (! $state->get($key.'-uploaded')) {
-            $client->uploadBytes($upload, $source);
+            $client->uploadBytes($upload, app(WorkspaceMediaService::class)->originalBytes($item));
             $state->put($key.'-uploaded', true);
         }
         $shotType = $state->get($key.'-scene');

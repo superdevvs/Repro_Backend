@@ -35,8 +35,24 @@ class EditRequests
     {
         [$members, $canonical, $signature, $parent] = $this->source($actor, $shoot, $file, $input);
         $scene = $this->scenes->catalog($actor, $shoot, $canonical, $members, $signature, $parent);
-        $period = $this->allowance->period($actor);
-        $tools = $this->tools->catalog($scene, $this->allowance->balances($actor, $period));
+        $ordered = $this->access->kind($canonical) === 'ordered';
+        $period = $ordered ? ['plan' => 'ordered'] : $this->allowance->period($actor);
+        if ($ordered) {
+            $orders = app(OrderedEdits::class);
+            $balances = array_fill_keys(array_keys(config('lightbox-ai.tools')), [
+                'remaining' => 0, 'limit' => 0, 'resets_at' => null, 'unlimited' => false,
+            ]);
+            $booked = $orders->orders($actor, $shoot, $canonical);
+            foreach ($booked as $order) {
+                $id = $order['tool'];
+                $balances[$id]['remaining'] += $orders->available($order, $canonical);
+                $balances[$id]['limit'] += $order['limit'];
+                $balances[$id]['order_label'] = implode(' · ', array_filter([$order['unit'], $order['name']]));
+            }
+            $tools = array_values(array_filter($this->tools->catalog($scene, $balances), fn ($t) => isset($t['order_label'])));
+        } else {
+            $tools = $this->tools->catalog($scene, $this->allowance->balances($actor, $period));
+        }
         $enabled = collect($tools)->where('enabled', true)->pluck('id')->all();
         $scene['suggestions'] = array_slice(array_values(array_intersect($scene['tools'], $enabled)), 0, 2);
         $version = (int) ($canonical->content_version ?? 1);
@@ -44,13 +60,14 @@ class EditRequests
         [$width, $height] = app(EditPublisher::class)->dimensions($canonical);
         $jobs = LightboxAiEdit::where('actor_id', $actor->id)->where('shoot_id', $shoot->id)
             ->where('shoot_file_id', $canonical->id)->where('source_kind', $kind)
+            ->when($ordered, fn ($query) => $query->whereIn('quota_bucket', array_column($booked ?? [], 'bucket')))
             ->whereNull('private_bytes_deleted_at')->where('status', '!=', 'expired')
             ->latest('id')->limit(100)->get()
             ->filter(fn ($job) => $job->source_ids === $members->pluck('id')->all() && ! $job->expired());
 
         return ['source' => ['kind' => $kind, 'version' => $version, 'signature' => $signature,
                 'width' => $width, 'height' => $height],
-            'destination' => $kind === 'raw' ? 'versions' : 'gallery', 'scene' => $scene,
+            'destination' => $ordered ? 'review' : ($kind === 'raw' ? 'versions' : 'gallery'), 'scene' => $scene,
             'billing' => GenerationBilling::offer($actor, $period['plan'] === 'free'), 'tools' => $tools,
             'jobs' => $jobs->map(fn ($job) => EditPresentation::job($job, $version))->values()->all()];
     }
@@ -77,10 +94,15 @@ class EditRequests
         $identityForRecipe = static fn (string $recipe): string => hash('sha256', json_encode([
             $actor->id, $shoot->id, $canonical->id, $signature, $parent?->id, $tool, $recipe, $options,
         ], JSON_THROW_ON_ERROR));
+        if ($this->access->kind($canonical) === 'ordered') {
+            $base = $identityForRecipe;
+            $identityForRecipe = static fn (string $recipe): string => hash('sha256', 'ordered:'.$base($recipe));
+        }
         $identity = $identityForRecipe($definition['recipe_version']);
         $key = strtolower($input['idempotency_key']);
         $fingerprintForRecipe = static fn (string $recipe): string => hash('sha256', $identityForRecipe($recipe).(int) $variation);
         if ($known = $this->requested($actor, $key, $fingerprintForRecipe)) {
+            if ($known->source_kind === 'ordered') $this->access->authorizeJob($actor, $shoot, $canonical, $known);
             return $known;
         }
         if (isset($options['auto_mask'])) {
@@ -103,6 +125,7 @@ class EditRequests
             $actor = User::whereKey($actor->id)->lockForUpdate()->firstOrFail();
             abort_unless($actor->isAccountEligibleForAuthentication(), 403);
             if ($known = $this->requested($actor, $key, $fingerprintForRecipe)) {
+                if ($known->source_kind === 'ordered') $this->access->authorizeJob($actor, $shoot->fresh(), $file, $known);
                 return $known;
             }
             // Recheck every exposure and the selected private parent after serializing the reservation.
@@ -113,6 +136,7 @@ class EditRequests
                 ->whereIn('status', [...LightboxAiEdit::ACTIVE, 'ready', 'publishing', 'published'])
                 ->where(fn ($q) => $q->where('status', '!=', 'ready')->orWhereNull('expires_at')->orWhere('expires_at', '>', now()))
                 ->latest('id')->first();
+            if ($existing?->source_kind === 'ordered') $this->access->authorizeJob($actor, $shoot->fresh(), $canonical, $existing);
             if (! $existing) {
                 if (isset($options['auto_mask'])) {
                     $retained = DB::table('lightbox_area_selections')->where('token', $options['auto_mask'])->where('state', 'ready')
@@ -123,10 +147,15 @@ class EditRequests
                     409, 'A previous request for this edit is still being checked.');
                 abort_unless($this->tools->available($tool, $definition, $this->providers->stored(), $scene['scene']), 503, 'This edit is currently unavailable.');
                 abort_unless(in_array($tool, $scene['tools'] ?? [], true), 422, 'This edit is unavailable for this scene.');
-                $period = $this->allowance->period($actor);
-                $balance = $this->allowance->balances($actor, $period)[$tool];
-                if (! $balance['unlimited'] && $balance['remaining'] < 1) {
-                    throw GenerationBilling::exhausted($actor, $period['plan'] === 'free', $tool, 'No previews remaining for this edit.', 429);
+                if ($this->access->kind($canonical) === 'ordered') {
+                    $bucket = app(OrderedEdits::class)->reserve($actor, $shoot->fresh(), $canonical, $tool);
+                } else {
+                    $period = $this->allowance->period($actor);
+                    $balance = $this->allowance->balances($actor, $period)[$tool];
+                    if (! $balance['unlimited'] && $balance['remaining'] < 1) {
+                        throw GenerationBilling::exhausted($actor, $period['plan'] === 'free', $tool, 'No previews remaining for this edit.', 429);
+                    }
+                    $bucket = $this->allowance->reservationBucket($period, $balance);
                 }
                 $lineage = $parent?->lineage ?? data_get($canonical->ai_editing_metadata, 'lineage', []);
                 $treatment = ShootFile::normalizeTreatment($canonical->treatment);
@@ -137,7 +166,7 @@ class EditRequests
                     'source_version' => $version, 'source_signature' => $signature, 'source_ids' => $members->pluck('id')->all(),
                     'parent_id' => $parent?->id, 'tool' => $tool, 'options' => $options,
                     'lineage' => array_values(array_unique([...$lineage, $tool])), 'recipe_version' => $definition['recipe_version'],
-                    'identity_key' => $identity, 'quota_bucket' => $this->allowance->reservationBucket($period, $balance), 'quota_state' => 'reserved',
+                    'identity_key' => $identity, 'quota_bucket' => $bucket, 'quota_state' => 'reserved',
                     'status' => 'queued', 'phase' => 'queued', 'provider_state' => $tool === 'green-grass' && ! isset($options['auto_mask']) && empty($options['regions'])
                         ? ['shared_lawn_selection' => true] : [],
                 ]);

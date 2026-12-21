@@ -680,6 +680,7 @@ class ShootAuthorizationSupport
     public function canManageFileVisibility(Shoot $shoot, ShootFile $file, ?User $user, ?bool $customerCuration = null): bool
     {
         if ((int) $file->shoot_id !== (int) $shoot->id) return false;
+        if ($this->isClientUser($user) && ! app(ShootClientReleaseAccessService::class)->allowsClientPreview($shoot, $file)) return false;
         if ($this->hasRole($user, ['photographer', 'editor']) && $this->canInteractWithShootMediaFile($shoot, $file, $user)) return true;
         if ($this->isCustomerMediaCurator($user)) {
             return ($customerCuration ?? $this->canManageCustomerMediaCuration($shoot, $user)) && $this->isCustomerCuratableFile($file);
@@ -691,6 +692,7 @@ class ShootAuthorizationSupport
     public function canSetFileHero(Shoot $shoot, ShootFile $file, ?User $user, ?bool $customerCuration = null): bool
     {
         if ((int) $file->shoot_id !== (int) $shoot->id) return false;
+        if ($this->isClientUser($user) && ! app(ShootClientReleaseAccessService::class)->allowsClientPreview($shoot, $file)) return false;
         if ($this->hasRole($user, ['photographer', 'editor']) && $this->canInteractWithShootMediaFile($shoot, $file, $user)) return true;
         if ($this->isCustomerMediaCurator($user)) {
             return ($customerCuration ?? $this->canManageCustomerMediaCuration($shoot, $user)) && $this->isClientHeroEligibleFile($file);
@@ -720,7 +722,8 @@ class ShootAuthorizationSupport
         }
 
         if ($this->isClientUser($user)) {
-            return $this->isClientManageableEditedFile($file);
+            return $this->isClientManageableEditedFile($file)
+                && app(ShootClientReleaseAccessService::class)->allowsClientPreview($shoot, $file);
         }
         if ($file->isClientHidden() && $this->withholdsClientHiddenMedia($user)) {
             return false;

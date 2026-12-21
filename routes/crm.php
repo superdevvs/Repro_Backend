@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\API\Crm\CrmContactController;
 use App\Http\Controllers\API\Crm\CrmImportController;
+use App\Http\Controllers\API\Crm\CrmListController;
 use App\Http\Controllers\API\Crm\CrmMetaController;
 use App\Http\Controllers\API\Crm\CrmNoteController;
 use App\Http\Controllers\API\Crm\CrmPipelineController;
@@ -25,6 +26,9 @@ Route::middleware(['auth:sanctum', 'crm.enabled', 'permission:crm-contacts,view'
         Route::get('pipeline', [CrmPipelineController::class, 'board'])->name('pipeline');
         Route::get('client-pool', [CrmPipelineController::class, 'clientPool'])->name('client-pool');
 
+        Route::get('lists', [CrmListController::class, 'index'])->name('lists.index');
+        Route::post('lists', [CrmListController::class, 'store'])->name('lists.store');
+        Route::post('lists/{list}', [CrmListController::class, 'change'])->whereNumber('list')->name('lists.change');
         Route::get('contacts', [CrmContactController::class, 'index'])->name('contacts.index');
         Route::get('contacts/stats', [CrmMetaController::class, 'contactStats'])->name('contacts.stats');
         Route::post('contacts', [CrmContactController::class, 'store'])->name('contacts.store');

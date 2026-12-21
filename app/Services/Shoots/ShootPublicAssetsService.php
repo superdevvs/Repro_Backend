@@ -502,7 +502,7 @@ class ShootPublicAssetsService
             }
             $previewCandidates = $files->filter(fn (ShootFile $file) => app(ShootAuthorizationSupport::class)->isClientHeroEligibleFile($file));
             $heroKey = $this->normalizedProfileMediaKey($shoot->hero_image);
-            $heroBlocked = $heroKey && $files->contains(fn (ShootFile $file) => ! $previewCandidates->contains('id', $file->id)
+            $heroBlocked = $heroKey && $shoot->files->contains(fn (ShootFile $file) => ! $previewCandidates->contains('id', $file->id)
                 && collect([$file->path, $file->storage_path, $file->url, data_get($file->metadata, 'original_url'), $file->web_path, $file->thumbnail_path, $file->placeholder_path,
                     $file->watermarked_storage_path, $file->watermarked_web_path, $file->watermarked_thumbnail_path, $file->watermarked_placeholder_path,
                     ...((array) data_get($file->metadata, 'preview_images', []))])
@@ -721,10 +721,7 @@ class ShootPublicAssetsService
             ? $this->paymentStatusSupport->reconcileStripePaymentState($shoot, ['files', 'client', 'payments'])
             : $shoot->loadMissing(['files', 'client', 'payments']);
         $files = $shoot->files;
-        // Match the archive/share-link delivery set: completed + verified together.
-        // Preferring verified alone dropped completed-but-unverified files (often
-        // unassigned extras / late edits) from the public tour while ZIP/share
-        // links still included them.
+        // Keep legacy previews but respect any explicit file selection and ordered Studio drafts.
         $chosen = $files->whereIn('workflow_stage', [
             ShootFile::STAGE_COMPLETED,
             ShootFile::STAGE_VERIFIED,
@@ -761,6 +758,7 @@ class ShootPublicAssetsService
             // Archive and share-link builders already reject these; the tour used to
             // ignore is_hidden, so a client hide still left the image in the embed.
             if ($file->is_hidden || $file->isBlockedFromDelivery() || $file->isIguideOfflinePackage()
+                || ! $this->shootClientReleaseAccessService->allowsClientPreview($shoot, $file)
                 || strtolower((string) $file->media_type) === 'raw') {
                 continue;
             }
@@ -1321,7 +1319,8 @@ class ShootPublicAssetsService
 
         $out = [];
         foreach ($files as $file) {
-            if ($file->is_hidden || $file->isBlockedFromDelivery()) continue;
+            if ($file->is_hidden || $file->isBlockedFromDelivery()
+                || ! $this->shootClientReleaseAccessService->allowsClientPreview($shoot, $file)) continue;
             $meta = is_array($file->metadata) ? $file->metadata : [];
             $hasPreviewImages = !empty($meta['preview_images']) && is_array($meta['preview_images']);
             if (!$file->web_path && !$file->thumbnail_path && !$hasPreviewImages) {

@@ -18,4 +18,5 @@ Route::get('campaigns', [CrmMarketingController::class, 'campaigns'])->name('cam
 Route::post('campaigns', [CrmMarketingController::class, 'storeCampaign'])->name('campaigns.store');
 Route::get('campaigns/{campaign}', [CrmMarketingController::class, 'campaign'])->whereNumber('campaign')->name('campaigns.show');
 Route::patch('campaigns/{campaign}', [CrmMarketingController::class, 'updateCampaign'])->whereNumber('campaign')->name('campaigns.update');
+Route::post('campaigns/{campaign}/test-copy', [CrmMarketingController::class, 'testCopy'])->whereNumber('campaign')->middleware('throttle:5,1,crm-test:')->name('campaigns.test-copy');
 Route::post('campaigns/{campaign}/{action}', [CrmMarketingController::class, 'campaignAction'])->whereNumber('campaign')->whereIn('action', ['submit', 'approve', 'send-back', 'schedule'])->name('campaigns.action');

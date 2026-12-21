@@ -26,6 +26,8 @@ class CrmContactController extends CrmController
     {
         $filters = $request->validate([
             'search' => ['nullable', 'string', 'max:120'],
+            'group' => ['nullable', 'in:prospects,clients'],
+            'list_id' => ['nullable', 'integer', 'min:1'],
             'stage' => ['nullable', Rule::in(CrmContact::STAGES)],
             'rep_id' => ['nullable'],
             'segment' => ['nullable', Rule::in(CrmContact::SEGMENTS)],
@@ -39,6 +41,12 @@ class CrmContactController extends CrmController
         ]);
 
         $query = self::filtered(CrmContact::query(), $filters);
+        \App\Services\Crm\CrmContactLists::group($query, $filters['group'] ?? null);
+        if (! empty($filters['list_id'])) {
+            $lists = app(\App\Services\Crm\CrmContactLists::class);
+            $list = $lists->get($this->actor($request), $filters['list_id']);
+            $query->whereIn('id', $lists->members($list->id));
+        }
         $sort = $filters['sort'] ?? 'recent';
         $query->when($sort === 'name', fn ($q) => $q->orderBy('name'))
             ->when($sort === 'stage_changed', fn ($q) => $q->orderByDesc('stage_changed_at'))

@@ -27,4 +27,19 @@ class VoiceCallFilterTest extends TestCase
         VoiceCall::query()->create(['direction' => 'OUTBOUND', 'status' => 'missed', 'disposition' => 'missed', 'ended_at' => now()]);
         $this->getJson('/api/voice/calls?filter=missed')->assertOk()->assertJsonPath('total', 1)->assertJsonPath('data.0.id', $missed->id);
     }
+
+    public function test_unanswered_counts_only_ended_inbound_calls_on_the_business_side_of_each_call(): void
+    {
+        $this->actingAs(User::factory()->create(['role' => 'superadmin']), 'sanctum');
+        $base = ['direction' => 'INBOUND', 'from_phone' => '+12025550099', 'to_phone' => '(202) 555-0100', 'status' => 'completed'];
+        $missed = VoiceCall::create($base + ['ended_at' => now()]);
+        VoiceCall::create(['status' => 'ringing'] + $base);
+        VoiceCall::create(['status' => 'missed'] + $base);
+        VoiceCall::create($base + ['ended_at' => now(), 'answered_at' => now()->subMinute()]);
+        VoiceCall::create(['direction' => 'OUTBOUND', 'from_phone' => '+12025550100', 'to_phone' => '+12025550099', 'ended_at' => now()] + $base);
+        $url = '/api/voice/calls?include_lines=1&line=%2B12025550100';
+        $this->getJson($url)->assertOk()->assertJsonPath('total', 5)->assertJsonCount(1, 'lines')
+            ->assertJsonPath('lines.0.number', '+12025550100')->assertJsonPath('lines.0.unanswered', 1);
+        $this->getJson($url.'&filter=unanswered')->assertOk()->assertJsonPath('total', 1)->assertJsonPath('data.0.id', $missed->id);
+    }
 }

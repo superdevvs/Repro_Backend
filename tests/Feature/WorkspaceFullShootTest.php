@@ -82,6 +82,12 @@ class WorkspaceFullShootTest extends TestCase
     public function test_original_exposures_are_merged_per_stack_and_return_to_edited_without_duplicate_jobs(): void
     {
         $workspace = $this->workspace();
+        $media = $workspace->media;
+        $media[0]['name'] = 'Renamed.CR3';
+        $media[1]['name'] = 'Another.CR3';
+        ShootFile::findOrFail($media[0]['fileId'])->update(['filename' => 'Renamed.CR3', 'metadata' => ['intake_filename' => 'exposure-1.CR3']]);
+        ShootFile::findOrFail($media[1]['fileId'])->update(['filename' => 'Another.CR3', 'stored_filename' => 'TODO_68abcdef123450_12345678_exposure-2.CR3']);
+        $workspace->update(['media' => $media]);
         $config = $workspace->config;
         $config['adjustments']['cloud_style'] = 'clear_fade';
         $config['adjustments']['custom_style_id'] = 'saved-style';
@@ -105,6 +111,12 @@ class WorkspaceFullShootTest extends TestCase
         $workspace->refresh();
         $this->assertSame('completed', $workspace->status);
         $this->assertCount(2, $workspace->outputs);
+        $receipt = collect($workspace->operation['providerState'])->first(fn ($row) => ($row['id'] ?? null) === 'enhance-1');
+        $this->assertSame('listing', $receipt['listingId']);
+        $this->assertSame('exposure-1.CR3', $receipt['sources'][0]['filename']);
+        $this->assertSame('exposure-1.CR3', $receipt['sources'][0]['uploadId']);
+        $this->assertSame($media[0]['fileId'], $receipt['sources'][0]['fileId']);
+        $this->assertSame($workspace->outputs[0]['id'], $receipt['outputKey']);
         $this->assertCount(5, $workspace->outputs[0]['sourceFileIds']);
         $files = ShootFile::where('shoot_id', $workspace->shoot_id)->where('is_ai_edited', true)->get();
         $this->assertCount(2, $files);
@@ -195,6 +207,58 @@ class WorkspaceFullShootTest extends TestCase
         ShootFile::find($workspace->media[0]['fileId'])->update(['bracket_group' => 2]);
         $this->expectException(StudioProviderException::class);
         $this->expectExceptionMessage('stacks changed');
+        app(WorkspaceFullShoot::class)->run($workspace, 'operation-1');
+    }
+
+    public function test_missing_source_in_last_group_blocks_the_first_listing(): void
+    {
+        $workspace = $this->workspace();
+        $id = $workspace->media[5]['fileId'];
+        Storage::disk('public')->delete(ShootFile::findOrFail($id)->path);
+        $this->mock(FotelloClient::class)->shouldNotReceive('createListing');
+        $this->expectException(StudioProviderException::class);
+        $this->expectExceptionMessage("file #{$id} (single.jpg) is missing");
+        app(WorkspaceFullShoot::class)->run($workspace, 'operation-1');
+    }
+
+    public function test_intake_metadata_survives_display_rename_and_repeated_names_never_collapse_file_ids(): void
+    {
+        $user = User::factory()->create(['role' => 'admin']);
+        $shoot = Shoot::factory()->create();
+        $first = app(\App\Services\ShootMediaStorageService::class)->uploadToTodo(
+            $shoot, \Illuminate\Http\UploadedFile::fake()->image('North Room.JPG'), $user->id);
+        $first->update(['filename' => 'Renamed.JPG']);
+        $this->assertSame('North Room.JPG', $first->fresh()->metadata['intake_filename']);
+        $second = app(\App\Services\ShootMediaStorageService::class)->uploadToTodo(
+            $shoot, \Illuminate\Http\UploadedFile::fake()->image('North Room.JPG'), $user->id);
+        $items = [['id' => 'left', 'fileId' => $first->id], ['id' => 'right', 'fileId' => $second->id]];
+        $manifest = app(\App\Services\Studio\FotelloOriginals::class)->manifest($items, [], true);
+        $this->assertSame(['North Room.JPG', 'North Room.JPG'], array_column($manifest, 'filename'));
+        $this->assertNotSame($manifest['left']['fileId'], $manifest['right']['fileId']);
+        $first->increment('content_version');
+        $this->expectException(StudioProviderException::class);
+        $this->expectExceptionMessage('changed during editing');
+        app(\App\Services\Studio\FotelloOriginals::class)->manifest($items, ['fotello-originals' => $manifest], true);
+    }
+
+    public function test_unknown_intake_name_cannot_fall_back_to_a_renamed_photo(): void
+    {
+        $workspace = $this->workspace();
+        $id = $workspace->media[0]['fileId'];
+        ShootFile::findOrFail($id)->update(['filename' => 'Edited.CR3', 'stored_filename' => 'opaque.CR3']);
+        $this->expectException(StudioProviderException::class);
+        $this->expectExceptionMessage("intake filename for file #{$id}");
+        app(WorkspaceFullShoot::class)->run($workspace, 'operation-1');
+    }
+
+    public function test_local_merge_is_never_used_in_place_of_an_original_exposure(): void
+    {
+        $workspace = $this->workspace();
+        $media = $workspace->media;
+        $media[0]['stackFileIds'] = array_column(array_slice($media, 0, 5), 'fileId');
+        $workspace->update(['media' => $media]);
+        $this->expectException(StudioProviderException::class);
+        $this->expectExceptionMessage('A local HDR preview cannot be sent');
         app(WorkspaceFullShoot::class)->run($workspace, 'operation-1');
     }
 

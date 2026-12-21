@@ -21,7 +21,7 @@ class EditPresentation
                 'needs_regions' => $edit->status === 'failed' && ($edit->provider_state['needs_regions'] ?? false) === true,
                 'current_version' => $currentVersion, 'can_undo' => $versionMatches,
                 'has_preview' => $edit->usable() && filled($edit->preview_path),
-                'has_download' => $edit->usable() && (filled($edit->result_path) || $edit->tool === 'sky-replacement'),
+                'has_download' => $edit->source_kind !== 'ordered' && $edit->usable() && (filled($edit->result_path) || $edit->tool === 'sky-replacement'),
                 'has_original' => $edit->usable() && $original && Storage::disk(LightboxAiEdit::DISK)->exists($original)];
     }
 }

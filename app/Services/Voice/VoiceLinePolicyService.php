@@ -8,6 +8,7 @@ use App\Models\VoiceCall;
 use App\Models\VoiceCallEvent;
 use App\Models\VoiceLinePolicy;
 use App\Services\Messaging\AiSms\SmsContextResolverService;
+use App\Services\Messaging\SmsInboxPolicy;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
@@ -15,6 +16,35 @@ use Illuminate\Support\Facades\Storage;
 
 class VoiceLinePolicyService
 {
+    public const UNANSWERED = "UPPER(direction) = 'INBOUND' AND ended_at IS NOT NULL AND answered_at IS NULL";
+
+    public function businessLineSql(): string
+    {
+        $business = "CASE UPPER(direction) WHEN 'INBOUND' THEN to_phone WHEN 'OUTBOUND' THEN from_phone END";
+
+        return app(SmsInboxPolicy::class)->phoneSql("({$business})");
+    }
+
+    /** Build the picker from the same authorized calls as the list, before any page or search limits. */
+    public function lineOptions(Builder $visibleCalls, User $user): array
+    {
+        $counts = $user->role === 'superadmin' || in_array('superadmin', $user->secondary_roles ?? [], true);
+        $business = $this->businessLineSql();
+        $lines = (clone $visibleCalls)->withoutEagerLoads()->reorder()->selectRaw("{$business} AS business")
+            ->groupBy('business');
+        if ($counts) {
+            $lines->selectRaw('SUM(CASE WHEN '.self::UNANSWERED.' THEN 1 ELSE 0 END) AS unanswered');
+        }
+        $totals = [];
+        foreach ($lines->toBase()->get() as $line) {
+            if (preg_match('/^[0-9]{11,15}$/D', (string) $line->business)) {
+                $totals['+'.$line->business] = $counts ? (int) $line->unanswered : null;
+            }
+        }
+
+        return app(SmsInboxPolicy::class)->describeLines($totals);
+    }
+
     public function forNumber(string $phone): ?VoiceLinePolicy
     {
         return VoiceLinePolicy::where('phone_number', app(SmsContextResolverService::class)->normalize($phone))->first();
@@ -115,7 +145,7 @@ class VoiceLinePolicyService
             || ! app(VoiceBrowserSessionService::class)->canOperate($user) || ! $this->recipients($p)->contains('id', $user->id));
         foreach ($denied as $policy) {
             $digits = ltrim($policy->phone_number, '+');
-            $normalize = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(%s, ''), '+', ''), '-', ''), ' ', ''), '(', ''), ')', '')";
+            $normalize = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(%s, ''), '+', ''), '-', ''), ' ', ''), '(', ''), ')', ''), '.', '')";
             $query->whereRaw('('.sprintf($normalize, 'to_phone').' NOT IN (?, ?) OR UPPER(direction) = ?) AND ('.sprintf($normalize, 'from_phone').' NOT IN (?, ?) OR UPPER(direction) = ?)',
                 [$digits, substr($digits, 1), 'OUTBOUND', $digits, substr($digits, 1), 'INBOUND']);
         }

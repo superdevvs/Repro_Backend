@@ -194,13 +194,34 @@ class SmsInboxPolicy
             ->orderByDesc('messages.created_at')->orderByDesc('messages.id')->limit(1);
     }
 
-    /** @return list<array{number: string, label: ?string}> */
-    public function lineOptions(Builder $visibleThreads): array
+    /** @return list<array{number: string, label: ?string, unanswered?: int}> */
+    public function lineOptions(Builder $visibleThreads, bool $counts = false): array
     {
         $latest = $this->latestVisibleText()->selectRaw(self::BUSINESS_ADDRESS);
-        $numbers = (clone $visibleThreads)->withoutEagerLoads()->reorder()->selectSub($latest, 'business')
-            ->distinct()->toBase()->pluck('business')
-            ->map(fn ($address) => $this->normalizeLine((string) $address))->filter()->unique()->sort()->values();
+        $visible = (clone $visibleThreads)->withoutEagerLoads()->reorder()->selectSub($latest, 'business');
+        if (! $counts) {
+            $numbers = $visible->distinct()->toBase()->pluck('business')
+                ->map(fn ($address) => $this->normalizeLine((string) $address))->filter()->unique();
+
+            return $this->describeLines($numbers->mapWithKeys(fn ($number) => [$number => null])->all());
+        }
+
+        $totals = [];
+        $visible->addSelect('message_threads.sms_needs_reply');
+        foreach (DB::query()->fromSub($visible, 'visible_threads')->groupBy('business')
+            ->selectRaw('business, SUM(CASE WHEN sms_needs_reply THEN 1 ELSE 0 END) AS unanswered')->get() as $row) {
+            if ($line = $this->normalizeLine((string) $row->business)) {
+                $totals[$line] = ($totals[$line] ?? 0) + (int) $row->unanswered;
+            }
+        }
+
+        return $this->describeLines($totals);
+    }
+
+    /** @param array<string, int|null> $totals Visible business numbers and optional unanswered counts. */
+    public function describeLines(array $totals): array
+    {
+        $numbers = collect(array_keys($totals))->sort()->values();
         if ($numbers->isEmpty()) {
             return [];
         }
@@ -211,7 +232,8 @@ class SmsInboxPolicy
             ->whereIn(DB::raw($digits), $numbers->map(fn ($number) => substr($number, 1)))
             ->orderBy('is_default')->orderBy('id')->selectRaw("{$digits} as digits, label")->toBase()->pluck('label', 'digits');
 
-        return $numbers->map(fn ($number) => ['number' => $number, 'label' => $labels->get(substr($number, 1))])->all();
+        return $numbers->map(fn ($number) => ['number' => $number, 'label' => $labels->get(substr($number, 1))]
+            + ($totals[$number] === null ? [] : ['unanswered' => $totals[$number]]))->all();
     }
 
     public function filterLatestText(Builder $threads, ?string $line, bool $incoming = false): Builder
@@ -362,14 +384,16 @@ class SmsInboxPolicy
         return strlen($digits) >= 11 && strlen($digits) <= 15 ? $digits : null;
     }
 
-    private function phoneSql(string $column): string
+    public function phoneSql(string $column): string
     {
         $digits = $column;
         foreach (['+', ' ', '(', ')', '.', '-'] as $separator) {
             $digits = "REPLACE({$digits}, '{$separator}', '')";
         }
 
-        return "(CASE WHEN LENGTH({$digits}) = 10 THEN '1' || {$digits} ELSE {$digits} END)";
+        $national = DB::connection()->getDriverName() === 'mysql' ? "CONCAT('1', {$digits})" : "'1' || {$digits}";
+
+        return "(CASE WHEN LENGTH({$digits}) = 10 THEN {$national} ELSE {$digits} END)";
     }
 
     /** One-time migration/recovery helper; no message bodies or unread receipts are rewritten. */

@@ -170,6 +170,8 @@ class CrmMarketingController extends CrmController
             'body_html' => ['sometimes', 'string', 'max:50000'],
             'image_url' => ['nullable', 'string', 'max:500', 'regex:#^(https?://|/storage/)#'],
             'audience' => ['sometimes', 'array'],
+            'audience.list_id' => ['sometimes', 'required', 'integer', 'min:1'],
+            'audience.list_group' => ['nullable', 'in:prospects,clients'],
             'audience.segment' => ['nullable', 'string'],
             'audience.client_type' => ['nullable', 'string'],
             'audience.stage' => ['nullable', 'string'],
@@ -178,6 +180,14 @@ class CrmMarketingController extends CrmController
             'audience.contact_ids' => ['nullable', 'array', 'max:2000'],
             'audience.contact_ids.*' => ['integer'],
         ];
+    }
+
+    public function testCopy(Request $request, CrmCampaign $campaign): JsonResponse
+    {
+        $this->assertCanSee($request, $campaign);
+        abort_if($request->attributes->get('is_impersonating'), 403);
+        $input = $request->validate(['key' => 'required|uuid']);
+        return response()->json(['status' => $this->campaigns->testCopy($campaign, $this->actor($request), $input['key'])]);
     }
 
     public function storeCampaign(Request $request): JsonResponse
@@ -226,7 +236,7 @@ class CrmMarketingController extends CrmController
             'status' => $c->status,
             'owner' => $this->presenter()->user($c->owner_id),
             'subject' => $c->subject,
-            'audience' => $c->audience ?? [],
+            'audience' => array_diff_key($c->audience ?? [], ['list_snapshot' => true]),
             'submitted_at' => $c->submitted_at?->toIso8601String(),
             'scheduled_at' => $c->scheduled_at?->toIso8601String(),
             'sent_at' => $c->sent_at?->toIso8601String(),

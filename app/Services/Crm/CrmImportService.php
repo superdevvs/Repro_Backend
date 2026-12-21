@@ -166,29 +166,45 @@ class CrmImportService
 
         $preview = $this->preview($parsed, $mapping, $options);
         $created = 0;
+        $listId = $options['list_id'] ?? null;
+        $lists = app(CrmContactLists::class);
+        if ($listId) $lists->get($actor, $listId);
+        $added = 0;
         $skipped = 0;
         $allowName = array_flip(array_map('intval', $options['allow_name_rows'] ?? []));
 
         foreach ($preview['rows'] as $row) {
             if ($row['status'] !== 'ready') {
+                // Only confirmed exact matches visible to this user. Never link on a name alone.
+                if ($listId && ! empty($options['include_matches']) && $row['status'] === 'duplicate' && isset($row['match']['contact_id'])) {
+                    $existing = CrmContact::query()->find($row['match']['contact_id']);
+                    $email = CrmNormalizer::email($row['data']['email'] ?? null);
+                    $phone = CrmNormalizer::phone($row['data']['phone'] ?? null);
+                    if ($existing && ($email || $phone) && (! $email || $existing->email_normalized === $email)
+                        && (! $phone || $existing->phone_digits === $phone)) {
+                        $added += $lists->add($listId, [$existing->id]);
+                    }
+                }
                 $skipped++;
 
                 continue;
             }
             try {
-                $this->contacts->create($row['data'], $actor, [
+                $contact = $this->contacts->create($row['data'], $actor, [
                     'source' => 'import',
                     'origin' => 'import',
                     'assigned_rep_id' => $owner,
                     'confirm_different_person' => $isAdmin && isset($allowName[$row['row']]),
                 ]);
+                if ($listId) $added += $lists->add($listId, [$contact->id]);
                 $created++;
             } catch (CrmDuplicateException) {
                 $skipped++;
             }
         }
 
-        return ['created' => $created, 'skipped' => $skipped, 'counts' => $preview['counts']];
+        return ['created' => $created, 'skipped' => $skipped, 'counts' => $preview['counts']]
+            + ($listId ? ['list_id' => $listId, 'added' => $added] : []);
     }
 
     private function rowData(array $cells, array $mapping, array $options): array

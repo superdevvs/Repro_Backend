@@ -37,6 +37,11 @@ class WorkspaceFullShoot
                 throw new StudioProviderException('An HDR stack contains more than seven exposures. Correct the shoot stacks before sending to editing.');
             }
         }
+        $checkpoints = $workspace->operation['providerState'] ?? [];
+        $originals = app(FotelloOriginals::class)->manifest($workspace->media, $checkpoints, true);
+        if (($checkpoints['fotello-originals'] ?? []) !== $originals) {
+            $state->put('fotello-originals', $originals);
+        }
         $state->put('full-shoot-groups', $groups);
         $client = app()->makeWith(FotelloClient::class, ['configuration' => $credentials]);
         $items = collect($workspace->media)->keyBy('id');
@@ -87,7 +92,7 @@ class WorkspaceFullShoot
                     // Generic uploads are HDR inputs. Registering them as listing photos
                     // also creates gallery entries for the unrenderable RAW exposures.
                     $upload = $this->photos->uploadSlot($state, $uploadKey, fn () => $client->createUpload([
-                        'filename' => basename($items[$id]['name']),
+                        'filename' => $originals[$id]['filename'],
                     ]));
                     if (! $state->get($uploadKey.'-sent')) {
                         $client->uploadBytes($upload, $this->media->originalBytes($items[$id]));
@@ -103,7 +108,14 @@ class WorkspaceFullShoot
                 if ($preferences) {
                     $payload['preferences'] = $preferences;
                 }
-                $enhance = $this->photos->once($state, $key.'-enhance', fn () => $client->createEnhance($payload));
+                // Save the mapping with the private provider receipt so it survives the next workspace operation.
+                $sources = [];
+                foreach ($uploads as $id => $uploadId) {
+                    $sources[] = ['mediaId' => $id, 'uploadId' => $uploadId] + ($originals[$id] ?? ['fileId' => $items[$id]['fileId'] ?? null]);
+                }
+                $enhance = $this->photos->once($state, $key.'-enhance', fn () => $client->createEnhance($payload) + [
+                    'listingId' => $listing['id'], 'sources' => $sources, 'outputKey' => $operationId.'-'.$group['mediaId'],
+                ]);
                 $state->put($key.'-submitted-at', time());
             }
             if (empty($enhance['id'])) {
