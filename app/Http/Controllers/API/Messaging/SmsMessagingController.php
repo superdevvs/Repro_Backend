@@ -58,7 +58,9 @@ class SmsMessagingController extends Controller
 
         $filters = $request->validate([
             'line' => ['nullable', 'string', 'regex:/^\\+[0-9]{11,15}$/D'],
+            'incoming' => ['sometimes', 'boolean'],
         ]);
+        $incoming = (bool) ($filters['incoming'] ?? false);
 
         $threads = $this->messaging
             ->listThreads(['channel' => 'SMS'])
@@ -69,7 +71,7 @@ class SmsMessagingController extends Controller
         // Keep every accessible line available while changing filters or searching.
         $lines = $inbox->lineOptions($threads);
 
-        $threads = $inbox->filterLatestText($threads, $filters['line'] ?? null)
+        $threads = $inbox->filterLatestText($threads, $filters['line'] ?? null, $incoming)
             ->when($search !== '', fn ($query) => $this->searchThreads($query, $search))
             ->when($filter === 'unanswered', fn ($query) => $query->where('sms_needs_reply', true))
             ->when($filter === 'my_recents', function ($query) use ($user) {
@@ -82,7 +84,7 @@ class SmsMessagingController extends Controller
             })
             ->paginate($perPage);
 
-        return SmsThreadResource::collection($threads)->additional(['lines' => $lines])->response();
+        return SmsThreadResource::collection($threads)->additional(['lines' => $lines, 'incoming' => $incoming])->response();
     }
 
     public function showThread(MessageThread $thread, Request $request, SmsReactionPresenter $reactions): JsonResponse

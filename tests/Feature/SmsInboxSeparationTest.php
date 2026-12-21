@@ -81,6 +81,8 @@ class SmsInboxSeparationTest extends TestCase
         $this->getJson('/api/messaging/sms/threads')->assertOk()->assertJsonPath('data.0.businessNumber', null)
             ->assertJsonPath('lines', []);
         $this->getJson('/api/messaging/sms/threads?line=%2B12025550100')->assertOk()->assertJsonPath('meta.total', 0);
+        $this->getJson('/api/messaging/sms/threads?incoming=1')->assertOk()
+            ->assertJsonPath('incoming', true)->assertJsonPath('meta.total', 0);
     }
 
     public function test_system_only_sms_and_reactions_are_hidden_until_a_real_reply(): void
@@ -335,7 +337,7 @@ class SmsInboxSeparationTest extends TestCase
         }
     }
 
-    public function test_line_picker_and_filter_apply_before_pagination(): void
+    public function test_line_picker_and_incoming_filter_apply_before_pagination(): void
     {
         $actor = User::factory()->create(['role' => 'admin']);
         Sanctum::actingAs($actor);
@@ -344,8 +346,64 @@ class SmsInboxSeparationTest extends TestCase
         $url = '/api/messaging/sms/threads?per_page=1';
         $this->getJson($url.'&line=%2B12025550100')->assertOk()->assertJsonCount(2, 'lines')
             ->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.businessNumber', self::BUSINESS);
+        $this->getJson($url.'&line=%2B12025550100&incoming=1')->assertOk()->assertJsonCount(2, 'lines')
+            ->assertJsonPath('incoming', true)->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.businessNumber', self::BUSINESS);
+        $this->getJson($url.'&line=%2B12025550199&incoming=1')->assertOk()->assertJsonCount(0, 'data')->assertJsonPath('incoming', true);
         $this->getJson($url.'&line=%2B12025550199')->assertOk()->assertJsonPath('meta.total', 1);
         $this->getJson($url.'&line=invalid')->assertStatus(422);
+        $this->getJson($url.'&incoming=unknown')->assertStatus(422);
+        $this->getJson($url.'&incoming[]=1')->assertStatus(422);
+    }
+
+    public function test_incoming_is_independent_of_unanswered_and_reflects_the_applied_flag_on_every_page(): void
+    {
+        $actor = User::factory()->create(['role' => 'admin']);
+        Sanctum::actingAs($actor);
+        $this->freezeTime();
+        $open = $this->thread();
+        $this->message($open, 'Still waiting', 'INBOUND');
+        $reminded = $this->thread();
+        $this->message($reminded, 'Please reply', 'INBOUND');
+        $this->message($reminded, 'Automated reminder');
+        $reacted = $this->thread();
+        $this->message($reacted, 'All set', 'OUTBOUND', ['send_source' => 'MANUAL', 'created_by' => $actor->id]);
+        $this->message($reacted, 'Liked "All set"', 'INBOUND');
+        $this->message($reacted, 'Hidden notification', 'OUTBOUND', ['hidden_from_inbox' => true]);
+        $this->message($reacted, 'Other channel', 'OUTBOUND', ['channel' => 'EMAIL']);
+        foreach ([$open, $reminded, $reacted] as $index => $thread) {
+            $thread->update(['last_message_at' => now()->subMinutes($index)]);
+        }
+
+        $url = '/api/messaging/sms/threads?per_page=1';
+        $this->getJson($url)->assertOk()->assertJsonPath('incoming', false)
+            ->assertJsonPath('meta.total', 3)->assertJsonPath('data.0.lastDirection', 'INBOUND');
+        $this->getJson($url.'&filter=unanswered&incoming=0')->assertOk()->assertJsonPath('incoming', false)
+            ->assertJsonPath('meta.total', 2);
+        $this->getJson($url.'&incoming=1')->assertOk()->assertJsonPath('incoming', true)
+            ->assertJsonPath('meta.total', 2)->assertJsonPath('meta.last_page', 2)->assertJsonPath('data.0.id', (string) $open->id);
+        $this->getJson($url.'&incoming=1&page=2')->assertOk()->assertJsonPath('incoming', true)
+            ->assertJsonPath('data.0.id', (string) $reacted->id)->assertJsonPath('data.0.needsReply', false);
+        $this->getJson($url.'&incoming=1&filter=unanswered&line=%2B12025550100')->assertOk()
+            ->assertJsonPath('incoming', true)->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', (string) $open->id);
+        $this->getJson($url.'&incoming=1&filter=unanswered&search=reminder')->assertOk()
+            ->assertJsonPath('incoming', true)->assertJsonPath('meta.total', 0);
+    }
+
+    public function test_incoming_system_scope_keeps_legacy_reactions_separate_from_the_inbox(): void
+    {
+        $this->freezeTime();
+        $thread = $this->thread();
+        $this->message($thread, 'Reminder');
+        $this->message($thread, 'Liked "Reminder"', 'INBOUND');
+        $this->message($this->thread(), 'Other notification');
+        $this->message($this->thread(), 'Inbox reply', 'INBOUND');
+        $url = '/api/messaging/sms/threads?incoming=1&scope=system';
+        Sanctum::actingAs(User::factory()->create(['role' => 'editing_manager']));
+        $this->getJson($url)->assertForbidden();
+        Sanctum::actingAs(User::factory()->create(['role' => 'admin']));
+        $this->getJson($url)->assertOk()->assertJsonPath('incoming', true)->assertJsonPath('meta.total', 1)
+            ->assertJsonPath('data.0.id', (string) $thread->id)->assertJsonPath('data.0.needsReply', false);
+        $this->getJson($url.'&filter=unanswered')->assertOk()->assertJsonPath('incoming', true)->assertJsonCount(0, 'data');
     }
 
     public function test_picker_labels_only_visible_lines_and_keeps_them_available_during_search(): void
@@ -372,7 +430,7 @@ class SmsInboxSeparationTest extends TestCase
         ]);
     }
 
-    public function test_line_follows_only_the_latest_visible_text_even_when_timestamps_tie(): void
+    public function test_line_and_direction_follow_only_the_latest_visible_text_even_when_timestamps_tie(): void
     {
         Sanctum::actingAs(User::factory()->create(['role' => 'admin']));
         $this->freezeTime();
@@ -382,10 +440,10 @@ class SmsInboxSeparationTest extends TestCase
         $this->message($thread, 'Hidden reply', 'INBOUND', ['to_address' => '+12025550188', 'hidden_from_inbox' => true]);
 
         $url = '/api/messaging/sms/threads?';
-        $this->getJson($url.'line=%2B12025550199')->assertOk()->assertJsonPath('meta.total', 1)
+        $this->getJson($url.'line=%2B12025550199&incoming=0')->assertOk()->assertJsonPath('meta.total', 1)
             ->assertJsonPath('data.0.lastDirection', 'OUTBOUND')
             ->assertJsonPath('lines', [['number' => '+12025550199', 'label' => null]]);
-        foreach (['line=%2B12025550100', 'line=%2B12025550188'] as $filter) {
+        foreach (['incoming=1', 'incoming=1&line=%2B12025550199', 'line=%2B12025550100', 'line=%2B12025550188'] as $filter) {
             $this->getJson($url.$filter)->assertOk()->assertJsonPath('meta.total', 0);
         }
     }
@@ -404,6 +462,8 @@ class SmsInboxSeparationTest extends TestCase
         $lines = [['number' => self::BUSINESS, 'label' => null]];
         $this->getJson($url)->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('lines', $lines);
         $this->getJson($url.'?line=%2B12025550177')->assertOk()->assertJsonPath('meta.total', 0)->assertJsonPath('lines', $lines);
+        $this->getJson($url.'?incoming=1&line=%2B12025550177')->assertOk()->assertJsonPath('incoming', true)
+            ->assertJsonPath('meta.total', 0)->assertJsonPath('lines', $lines);
     }
 
     private function thread(string $name = 'Test Client', string $phone = self::PERSON): MessageThread

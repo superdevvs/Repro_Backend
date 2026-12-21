@@ -214,13 +214,15 @@ class SmsInboxPolicy
         return $numbers->map(fn ($number) => ['number' => $number, 'label' => $labels->get(substr($number, 1))])->all();
     }
 
-    public function filterLatestText(Builder $threads, ?string $line): Builder
+    public function filterLatestText(Builder $threads, ?string $line, bool $incoming = false): Builder
     {
         if ($line === null) {
-            return $threads;
+            return $incoming ? $threads->where($this->latestVisibleText()->select('direction'), '=', 'INBOUND') : $threads;
         }
 
-        $latest = $this->latestVisibleText()->selectRaw($this->phoneSql(self::BUSINESS_ADDRESS));
+        // Evaluate both conditions on one latest row. Filtering before LIMIT would match an older inbound text.
+        $address = $incoming ? "(CASE WHEN messages.direction = 'INBOUND' THEN messages.to_address END)" : self::BUSINESS_ADDRESS;
+        $latest = $this->latestVisibleText()->selectRaw($this->phoneSql($address));
 
         return $threads->where($latest, '=', substr($line, 1));
     }
