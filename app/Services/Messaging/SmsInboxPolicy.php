@@ -190,6 +190,7 @@ class SmsInboxPolicy
     {
         return $this->visibleMessages(Message::query())
             ->whereColumn('messages.thread_id', 'message_threads.id')
+            ->whereNotNull('messages.created_at') // The latestSmsMessage MAX(created_at) join excludes undated rows.
             ->orderByDesc('messages.created_at')->orderByDesc('messages.id')->limit(1);
     }
 

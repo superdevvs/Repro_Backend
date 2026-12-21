@@ -29,6 +29,60 @@ class SmsInboxSeparationTest extends TestCase
 
     private const BUSINESS = '+12025550100';
 
+    public function test_business_line_keeps_unanswered_state_independent_of_the_last_automated_text(): void
+    {
+        $actor = User::factory()->create(['role' => 'admin']);
+        Sanctum::actingAs($actor);
+        $thread = $this->thread();
+        $this->message($thread, 'Please call', 'INBOUND');
+        $this->message($thread, 'Appointment reminder', 'OUTBOUND', ['from_address' => '202-555-0100']);
+        $this->message($this->thread(), 'Other question', 'INBOUND', ['to_address' => '+12025550199']);
+
+        $url = '/api/messaging/sms/threads?filter=unanswered&line=%2B12025550100';
+        $this->getJson($url)->assertOk()->assertJsonPath('meta.total', 1)->assertJsonCount(2, 'lines')
+            ->assertJsonPath('data.0.lastDirection', 'OUTBOUND')->assertJsonPath('data.0.needsReply', true);
+        $this->message($thread, 'Calling now', 'OUTBOUND', ['send_source' => 'MANUAL', 'created_by' => $actor->id]);
+        $this->getJson($url)->assertOk()->assertJsonPath('meta.total', 0)->assertJsonCount(2, 'lines');
+    }
+
+    public function test_line_options_deduplicate_default_labels_in_two_queries_for_many_threads(): void
+    {
+        SmsNumber::create(['phone_number' => self::BUSINESS, 'label' => 'Main', 'provider' => 'TELNYX', 'is_default' => true]);
+        SmsNumber::create(['phone_number' => '(202) 555-0100', 'label' => 'Duplicate', 'provider' => 'TELNYX', 'is_default' => false]);
+        SmsNumber::create(['phone_number' => '+442079460123', 'label' => 'Support', 'provider' => 'TELNYX']);
+        foreach (range(1, 12) as $index) {
+            $this->message($this->thread(), 'Question', 'INBOUND', ['to_address' => $index % 2 ? '202 555 0100' : '+44 20 7946 0123']);
+        }
+        $this->message($this->thread(), 'Invalid', 'INBOUND', ['to_address' => 'unknown']);
+        $policy = app(SmsInboxPolicy::class);
+        $threads = $policy->scope(MessageThread::query()->where('channel', 'SMS')->with('contact'));
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        try {
+            $lines = $policy->lineOptions($threads);
+            $this->assertCount(2, DB::getQueryLog());
+        } finally {
+            DB::disableQueryLog();
+        }
+        $this->assertSame([
+            ['number' => self::BUSINESS, 'label' => 'Main'],
+            ['number' => '+442079460123', 'label' => 'Support'],
+        ], $lines);
+        $this->assertSame(13, $threads->count());
+        Sanctum::actingAs(User::factory()->create(['role' => 'admin']));
+        $this->getJson('/api/messaging/sms/threads?line=%2B442079460123')->assertOk()->assertJsonPath('meta.total', 6);
+    }
+
+    public function test_undated_legacy_text_without_a_latest_message_does_not_supply_a_line(): void
+    {
+        Sanctum::actingAs(User::factory()->create(['role' => 'admin']));
+        $message = $this->message($this->thread(), 'Undated', 'INBOUND');
+        DB::table('messages')->where('id', $message->id)->update(['created_at' => null]);
+        $this->getJson('/api/messaging/sms/threads')->assertOk()->assertJsonPath('data.0.businessNumber', null)
+            ->assertJsonPath('lines', []);
+        $this->getJson('/api/messaging/sms/threads?line=%2B12025550100')->assertOk()->assertJsonPath('meta.total', 0);
+    }
+
     public function test_system_only_sms_and_reactions_are_hidden_until_a_real_reply(): void
     {
         $manager = User::factory()->create(['role' => 'editing_manager']);
