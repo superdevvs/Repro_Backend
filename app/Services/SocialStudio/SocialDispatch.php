@@ -81,7 +81,7 @@ final class SocialDispatch
         try {
             $result = app(Publisher::class)->publish($user->id, $post['connectionId'], $post['channel'], $post['format'],
                 $post['caption'], $post['altText'], $files, $post['options'],
-                fn (bool $final = true) => $this->stillApproved($claim, $design, $post, $final));
+                fn (bool $final = true) => $this->stillApproved($claim, $design, $post, $final), $claim->id);
         } catch (\Throwable) {
             $result = ['status' => 'unknown'];
         }
@@ -116,6 +116,8 @@ final class SocialDispatch
             return;
         }
         $post = $this->posts->present($row);
+        // The receipt's original destination is server-only. It cannot authorize a new submission.
+        $post['providerAccountId'] = $row->provider_account_id;
         $user = User::find($row->client_id);
         if (! $user || $user->role !== 'client' || ! $user->isAccountEligibleForAuthentication()
             || ! $row->receipt_id || $row->checks >= 24) {
@@ -162,6 +164,10 @@ final class SocialDispatch
                 $fields['receipt_url'] = $url;
             }
         } elseif ($status === 'processing' && ($row->receipt_id || isset($fields['receipt_id']))) {
+            $account = $result['providerAccountId'] ?? null;
+            if ($row->status === 'dispatching' && is_string($account) && preg_match('/^[a-zA-Z0-9_-]{1,200}$/D', $account)) {
+                $fields['provider_account_id'] = $account;
+            }
             $fields['next_check_at'] = now('UTC')->addMinutes(min(15, $row->checks + 1));
         } elseif ($status === 'needs_attention') {
             $fields['error'] = 'Approval, timing or media access changed during upload. No post was submitted.';

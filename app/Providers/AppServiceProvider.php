@@ -22,6 +22,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
+        $this->app->bind(\App\Services\SocialProviders\SocialAccounts::class, \App\Services\SocialProviders\PostForMe::class);
+        $this->app->bind(\App\Services\SocialProviders\Publisher::class, \App\Services\SocialProviders\PostForMePublisher::class);
         $this->app->scoped(\App\Services\Shoots\DeliveryPlanService::class);
         $this->app->scoped(\App\Services\Shoots\ProviderAutoDeliverySettings::class);
         $this->app->bind(\App\Contracts\ListingStudio\ListingStudioRefundDispatcher::class, \App\Services\ListingStudio\StudioRefundService::class);

@@ -365,33 +365,43 @@ class SocialStudioTest extends TestCase
     public static function uploadCases(): array
     {
         return ['approved' => [false, false], 'release withdrawn during upload' => [true, false],
-            'stop remaining uploads on withdrawal' => [true, true]];
+            'stop remaining uploads on withdrawal' => [true, true],
+            'disconnect accepted post' => [false, false, 200], 'incomplete disconnect' => [false, false, 503]];
     }
 
     #[DataProvider('uploadCases')]
-    public function test_real_adapter_and_queue_roundtrip_with_only_fake_http_and_the_actual_upload_bytes(bool $revoke, bool $carousel): void
+    public function test_real_adapter_and_queue_roundtrip_with_only_fake_http_and_the_actual_upload_bytes(bool $revoke, bool $carousel, ?int $disconnect = null): void
     {
         $this->app->forgetInstance(Publisher::class);
-        config(['social_studio.dispatch_enabled' => true, 'services.ayrshare.api_key' => 'stub']);
+        config(['social_studio.dispatch_enabled' => true, 'services.post_for_me.api_key' => 'stub',
+            'services.post_for_me.upload_hosts' => ['upload.example.org'], 'services.post_for_me.media_hosts' => ['media.example.org']]);
         [, $file] = $this->delivery();
         $listing = $this->getJson(self::API.'listings')->assertOk()->json('data.listings.0');
-        $host = 'https://api.ayrshare.com/api/';
+        $host = 'https://api.postforme.dev/v1/';
+        $account = fn () => ['platform' => 'instagram', 'id' => 'spc_demo', 'user_id' => 'native', 'username' => 'test-user',
+            'status' => 'connected', 'external_id' => 'repro_'.DB::table('social_provider_profiles')->where('user_id', $this->client->id)->value('reference')];
+        $meta = ['total' => 1, 'offset' => 0, 'limit' => 50, 'next' => null];
+        $uploaded = [];
         Http::fake([
-            $host.'profiles' => Http::response(['status' => 'success', 'profileKey' => 'fake']),
-            $host.'profiles/link-sessions' => Http::response(['url' => 'https://profile.ayrshare.com?session=stub']),
-            $host.'user' => Http::response(['activeSocialAccounts' => ['instagram'],
-                'displayNames' => [['platform' => 'instagram', 'id' => 'demo', 'username' => 'test-user']]]),
-            $host.'media/upload' => function () use ($revoke, $file) {
+            $host.'social-accounts/auth-url' => Http::response(['platform' => 'instagram', 'url' => 'https://www.instagram.com/oauth/authorize']),
+            $host.'social-accounts?*' => fn () => Http::response(['data' => [$account()], 'meta' => $meta]),
+            $host.'social-accounts/spc_demo' => fn () => Http::response($account()),
+            $host.'social-accounts/spc_demo/disconnect' => fn () => Http::response(['status' => 'disconnected'] + $account(), $disconnect ?? 200),
+            $host.'media/create-upload-url' => Http::response(['upload_url' => 'https://upload.example.org/demo', 'media_url' => 'https://media.example.org/demo']),
+            'https://upload.example.org/demo' => function ($request) use ($revoke, $file, &$uploaded) {
+                $uploaded[] = $request->body();
                 if ($revoke) {
                     $file->update(['is_client_hidden' => true]);
                 }
 
-                return Http::response(['url' => 'https://images.ayrshare.com/demo']);
+                return Http::response('', 200);
             },
-            $host.'post' => Http::response(['status' => 'pending', 'id' => 'job',
-                'postIds' => [['platform' => 'instagram', 'status' => 'processing']]]),
-            $host.'history/job' => Http::response(['status' => 'success', 'id' => 'job',
-                'postIds' => [['platform' => 'instagram', 'status' => 'success', 'id' => 'confirmed']]]),
+            $host.'social-posts' => fn ($request) => Http::response(['status' => 'processing', 'id' => 'job',
+                'external_id' => $request['external_id'], 'social_accounts' => [$account()]]),
+            $host.'social-post-results?*' => Http::response(['meta' => $meta, 'data' => [[
+                'id' => 'res_confirmed', 'social_account_id' => 'spc_demo', 'post_id' => 'job', 'success' => true,
+                'error' => null, 'platform_data' => ['id' => 'confirmed'],
+            ]]]),
         ]);
         $this->postJson(self::API.'accounts/link', ['channel' => 'instagram'])->assertOk();
         $connection = $this->postJson(self::API.'accounts/refresh')->assertOk()->json('data.accounts.0.id');
@@ -405,30 +415,45 @@ class SocialStudioTest extends TestCase
         $intent['destinations'][0]['connectionId'] = $connection;
         $id = $this->submit($intent)->assertCreated()->json('data.0.id');
         $this->runPost($id);
+        $this->assertSame([base64_decode(self::PIXEL)], $uploaded);
         if ($revoke) {
             $this->assertDatabaseHas('social_posts', ['id' => $id, 'status' => 'needs_attention']);
-            $this->assertCount(1, Http::recorded(fn ($request) => $request->url() === $host.'media/upload'));
-            Http::assertNotSent(fn ($request) => $request->url() === $host.'post');
+            Http::assertNotSent(fn ($request) => $request->url() === $host.'social-posts');
 
             return;
         }
-        $this->assertDatabaseHas('social_posts', ['id' => $id, 'status' => 'processing', 'receipt_id' => 'job']);
+        Http::assertSent(fn ($request) => $request->url() === $host.'social-posts' && $request['external_id'] === 'repro_'.$id);
+        $this->assertDatabaseHas('social_posts', ['id' => $id, 'status' => 'processing', 'receipt_id' => 'job', 'provider_account_id' => 'spc_demo']);
+        $this->getJson(self::API.'posts/'.$id)->assertOk()->assertDontSee('spc_demo');
+        if ($disconnect) {
+            $this->postJson(self::API.'accounts/'.$connection.'/disconnect')->assertStatus($disconnect);
+            $this->assertFalse(app(Publisher::class)->canPublish($this->client->id, $connection, 'instagram', 'image'));
+            if ($disconnect === 503) {
+                $this->postJson(self::API.'accounts/refresh')->assertOk()
+                    ->assertJsonPath('data.accounts.0.disconnectPending', true)
+                    ->assertJsonPath('data.accounts.0.formats', []);
+            }
+        }
         config(['social_studio.dispatch_enabled' => false, 'social_studio.direct_channels' => []]);
         $this->travel(2)->minutes();
         $this->runPost($id);
         $this->assertDatabaseHas('social_posts', ['id' => $id, 'status' => 'published', 'receipt_id' => 'confirmed', 'provider_request_id' => 'job']);
-        $this->assertCount(1, Http::recorded(fn ($request) => $request->url() === $host.'post'));
+        $this->assertCount(1, Http::recorded(fn ($request) => $request->url() === $host.'social-posts'));
     }
 
     public function test_boolean_platform_id_is_not_a_publication_receipt_and_request_id_is_retained(): void
     {
         $this->app->forgetInstance(Publisher::class);
-        config(['social_studio.dispatch_enabled' => false, 'services.ayrshare.api_key' => 'stub']);
-        DB::table('social_provider_profiles')->insert(['user_id' => $this->client->id, 'reference' => (string) Str::uuid(),
-            'encrypted_key' => encrypt('test', false)]);
-        Http::fake(['https://api.ayrshare.com/api/history/request-1' => Http::response(['id' => 'request-1', 'status' => 'success',
-            'postIds' => [['platform' => 'instagram', 'status' => 'success', 'id' => true]]])]);
-        $result = app(Publisher::class)->poll($this->client->id, ['channel' => 'instagram', 'receiptId' => 'request-1']);
+        config(['social_studio.dispatch_enabled' => false, 'services.post_for_me.api_key' => 'stub']);
+        $connection = (string) Str::uuid();
+        DB::table('social_provider_accounts')->insert(['id' => $connection, 'user_id' => $this->client->id, 'channel' => 'instagram',
+            'identity_hash' => hash('sha256', 'demo'), 'post_for_me_id' => 'spc_demo', 'label' => 'Demo']);
+        Http::fake(['https://api.postforme.dev/v1/social-post-results?*' => Http::response([
+            'meta' => ['total' => 1, 'offset' => 0, 'limit' => 2, 'next' => null],
+            'data' => [['id' => 'res_1', 'post_id' => 'request-1', 'social_account_id' => 'spc_demo',
+                'success' => true, 'error' => null, 'platform_data' => ['id' => true]]],
+        ])]);
+        $result = app(Publisher::class)->poll($this->client->id, ['connectionId' => $connection, 'channel' => 'instagram', 'receiptId' => 'request-1']);
         $this->assertSame('unknown', $result['status']);
         $this->assertSame('request-1', $result['providerRequestId']);
         $this->assertArrayNotHasKey('receiptId', $result);

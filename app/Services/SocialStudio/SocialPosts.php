@@ -4,8 +4,8 @@ namespace App\Services\SocialStudio;
 
 use App\Exceptions\PublicApiException;
 use App\Models\User;
-use App\Services\SocialProviders\Ayrshare;
 use App\Services\SocialProviders\Publisher;
+use App\Services\SocialProviders\SocialAccounts;
 use App\Support\LockedWrite;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -31,7 +31,7 @@ final class SocialPosts
 
     public function channels(): array
     {
-        $available = app(Ayrshare::class)->channels();
+        $available = app(SocialAccounts::class)->publishingChannels();
         $result = [];
         foreach (self::CHANNELS as $code => $name) {
             $result[] = compact('code', 'name') + ['manual' => true,

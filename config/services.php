@@ -122,6 +122,12 @@ return [
         'base_url' => env('AYRSHARE_BASE_URL', 'https://app.ayrshare.com/api'),
     ],
 
+    'post_for_me' => [
+        'api_key' => env('POST_FOR_ME_API_KEY'),
+        'upload_hosts' => array_filter(array_map('trim', explode(',', (string) env('POST_FOR_ME_UPLOAD_HOSTS', '')))),
+        'media_hosts' => array_filter(array_map('trim', explode(',', (string) env('POST_FOR_ME_MEDIA_HOSTS', '')))),
+    ],
+
     'slack' => [
         'notifications' => [
             'bot_user_oauth_token' => env('SLACK_BOT_USER_OAUTH_TOKEN'),
