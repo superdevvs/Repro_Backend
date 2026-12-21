@@ -48,8 +48,16 @@ final class OrderedEdits
             if (! $tool || str_starts_with($name, 'historical package:')) continue;
             $qty = max(1, (int) $line->quantity);
             if (preg_match('/^(\d+)\s+twilight photos/i', $name, $match)) $qty *= max(1, (int) $match[1]);
-            $orders[$line->id] = ['id' => $line->id, 'tool' => $tool, 'name' => $line->service->name,
-                'unit' => $line->unit?->label, 'limit' => $qty, 'bucket' => 'ordered-'.$line->id];
+            // The two products share a service line and a delivery destination. Capacity
+            // and saved results are tracked independently by (quota_bucket, tool).
+            $products = [$tool => $qty];
+            if (preg_match('/^(\d+)\s+digital twilight\s+(\d+)\s+green grass bundle$/', trim($name), $bundle)) {
+                $products = ['twilight' => (int) $bundle[1] * $qty, 'green-grass' => (int) $bundle[2] * $qty];
+            }
+            foreach ($products as $product => $limit) {
+                $orders[] = ['id' => $line->id, 'tool' => $product, 'name' => $line->service->name,
+                    'unit' => $line->unit?->label, 'limit' => $limit, 'bucket' => 'ordered-'.$line->id];
+            }
         }
         return $orders;
     }

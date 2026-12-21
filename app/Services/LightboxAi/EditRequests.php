@@ -36,6 +36,7 @@ class EditRequests
         [$members, $canonical, $signature, $parent] = $this->source($actor, $shoot, $file, $input);
         $scene = $this->scenes->catalog($actor, $shoot, $canonical, $members, $signature, $parent);
         $ordered = $this->access->kind($canonical) === 'ordered';
+        $booked = [];
         $period = $ordered ? ['plan' => 'ordered'] : $this->allowance->period($actor);
         if ($ordered) {
             $orders = app(OrderedEdits::class);
@@ -60,7 +61,11 @@ class EditRequests
         [$width, $height] = app(EditPublisher::class)->dimensions($canonical);
         $jobs = LightboxAiEdit::where('actor_id', $actor->id)->where('shoot_id', $shoot->id)
             ->where('shoot_file_id', $canonical->id)->where('source_kind', $kind)
-            ->when($ordered, fn ($query) => $query->whereIn('quota_bucket', array_column($booked ?? [], 'bucket')))
+            ->when($ordered, fn ($query) => $query->where(function ($scope) use ($booked) {
+                foreach ($booked as $order) {
+                    $scope->orWhere(['quota_bucket' => $order['bucket'], 'tool' => $order['tool']]);
+                }
+            }))
             ->whereNull('private_bytes_deleted_at')->where('status', '!=', 'expired')
             ->latest('id')->limit(100)->get()
             ->filter(fn ($job) => $job->source_ids === $members->pluck('id')->all() && ! $job->expired());

@@ -108,6 +108,38 @@ class LightboxAiEditApiTest extends TestCase
         $this->assertDatabaseCount('shoot_delivery_receipts', 0);
     }
 
+    public function test_staff_can_fulfil_both_products_in_one_twilight_and_grass_booking(): void
+    {
+        Sanctum::actingAs(User::factory()->create(['role' => 'superadmin']));
+        $this->shoot->update(['workflow_status' => 'editing', 'status' => 'editing']);
+        $service = \App\Models\Service::factory()->create(['name' => '1 Digital Twilight 2 Green Grass Bundle']);
+        $line = $this->shoot->serviceItems()->create(['service_id' => $service->id, 'quantity' => 1,
+            'price' => 50, 'workflow_status' => 'in_progress']);
+        $attributes = ['workflow_stage' => 'completed', 'shoot_service_id' => $line->id];
+        $this->file->update($attributes);
+        $signals = ['signals' => ['daylight' => true, 'lawn' => true]];
+        $this->correct(null, $signals);
+        $tools = collect($this->getJson($this->url())->assertOk()->json('data.tools'))->keyBy('id');
+        $this->assertCount(2, $tools);
+        $this->assertSame(1, $tools['twilight']['remaining']);
+        $this->assertSame(2, $tools['green-grass']['remaining']);
+        foreach (['twilight', 'green-grass'] as $tool) {
+            $this->postJson($this->url(), $this->request(compact('tool')))->assertAccepted();
+        }
+        $second = $this->file($attributes);
+        $this->correct($second, $signals);
+        $this->postJson($this->url($second), $this->request(['tool' => 'twilight']))->assertConflict();
+        $this->postJson($this->url($second), $this->request(['tool' => 'green-grass']))->assertAccepted();
+        $third = $this->file($attributes);
+        $this->correct($third, $signals);
+        $this->postJson($this->url($third), $this->request(['tool' => 'green-grass']))->assertConflict();
+        $this->assertSame(3, LightboxAiEdit::where('quota_bucket', 'ordered-'.$line->id)->count());
+        $line->update(['quantity' => 2]);
+        $tools = collect($this->getJson($this->url($third))->assertOk()->json('data.tools'))->keyBy('id');
+        $this->assertSame(1, $tools['twilight']['remaining']);
+        $this->assertSame(2, $tools['green-grass']['remaining']);
+    }
+
     private function url(?ShootFile $file = null): string
     {
         return '/api/shoots/'.$this->shoot->id.'/files/'.($file ?? $this->file)->id.'/ai-edits';
