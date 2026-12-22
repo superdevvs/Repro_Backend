@@ -15,6 +15,9 @@ use App\Services\Messaging\AutomationService;
 use App\Services\Schedule\ScheduleInstantResolver;
 use App\Services\Shoots\ShootMutationSupportService;
 use App\Support\ReportingWeek;
+use App\Support\ServiceDiscountEligibility;
+use Brick\Math\BigDecimal;
+use Brick\Math\RoundingMode;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -26,6 +29,8 @@ class InvoiceService
     private const SALES_REP_ROLES = ['salesRep', 'sales_rep', 'salesrep'];
 
     private const DEFAULT_SALES_COMMISSION_RATE = 15.0;
+
+    public const NET_COMMISSION_VERSION = 'net_v1';
 
     protected $mailService;
 
@@ -775,7 +780,7 @@ class InvoiceService
             ->excludeHistoricalImportsFromNewBilling()
             ->where(function ($query) {
                 $query->whereNull('shoot_type')
-                    ->orWhere('shoot_type', '!=', Shoot::SHOOT_TYPE_COMPLIMENTARY_RESHOOT);
+                    ->orWhereNotIn('shoot_type', [Shoot::SHOOT_TYPE_COMPLIMENTARY_RESHOOT, Shoot::SHOOT_TYPE_INTERNAL_TEST]);
             })
             ->whereBetween('scheduled_date', [
                 $start->copy()->startOfDay()->toDateTimeString(),
@@ -795,6 +800,7 @@ class InvoiceService
 
             $compensations = ShootCompensation::query()
                 ->with(['shoot.client:id,name', 'recipient', 'invoiceItem.invoice'])
+                ->whereDoesntHave('shoot', fn ($query) => $query->where('shoot_type', Shoot::SHOOT_TYPE_INTERNAL_TEST))
                 ->where('recipient_type', ShootCompensation::RECIPIENT_SALES_REP)
                 ->where('mode', '!=', ShootCompensation::MODE_NONE)
                 ->whereNull('voided_at')
@@ -832,6 +838,7 @@ class InvoiceService
                 }
 
                 $periodInvoices = Invoice::where('sales_rep_id', $repId)
+                    ->where('role', Invoice::ROLE_SALES_REP)
                     ->whereNull('photographer_id')
                     ->whereDate('billing_period_start', $start->toDateString())
                     ->whereDate('billing_period_end', $end->toDateString())
@@ -848,7 +855,7 @@ class InvoiceService
                         || $invoice->paid_at
                 );
 
-                if ($existingInvoice?->preservesPayoutReview()) {
+                if ($existingInvoice && $this->preserveSalesRepDraft($existingInvoice)) {
                     $invoices->push($existingInvoice->fresh(['salesRep', 'items', 'shoots']));
 
                     continue;
@@ -872,7 +879,11 @@ class InvoiceService
                     }
                 }
 
-                $commissionRate = $this->resolveSalesCommissionRate($rep);
+                // Refresh the booked amounts, keeping this draft's original rate.
+                $storedRate = $existingInvoice?->items->first(fn (InvoiceItem $item) =>
+                    $item->isCharge() && ! $item->shoot_compensation_id
+                )?->meta['commission_rate'] ?? null;
+                $commissionRate = is_numeric($storedRate) ? (float) $storedRate : $this->resolveSalesCommissionRate($rep);
                 $commissionRows = $repShoots
                     ->map(fn (Shoot $shoot) => $this->buildSalesRepCommissionRow($shoot, $commissionRate))
                     ->values();
@@ -881,15 +892,13 @@ class InvoiceService
                     ->filter()
                     ->values();
                 $grossTotal = round((float) $commissionRows->sum('commissionable_gross'), 2);
+                $discountTotal = round((float) $commissionRows->sum('commission_discount_amount'), 2);
+                $netTotal = round((float) $commissionRows->sum('commissionable_net'), 2);
                 $excludedFeesTotal = round((float) $commissionRows->sum('excluded_fees_total'), 2);
                 $commissionTotal = round((float) $commissionRows->sum('commission_amount'), 2);
                 $compensationTotal = round((float) $compensationRows->sum('compensation_amount'), 2);
-                $invoiceNotes = sprintf(
-                    'Commission rate: %s%% on $%s commissionable gross. Excluded fees: $%s. Complimentary compensation: $%s.',
-                    $commissionRate,
-                    number_format($grossTotal, 2),
-                    number_format($excludedFeesTotal, 2),
-                    number_format($compensationTotal, 2),
+                $invoiceNotes = $this->salesRepCommissionNotes(
+                    $commissionRate, $grossTotal, $discountTotal, $excludedFeesTotal, $compensationTotal
                 );
                 $shootIds = $repShoots->pluck('id')
                     ->merge($repCompensations->pluck('shoot_id'))
@@ -911,7 +920,7 @@ class InvoiceService
                         ->delete();
 
                     foreach ($commissionRows as $row) {
-                        $this->createSalesRepCommissionItem($existingInvoice, $row, $commissionRate);
+                        $existingInvoice->items()->create($this->salesRepCommissionItemData($row, $commissionRate));
                     }
                     foreach ($compensationRows as $row) {
                         $this->createSalesRepCompensationItem($existingInvoice, $row);
@@ -935,11 +944,18 @@ class InvoiceService
                     $existingInvoice->update($invoiceUpdateData);
                     $existingInvoice->shoots()->sync($shootIds);
                     $existingInvoice->refreshTotals();
+                    if ($before['total_amount'] !== round((float) $existingInvoice->total_amount, 2)
+                        || $before['unresolved_warnings'] !== $warnings) {
+                        $existingInvoice->increment('payout_revision');
+                    }
                     $existingInvoice->recordAuditEvent('recalculated', null, 'Sales rep commission invoice recalculated.', [
+                        'calculation_version' => self::NET_COMMISSION_VERSION,
                         'before' => $before,
                         'after' => [
                             'total_amount' => round((float) $existingInvoice->total_amount, 2),
                             'commissionable_gross' => $grossTotal,
+                            'commission_discount_amount' => $discountTotal,
+                            'commissionable_net' => $netTotal,
                             'commission_total' => $commissionTotal,
                             'compensation_total' => $compensationTotal,
                             'unresolved_warnings' => $warnings,
@@ -975,7 +991,7 @@ class InvoiceService
 
                 // Create invoice items for each shoot
                 foreach ($commissionRows as $row) {
-                    $this->createSalesRepCommissionItem($invoice, $row, $commissionRate);
+                    $invoice->items()->create($this->salesRepCommissionItemData($row, $commissionRate));
                 }
                 foreach ($compensationRows as $row) {
                     $this->createSalesRepCompensationItem($invoice, $row);
@@ -987,7 +1003,10 @@ class InvoiceService
                 // Refresh totals
                 $invoice->refreshTotals();
                 $invoice->recordAuditEvent('generated', null, 'Sales rep commission invoice generated.', [
+                    'calculation_version' => self::NET_COMMISSION_VERSION,
                     'commissionable_gross' => $grossTotal,
+                    'commission_discount_amount' => $discountTotal,
+                    'commissionable_net' => $netTotal,
                     'excluded_fees_total' => $excludedFeesTotal,
                     'commission_rate' => $commissionRate,
                     'commission_total' => $commissionTotal,
@@ -1033,7 +1052,25 @@ class InvoiceService
         return $photographerInvoices->merge($salesRepInvoices);
     }
 
-    private function resolveSalesCommissionRate(User $rep): float
+    private function preserveSalesRepDraft(Invoice $invoice): bool
+    {
+        // Only drafts originally generated under this rule can be regenerated.
+        // A targeted correction on a legacy draft does not opt the whole draft in.
+        return $invoice->preservesPayoutReview()
+            || $invoice->status !== Invoice::STATUS_DRAFT
+            || $invoice->is_sent || $invoice->sent_at
+            || $invoice->approved_at || $invoice->approved_by || $invoice->approval_snapshot
+            || $invoice->payout_submission || $invoice->payout_submission_snapshot
+            || filter_var($invoice->getRawOriginal('is_paid'), FILTER_VALIDATE_BOOLEAN)
+            || (float) $invoice->payments_total > 0 || $invoice->payments()->exists()
+            || ! $invoice->auditEvents()->where('event', 'generated')
+                ->where('metadata->calculation_version', self::NET_COMMISSION_VERSION)->exists()
+            || $invoice->items->contains(fn (InvoiceItem $item) => $item->isPayment()
+                || ($item->isCharge() && ! $item->shoot_compensation_id
+                    && ($item->meta['calculation_version'] ?? null) !== self::NET_COMMISSION_VERSION));
+    }
+
+    public function resolveSalesCommissionRate(User $rep): float
     {
         $rate = data_get($rep->metadata, 'repDetails.commissionPercentage');
 
@@ -1044,10 +1081,12 @@ class InvoiceService
         return self::DEFAULT_SALES_COMMISSION_RATE;
     }
 
-    public function buildSalesRepCommissionRow(Shoot $shoot, float $commissionRate): array
+    public function buildSalesRepCommissionRow(Shoot $shoot, float $commissionRate, bool $afterDiscount = true): array
     {
         $warnings = [];
         $commissionableGross = 0.0;
+        $discountEligible = 0.0;
+        $discountEligibleCommission = 0.0;
         $excludedFeesTotal = 0.0;
         $serviceLines = [];
         $excludedLines = [];
@@ -1097,6 +1136,15 @@ class InvoiceService
                 );
             }
 
+            // Discount eligibility and commission eligibility are distinct.
+            // An excluded service can absorb part of the customer's discount.
+            if (ServiceDiscountEligibility::allows($service)) {
+                $discountEligible += $lineAmount;
+                if (! $line['excluded']) {
+                    $discountEligibleCommission += $lineAmount;
+                }
+            }
+
             if ($line['excluded']) {
                 $excludedFeesTotal += $lineAmount;
                 $excludedLines[] = $line;
@@ -1114,6 +1162,33 @@ class InvoiceService
             );
         }
 
+        $commissionableGross = round($commissionableGross, 2);
+        $bookedDiscount = round(max((float) $shoot->discount_amount, 0), 2);
+        $discountEligible = round($discountEligible, 2);
+        $commissionDiscount = 0.0;
+        if ($afterDiscount && $bookedDiscount > 0) {
+            // The booked amount includes both account and coupon discounts.
+            // Never recompute it from the client's current account settings.
+            $subtotal = round($commissionableGross + $excludedFeesTotal, 2);
+            $baseQuote = $shoot->base_quote === null ? null : round((float) $shoot->base_quote, 2);
+            if ($bookedDiscount > $discountEligible || $baseQuote !== round($subtotal - $bookedDiscount, 2)) {
+                $warnings[] = $this->buildInvoiceWarning(
+                    'commission_discount_mismatch',
+                    $shoot,
+                    'Review the booked discount and pre-tax service subtotal before approving this commission.'
+                );
+            }
+            // A saved subtotal already equal to the priced lines can indicate a
+            // legacy net price. Flag it above and never take a second deduction.
+            if ($discountEligible > 0 && $discountEligibleCommission > 0 && $subtotal !== $baseQuote) {
+                $share = BigDecimal::of((string) min($bookedDiscount, $discountEligible))
+                    ->multipliedBy((string) round($discountEligibleCommission, 2))
+                    ->dividedBy((string) $discountEligible, 2, RoundingMode::HalfUp)->toFloat();
+                $commissionDiscount = max(0.0, min($share, $commissionableGross));
+            }
+        }
+        $net = max(0.0, round($commissionableGross - $commissionDiscount, 2));
+
         return [
             'shoot' => $shoot,
             'shoot_id' => $shoot->id,
@@ -1121,9 +1196,14 @@ class InvoiceService
             'client_name' => $this->shootClientName($shoot),
             'scheduled_date' => $shoot->scheduled_date,
             'workflow_status' => $shoot->workflow_status,
-            'commissionable_gross' => round($commissionableGross, 2),
+            'calculation_version' => $afterDiscount ? self::NET_COMMISSION_VERSION : 'gross_v1',
+            'commissionable_gross' => $commissionableGross,
+            'booked_discount_amount' => $bookedDiscount,
+            'commission_discount_amount' => $commissionDiscount,
+            'commissionable_net' => $net,
             'excluded_fees_total' => round($excludedFeesTotal, 2),
-            'commission_amount' => round($commissionableGross * ($commissionRate / 100), 2),
+            'commission_amount' => BigDecimal::of((string) $net)->multipliedBy((string) $commissionRate)
+                ->dividedBy(100, 2, RoundingMode::HalfUp)->toFloat(),
             'service_lines' => $serviceLines,
             'excluded_lines' => $excludedLines,
             'warnings' => $warnings,
@@ -1175,18 +1255,42 @@ class InvoiceService
         return round((float) $price * $quantity, 2);
     }
 
-    private function createSalesRepCommissionItem(Invoice $invoice, array $row, float $commissionRate): void
+    public function salesRepCommissionNotes(
+        float $commissionRate,
+        float $grossTotal,
+        float $discountTotal,
+        float $excludedFeesTotal,
+        float $compensationTotal
+    ): string {
+        return sprintf(
+            'Commission of %s%% on $%s before tax ($%s gross less $%s in discounts). Excluded fees $%s. Complimentary compensation $%s.',
+            $commissionRate,
+            number_format($grossTotal - $discountTotal, 2),
+            number_format($grossTotal, 2),
+            number_format($discountTotal, 2),
+            number_format($excludedFeesTotal, 2),
+            number_format($compensationTotal, 2),
+        );
+    }
+
+    public function salesRepCommissionDescription(array $row, float $commissionRate): string
     {
-        $invoice->items()->create([
+        return sprintf(
+            'Shoot #%d - %s (Commission %s%% on $%s%s)',
+            $row['shoot_id'],
+            $row['address'],
+            $commissionRate,
+            number_format($row['commissionable_net'], 2),
+            $row['commission_discount_amount'] > 0 ? ' after $'.number_format($row['commission_discount_amount'], 2).' discount' : ''
+        );
+    }
+
+    public function salesRepCommissionItemData(array $row, float $commissionRate): array
+    {
+        return [
             'shoot_id' => $row['shoot_id'],
             'type' => InvoiceItem::TYPE_CHARGE,
-            'description' => sprintf(
-                'Shoot #%d - %s (Commission %s%% on $%s)',
-                $row['shoot_id'],
-                $row['address'],
-                $commissionRate,
-                number_format($row['commissionable_gross'], 2)
-            ),
+            'description' => $this->salesRepCommissionDescription($row, $commissionRate),
             'quantity' => 1,
             'unit_amount' => $row['commission_amount'],
             'total_amount' => $row['commission_amount'],
@@ -1194,14 +1298,19 @@ class InvoiceService
             'meta' => [
                 'client_name' => $row['client_name'] ?? null,
                 'workflow_status' => $row['workflow_status'],
+                'calculation_version' => $row['calculation_version'],
                 'commissionable_gross' => $row['commissionable_gross'],
+                'booked_discount_amount' => $row['booked_discount_amount'],
+                'commission_discount_amount' => $row['commission_discount_amount'],
+                'commissionable_net' => $row['commissionable_net'],
+                'commission_amount' => $row['commission_amount'],
                 'excluded_fees_total' => $row['excluded_fees_total'],
                 'commission_rate' => $commissionRate,
                 'service_lines' => $row['service_lines'],
                 'excluded_lines' => $row['excluded_lines'],
                 'warnings' => $row['warnings'],
             ],
-        ]);
+        ];
     }
 
     private function createSalesRepCompensationItem(Invoice $invoice, array $row): void

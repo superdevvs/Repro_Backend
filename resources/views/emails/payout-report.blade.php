@@ -57,7 +57,18 @@
     @endif
     @endif
 
-    @if(($summary['compensation_total'] ?? 0) > 0)
+    @if(($summary['commission_discount_amount'] ?? 0) > 0)
+    <p class="dark-body" style="color:#2d4769;font-size:14px;line-height:1.6;">
+        Commission is based on <strong>${{ number_format($summary['commissionable_net'], 2) }}</strong> before tax,
+        after ${{ number_format($summary['commission_discount_amount'], 2) }} in discounts.
+    </p>
+    @endif
+    @if(!empty($summary['adjustment_total']))
+    <p class="dark-body" style="color:#2d4769;font-size:14px;line-height:1.6;">
+        Adjustments of ${{ number_format($summary['adjustment_total'], 2) }} are included in the total payout.
+    </p>
+    @endif
+    @if(!empty($summary['compensation_total']) || !empty($summary['adjustment_total']))
     <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-bottom:18px;">
         <tr>
             <td class="stat-td" style="padding:0 8px 10px 0; vertical-align:top;">
@@ -84,11 +95,11 @@
                     <p class="dark-body" style="margin:0; font-size:13px; line-height:1.6; color:#69819f;">{{ '$' . number_format($summary['average_value'] ?? 0, 2) }}</p>
                 </td></tr></table>
             </td>
-            @if(!empty($summary['commission_rate']))
+            @if(isset($summary['commission_total']))
             <td class="stat-td" style="padding:0 8px 10px 0; vertical-align:top;">
                 <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr><td class="stat-card-bg" style="border-radius:14px; background-color:#f5f9ff; border:1px solid #dbe6f3; padding:16px 16px 14px;">
                     <p class="dark-muted" style="margin:0 0 6px; font-size:11px; line-height:1.3; letter-spacing:1.6px; text-transform:uppercase; color:#7f95b1; font-weight:700;">Commission Rate</p>
-                    <p class="dark-body" style="margin:0; font-size:13px; line-height:1.6; color:#69819f;">{{ $summary['commission_rate'] }}%</p>
+                    <p class="dark-body" style="margin:0; font-size:13px; line-height:1.6; color:#69819f;">{{ isset($summary['commission_rate']) ? $summary['commission_rate'].'%' : 'See individual lines' }}</p>
                 </td></tr></table>
             </td>
             <td class="stat-td" style="padding:0 0 10px 0; vertical-align:top;">

@@ -129,7 +129,7 @@ class PayoutReportController extends Controller
 
             // Sales Reps section
             fputcsv($handle, ['SALES REPRESENTATIVES']);
-            fputcsv($handle, ['Name', 'Email', 'Shoots', 'Commissionable Gross', 'Commission Rate', 'Commission Amount', 'Compensation', 'Total Payout']);
+            fputcsv($handle, ['Name', 'Email', 'Shoots', 'Commissionable Gross', 'Discount', 'Commissionable Net', 'Commission Rate', 'Commission Amount', 'Compensation', 'Adjustments', 'Total Payout']);
 
             foreach ($repSummaries as $summary) {
                 fputcsv($handle, [
@@ -137,14 +137,26 @@ class PayoutReportController extends Controller
                     $summary['email'],
                     $summary['shoot_count'],
                     number_format($summary['gross_total'], 2, '.', ''),
+                    number_format($summary['commission_discount_amount'] ?? 0, 2, '.', ''),
+                    number_format($summary['commissionable_net'] ?? $summary['gross_total'], 2, '.', ''),
                     $summary['commission_rate'] ? $summary['commission_rate'].'%' : 'N/A',
                     number_format($summary['commission_total'] ?? 0, 2, '.', ''),
                     number_format($summary['compensation_total'] ?? 0, 2, '.', ''),
+                    number_format($summary['adjustment_total'] ?? 0, 2, '.', ''),
                     number_format($summary['payout_total'] ?? 0, 2, '.', ''),
                 ]);
             }
 
-            fputcsv($handle, ['Total', '', $repSummaries->sum('shoot_count'), number_format($repSummaries->sum('gross_total'), 2, '.', ''), '', number_format($repSummaries->sum('commission_total'), 2, '.', ''), number_format($repSummaries->sum('compensation_total'), 2, '.', ''), number_format($repSummaries->sum('payout_total'), 2, '.', '')]);
+            fputcsv($handle, [
+                'Total', '', $repSummaries->sum('shoot_count'),
+                number_format($repSummaries->sum('gross_total'), 2, '.', ''),
+                number_format($repSummaries->sum('commission_discount_amount'), 2, '.', ''),
+                number_format($repSummaries->sum('commissionable_net'), 2, '.', ''), '',
+                number_format($repSummaries->sum('commission_total'), 2, '.', ''),
+                number_format($repSummaries->sum('compensation_total'), 2, '.', ''),
+                number_format($repSummaries->sum('adjustment_total'), 2, '.', ''),
+                number_format($repSummaries->sum('payout_total'), 2, '.', ''),
+            ]);
             fputcsv($handle, []);
 
             fputcsv($handle, ['COMPLIMENTARY RESHOOT ROLLUP']);

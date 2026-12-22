@@ -646,6 +646,15 @@ class Invoice extends Model
         ])->values()->all();
 
         $commissionableGross = collect($items)->sum(fn (array $item) => (float) data_get($item, 'meta.commissionable_gross', 0));
+        $discountedBasis = [];
+        if ($this->role === self::ROLE_SALES_REP
+            && collect($items)->contains(fn (array $item) => isset($item['meta']['commissionable_net']))) {
+            // A bounded correction may leave non-discounted legacy items untouched.
+            $discountedBasis = [
+                'commission_discount_amount' => round(collect($items)->sum(fn ($item) => (float) ($item['meta']['commission_discount_amount'] ?? 0)), 2),
+                'commissionable_net' => round(collect($items)->sum(fn ($item) => (float) ($item['meta']['commissionable_net'] ?? $item['meta']['commissionable_gross'] ?? 0)), 2),
+            ];
+        }
         $excludedFees = collect($items)->sum(fn (array $item) => (float) data_get($item, 'meta.excluded_fees_total', 0));
         $compensationTotal = collect($items)->sum(fn (array $item) => (float) data_get($item, 'meta.compensation_amount', 0));
         $commissionRate = collect($items)
@@ -662,6 +671,7 @@ class Invoice extends Model
             'amount_paid' => round((float) $this->amount_paid, 2),
             'overpayment_amount' => $this->overpaymentAmount(),
             'commissionable_gross' => round($commissionableGross, 2),
+            ...$discountedBasis,
             'excluded_fees_total' => round($excludedFees, 2),
             'compensation_total' => round($compensationTotal, 2),
             'commission_rate' => $commissionRate !== null ? (float) $commissionRate : null,

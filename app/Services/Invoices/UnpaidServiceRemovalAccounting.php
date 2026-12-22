@@ -87,14 +87,20 @@ final class UnpaidServiceRemovalAccounting
         foreach ($items as $item) {
             $rate = data_get($item->meta, 'commission_rate');
             if (! is_numeric($rate)) continue; // A manual/non-commission line has no inferred rate.
-            $oldGross = data_get($item->meta, 'commissionable_gross');
-            if (! is_numeric($oldGross)) continue;
+            $oldBasis = $item->meta['commissionable_net'] ?? $item->meta['commissionable_gross'] ?? null;
+            if (! is_numeric($oldBasis)) continue;
+            // A corrected legacy draft has untouched zero-discount lines. Use
+            // its audit marker if one of those lines is subsequently changed.
+            $afterDiscount = ($item->meta['calculation_version'] ?? null) === InvoiceService::NET_COMMISSION_VERSION
+                || $item->invoice->auditEvents()->where('event', 'recalculated')
+                    ->where('metadata->calculation_version', InvoiceService::NET_COMMISSION_VERSION)->exists();
             $previous = InvoiceItem::where('meta->source', 'unpaid_service_removal')
                 ->where('meta->source_invoice_item_id', $item->id)->get();
-            $current = app(InvoiceService::class)->buildSalesRepCommissionRow($shoot, (float) $rate);
+            $current = app(InvoiceService::class)->buildSalesRepCommissionRow($shoot, (float) $rate, $afterDiscount);
             // Retain an explicit payee/accounts override relative to the generated basis.
             // A replacement/addition in the same save must not lose its commission.
-            $manualOffset = (float) $item->total_amount - round((float) $oldGross * (float) $rate / 100, 2);
+            $original = $item->meta['commission_amount'] ?? round((float) $oldBasis * (float) $rate / 100, 2);
+            $manualOffset = (float) $item->total_amount - (float) $original;
             $target = max((float) $current['commission_amount'] + $manualOffset, 0);
             $delta = round($target - ((float) $item->total_amount + $previous->sum('total_amount')), 2);
             if (abs($delta) < 0.005) continue;
@@ -120,6 +126,9 @@ final class UnpaidServiceRemovalAccounting
                 'meta' => ['source' => 'unpaid_service_removal', 'source_invoice_item_id' => $item->id,
                     'removed_shoot_service_ids' => $removed->pluck('id')->all(), 'commission_rate' => (float) $rate,
                     'current_commissionable_gross' => $current['commissionable_gross'],
+                    'current_commission_discount_amount' => $current['commission_discount_amount'],
+                    'current_commissionable_net' => $current['commissionable_net'],
+                    'calculation_version' => $current['calculation_version'],
                     'current_service_lines' => $current['service_lines'], 'current_excluded_lines' => $current['excluded_lines']],
             ]);
             $invoice->shoots()->syncWithoutDetaching([$shoot->id]);

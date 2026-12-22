@@ -3,6 +3,8 @@
 namespace App\Services;
 
 use App\Models\EditorPayout;
+use App\Models\Invoice;
+use App\Models\InvoiceItem;
 use App\Models\Shoot;
 use App\Models\ShootCompensation;
 use App\Models\User;
@@ -82,6 +84,7 @@ class PayoutReportService
     {
         $shoots = Shoot::with([
                 'service.sqftRanges',
+                'client:id,name',
                 'services' => fn ($query) => $query->withPivot(['price', 'quantity']),
             ])
             ->excludeHistoricalImportsFromNewBilling()
@@ -112,47 +115,96 @@ class PayoutReportService
             ->whereBetween('earned_at', [$start, $end])
             ->get();
 
+        // Existing payouts own their periods. In particular never reprice a reviewed
+        // line at today's rate or apply a newly introduced discount to a legacy invoice.
+        $invoices = Invoice::with(['items.shoot:id,shoot_type,scheduled_date'])
+            ->where('role', Invoice::ROLE_SALES_REP)
+            ->whereNotNull('sales_rep_id')
+            ->whereNotIn('status', ['cancelled', 'void'])
+            ->whereDate('billing_period_start', '<=', $end->toDateString())
+            ->whereDate('billing_period_end', '>=', $start->toDateString())
+            ->get();
         $repIds = $shoots->pluck('rep_id')
             ->merge($compensations->pluck('recipient_user_id'))
-            ->filter()
-            ->unique()
-            ->values();
+            ->merge($invoices->pluck('sales_rep_id'))
+            ->filter()->unique()->values();
+        $reps = User::whereIn('id', $repIds)->get()->keyBy('id');
+        $calculator = app(InvoiceService::class);
+        $from = $start->toDateString();
+        $through = $end->toDateString();
 
-        return $repIds
-            ->map(function ($repId) use ($shoots, $compensations) {
-                $group = $shoots->where('rep_id', $repId)->values();
-                $repCompensations = $compensations->where('recipient_user_id', $repId)->values();
-                $rep = User::find($repId);
-                if (! $this->isActiveSalesRep($rep)) {
-                    return null;
-                }
+        return $repIds->map(function ($repId) use ($shoots, $compensations, $invoices, $reps, $calculator, $from, $through) {
+            $rep = $reps->get($repId);
+            if (! $this->isActiveSalesRep($rep)) {
+                return null;
+            }
 
-                $gross = (float) $group->sum(fn (Shoot $shoot) => $this->commissionableShootTotal($shoot));
-                $commissionRate = (float) data_get($rep->metadata, 'repDetails.commissionPercentage', 15);
-                $commissionTotal = $commissionRate > 0 ? round($gross * ($commissionRate / 100), 2) : null;
-                $compensationTotal = round((float) $repCompensations->sum('amount'), 2);
-                $shootCount = $group->pluck('id')
-                    ->merge($repCompensations->pluck('shoot_id'))
-                    ->unique()
-                    ->count();
+            $group = $shoots->where('rep_id', $repId);
+            $documents = $invoices->where('sales_rep_id', $repId);
+            $items = $documents->flatMap(function (Invoice $invoice) use ($from, $through) {
+                $wholePeriod = $invoice->billing_period_start->toDateString() >= $from
+                    && $invoice->billing_period_end->toDateString() <= $through;
 
-                return [
-                    'id' => $rep->id,
-                    'name' => $rep->name,
-                    'email' => $rep->email,
-                    'role' => 'salesRep',
-                    'shoot_count' => $shootCount,
-                    'gross_total' => round($gross, 2),
-                    'average_value' => round($group->avg('total_quote') ?? 0, 2),
-                    'commission_rate' => $commissionRate ?: null,
-                    'commission_total' => $commissionTotal,
-                    'compensation_total' => $compensationTotal,
-                    'payout_total' => round((float) ($commissionTotal ?? 0) + $compensationTotal, 2),
-                    'categories' => data_get($rep->metadata, 'repDetails.salesCategories', []),
-                ];
-            })
-            ->filter()
-            ->values();
+                return $invoice->items->filter(function (InvoiceItem $item) use ($from, $through, $wholePeriod) {
+                    if ($item->isPayment() || $item->shoot?->shoot_type === Shoot::SHOOT_TYPE_INTERNAL_TEST) {
+                        return false;
+                    }
+                    $day = ($item->recorded_at ?? $item->shoot?->scheduled_date)?->toDateString();
+
+                    return $wholePeriod || ($day && $day >= $from && $day <= $through);
+                });
+            });
+            $pending = $group->reject(function (Shoot $shoot) use ($documents) {
+                $day = $shoot->scheduled_date->toDateString();
+
+                return $documents->contains(fn (Invoice $invoice) =>
+                    $day >= $invoice->billing_period_start->toDateString() && $day <= $invoice->billing_period_end->toDateString());
+            });
+            $pendingComp = $compensations->where('recipient_user_id', $repId)
+                ->whereNotIn('id', $documents->flatMap->items->pluck('shoot_compensation_id')->filter()->all());
+            if ($items->isEmpty() && $pending->isEmpty() && $pendingComp->isEmpty()) {
+                return null;
+            }
+
+            $rate = $calculator->resolveSalesCommissionRate($rep);
+            $saved = $items->filter(fn (InvoiceItem $item) => $item->isCharge() && ! $item->shoot_compensation_id
+                && is_numeric(data_get($item->meta, 'commissionable_gross')))->keyBy('id');
+            $lines = $saved->map(fn (InvoiceItem $item) => [
+                'commissionable_gross' => (float) $item->meta['commissionable_gross'],
+                'commission_discount_amount' => (float) ($item->meta['commission_discount_amount'] ?? 0),
+                'commission_amount' => (float) $item->total_amount,
+                'rate' => $item->meta['commission_rate'] ?? null,
+            ])->concat($pending->map(fn (Shoot $shoot) => $calculator->buildSalesRepCommissionRow($shoot, $rate) + ['rate' => $rate]));
+            $rates = $lines->pluck('rate')->filter(fn ($r) => is_numeric($r))->unique();
+            $gross = round($lines->sum('commissionable_gross'), 2);
+            $discount = round($lines->sum('commission_discount_amount'), 2);
+            $commission = round($lines->sum('commission_amount'), 2);
+            $savedComp = $items->whereNotNull('shoot_compensation_id');
+            $compensation = round($savedComp->sum('total_amount') + $pendingComp->sum('amount'), 2);
+            $adjustments = $items->reject(fn ($item) => $item->shoot_compensation_id || $saved->has($item->id)
+                || (data_get($item->meta, 'source') === 'admin_misc' && ! data_get($item->meta, 'bills_client')));
+            $adjustment = round($adjustments->sum('total_amount'), 2);
+            $count = $items->pluck('shoot_id')->merge($pending->pluck('id'))->merge($pendingComp->pluck('shoot_id'))
+                ->filter()->unique()->count();
+
+            return [
+                'id' => $rep->id,
+                'name' => $rep->name,
+                'email' => $rep->email,
+                'role' => 'salesRep',
+                'shoot_count' => $count,
+                'gross_total' => $gross,
+                'commission_discount_amount' => $discount,
+                'commissionable_net' => round($gross - $discount, 2),
+                'average_value' => round($group->avg('total_quote') ?? 0, 2),
+                'commission_rate' => $rates->count() === 1 ? (float) $rates->first() : null,
+                'commission_total' => $commission,
+                'compensation_total' => $compensation,
+                'adjustment_total' => $adjustment,
+                'payout_total' => round($commission + $compensation + $adjustment, 2),
+                'categories' => data_get($rep->metadata, 'repDetails.salesCategories', []),
+            ];
+        })->filter()->values();
     }
 
     /**
@@ -278,52 +330,6 @@ class PayoutReportService
             ->map(fn ($role) => strtolower((string) $role))
             ->intersect($normalizedRoles)
             ->isNotEmpty();
-    }
-
-    private function commissionableShootTotal(Shoot $shoot): float
-    {
-        $services = $shoot->services;
-        if ($services->isEmpty() && $shoot->service) {
-            $services = collect([$shoot->service]);
-        }
-
-        return round((float) $services->sum(function ($service) use ($shoot) {
-            if ($service->exclude_from_sales_commission ?? false) {
-                return 0;
-            }
-
-            $quantity = max((int) data_get($service, 'pivot.quantity', 1), 1);
-            $pivotPrice = data_get($service, 'pivot.price');
-            if ($pivotPrice !== null && $pivotPrice !== '') {
-                return (float) $pivotPrice * $quantity;
-            }
-
-            $sqft = $this->extractShootSqft($shoot);
-            if ($service instanceof \App\Models\Service && $service->usesAreaPricing() && ! $sqft) {
-                return 0;
-            }
-            $price = method_exists($service, 'getPriceForSqft')
-                ? $service->getPriceForSqft($sqft)
-                : $service->price;
-
-            return (float) ($price ?? 0) * $quantity;
-        }), 2);
-    }
-
-    private function extractShootSqft(Shoot $shoot): ?int
-    {
-        $details = $shoot->property_details;
-        if (is_string($details)) {
-            $details = json_decode($details, true);
-        }
-
-        if (!is_array($details)) {
-            return null;
-        }
-
-        $sqft = $details['sqft'] ?? $details['squareFeet'] ?? $details['livingArea'] ?? null;
-
-        return is_numeric($sqft) ? (int) $sqft : null;
     }
 
     public function buildEditorSummaries(Carbon $start, Carbon $end): Collection

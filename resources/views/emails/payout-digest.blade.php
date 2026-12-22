@@ -98,14 +98,14 @@
                     <tr>
                         <td class="line-th dark-muted" style="padding:12px 0; border-bottom:1px solid #edf2f7; text-align:left; font-size:11px; letter-spacing:1.4px; text-transform:uppercase; color:#7b91ac; font-weight:800;">Name</td>
                         <td class="line-th dark-muted" style="padding:12px 0; border-bottom:1px solid #edf2f7; text-align:left; font-size:11px; letter-spacing:1.4px; text-transform:uppercase; color:#7b91ac; font-weight:800;">Shoots</td>
-                        <td class="line-th amount-td dark-muted" style="padding:12px 0; border-bottom:1px solid #edf2f7; text-align:right; font-size:11px; letter-spacing:1.4px; text-transform:uppercase; color:#7b91ac; font-weight:800;">Gross</td>
+                        <td class="line-th amount-td dark-muted" style="padding:12px 0; border-bottom:1px solid #edf2f7; text-align:right; font-size:11px; letter-spacing:1.4px; text-transform:uppercase; color:#7b91ac; font-weight:800;">Commission basis</td>
                         <td class="line-th amount-td dark-muted" style="padding:12px 0; border-bottom:1px solid #edf2f7; text-align:right; font-size:11px; letter-spacing:1.4px; text-transform:uppercase; color:#7b91ac; font-weight:800;">Commission</td>
                     </tr>
                     @foreach($reps as $row)
                     <tr>
                         <td class="line-td detail-border" style="padding:12px 0; border-bottom:1px solid #edf2f7;"><span class="dark-heading" style="color:#071223; font-weight:700; font-size:14px;">{{ $row['name'] }}</span></td>
                         <td class="line-td detail-border dark-muted" style="padding:12px 0; border-bottom:1px solid #edf2f7; color:#7188a6; font-size:12px;">{{ $row['shoot_count'] }}</td>
-                        <td class="line-td amount-td detail-border dark-heading" style="padding:12px 0; border-bottom:1px solid #edf2f7; text-align:right; white-space:nowrap; color:#071223; font-weight:800; font-size:14px;">{{ '$' . number_format($row['gross_total'], 2) }}</td>
+                        <td class="line-td amount-td detail-border dark-heading" style="padding:12px 0; border-bottom:1px solid #edf2f7; text-align:right; white-space:nowrap; color:#071223; font-weight:800; font-size:14px;">{{ '$' . number_format($row['commissionable_net'] ?? $row['gross_total'], 2) }}</td>
                         <td class="line-td amount-td detail-border dark-heading" style="padding:12px 0; border-bottom:1px solid #edf2f7; text-align:right; white-space:nowrap; color:#071223; font-weight:800; font-size:14px;">{{ '$' . number_format($row['commission_total'] ?? 0, 2) }}</td>
                     </tr>
                     @endforeach
@@ -113,7 +113,7 @@
                 <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:18px 0 0;">
                     <tr><td class="divider-bg" style="height:1px; background-color:#edf2f7; font-size:0; line-height:0;">&nbsp;</td></tr>
                 </table>
-                <p class="dark-body" style="margin:12px 0 0; font-size:15px; line-height:1.75; color:#4f6886;"><strong class="dark-strong" style="color:#071223;">Total rep commission:</strong> {{ '$' . number_format($totalRepPayout ?? 0, 2) }}</p>
+                <p class="dark-body" style="margin:12px 0 0; font-size:15px; line-height:1.75; color:#4f6886;"><strong class="dark-strong" style="color:#071223;">Total rep payout:</strong> {{ '$' . number_format($totalRepPayout ?? 0, 2) }}</p>
             </td>
         </tr>
     </table>

@@ -74,6 +74,46 @@ class UnpaidServiceRemovalAccountingTest extends TestCase
         return [['pending'], ['accounts_approved'], ['paid'], ['flag_paid'], ['partially_paid']];
     }
 
+    public static function commissionBases(): array
+    {
+        return [['legacy', -18.75], ['corrected_draft', -20.25], ['net', -16.88]];
+    }
+
+    #[DataProvider('commissionBases')]
+    public function test_removal_preserves_manual_offset_and_original_commission_basis(string $basis, float $expected): void
+    {
+        [$shoot, $photo, $fee, , , $actor, $rep] = $this->fixture();
+        $accounting = app(UnpaidServiceRemovalAccounting::class);
+        $before = $accounting->snapshot($shoot);
+        $invoice = Invoice::create([
+            'role' => Invoice::ROLE_SALES_REP, 'user_id' => $rep->id, 'sales_rep_id' => $rep->id,
+            'period_start' => '2026-11-01', 'period_end' => '2026-11-07',
+            'billing_period_start' => '2026-11-01', 'billing_period_end' => '2026-11-07',
+        ]);
+        // Original $225 commissionable services, with a separate $2 manual offset.
+        $meta = ['commission_rate' => 15, 'commissionable_gross' => 225];
+        $pay = 33.75 + 2;
+        if ($basis === 'net') {
+            $meta += ['calculation_version' => 'net_v1', 'commissionable_net' => 202.50, 'commission_amount' => 30.38];
+            $pay = 30.38 + 2;
+        } elseif ($basis === 'corrected_draft') {
+            $invoice->recordAuditEvent('recalculated', null, 'Selective correction', ['calculation_version' => 'net_v1']);
+        }
+        $invoice->items()->create([
+            'shoot_id' => $shoot->id, 'type' => 'charge', 'description' => 'Commission',
+            'quantity' => 1, 'unit_amount' => $pay, 'total_amount' => $pay, 'meta' => $meta,
+        ]);
+        $invoice->refreshTotals();
+        $photo->delete();
+        $newService = Service::factory()->create(['name' => 'Video']);
+        $shoot->services()->attach($newService->id, ['price' => 100, 'quantity' => 1]);
+        $shoot->forceFill(['base_quote' => 150, 'discount_amount' => 10])->saveQuietly();
+        $accounting->reconcile($shoot->fresh(), $before, $actor);
+        $correction = $invoice->items()->where('meta->source', 'unpaid_service_removal')->sole();
+        $this->assertEquals($expected, $correction->total_amount);
+        $this->assertEquals($basis === 'legacy' ? 17 : 15.5, $invoice->fresh()->total_amount);
+    }
+
     #[DataProvider('commissionStates')]
     public function test_unpaid_removal_reconciles_receipt_customer_invoice_and_commission_without_rewriting_money(string $state): void
     {
