@@ -481,6 +481,7 @@ class AuthController extends Controller
             'preferences.emailNotifications' => 'nullable|boolean',
             'preferences.department' => 'nullable|string|max:255',
             'preferences.uiDensity' => 'nullable|string|in:default,compact',
+            'preferences.hideClientBookingPrompt' => $user->role === 'client' ? 'sometimes|boolean:strict' : 'exclude',
             'preferences.notifications' => 'nullable|array',
             'preferences.notifications.shootReminders' => 'nullable|boolean',
             'preferences.notifications.paymentReminders' => 'nullable|boolean',

@@ -78,6 +78,51 @@ class UpdateProfileTest extends TestCase
         $this->assertSame('miles', $user->metadata['travel_range_unit']);
     }
 
+    public function test_hiding_the_booking_prompt_survives_login_and_preserves_other_preferences(): void
+    {
+        $client = User::factory()->create(['metadata' => [
+            'terms_accepted_at' => '2026-01-01T00:00:00Z',
+            'preferences' => ['notifications' => ['shootReminders' => true]],
+        ]]);
+        $other = User::factory()->create();
+
+        $this->withToken($client->createToken('profile-update')->plainTextToken)
+            ->putJson('/api/profile', ['preferences' => ['hideClientBookingPrompt' => true]])
+            ->assertOk()
+            ->assertJsonPath('reauth_required', false)
+            ->assertJsonPath('user.metadata.preferences.hideClientBookingPrompt', true)
+            ->assertJsonPath('user.metadata.preferences.notifications.shootReminders', true)
+            ->assertJsonPath('user.metadata.terms_accepted_at', '2026-01-01T00:00:00Z');
+
+        $this->putJson('/api/profile', ['preferences' => ['uiDensity' => 'compact']])
+            ->assertOk()->assertJsonPath('user.metadata.preferences.hideClientBookingPrompt', true);
+        $this->assertArrayNotHasKey('hideClientBookingPrompt', $other->fresh()->metadata['preferences'] ?? []);
+
+        $this->app['auth']->forgetGuards();
+        $this->flushHeaders();
+        $login = $this->postJson('/api/login', ['email' => $client->email, 'password' => 'password'])
+            ->assertOk()->assertJsonPath('user.metadata.preferences.hideClientBookingPrompt', true);
+        $this->app['auth']->forgetGuards();
+        $this->withToken($login->json('token'))->getJson('/api/user')
+            ->assertOk()->assertJsonPath('metadata.preferences.hideClientBookingPrompt', true);
+    }
+
+    public function test_booking_prompt_preference_requires_a_boolean_and_is_client_only(): void
+    {
+        $client = User::factory()->create();
+        $this->withToken($client->createToken('profile-update')->plainTextToken)
+            ->putJson('/api/profile', ['preferences' => ['hideClientBookingPrompt' => 'false']])
+            ->assertUnprocessable()->assertJsonValidationErrors('preferences.hideClientBookingPrompt');
+        $this->putJson('/api/profile', ['preferences' => ['hideClientBookingPrompt' => false]])
+            ->assertOk()->assertJsonPath('user.metadata.preferences.hideClientBookingPrompt', false);
+
+        $this->app['auth']->forgetGuards();
+        $photographer = User::factory()->photographer()->create();
+        $this->withToken($photographer->createToken('profile-update')->plainTextToken)
+            ->putJson('/api/profile', ['preferences' => ['hideClientBookingPrompt' => true]])
+            ->assertOk()->assertJsonMissingPath('user.metadata.preferences.hideClientBookingPrompt');
+    }
+
     public function test_email_change_requires_current_password(): void
     {
         $user = User::factory()->create([
