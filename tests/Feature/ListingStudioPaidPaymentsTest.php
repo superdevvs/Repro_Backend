@@ -556,6 +556,11 @@ class ListingStudioPaidPaymentsTest extends TestCase
     {
         $url = $this->earlyAccess();
         \Illuminate\Support\Facades\Queue::fake();
+        DB::table('lightbox_generation_grants')->insert([
+            'actor_id' => User::factory()->create(['role' => 'superadmin'])->id,
+            'account_id' => $this->client->id, 'request_key' => (string) Str::uuid(),
+            'amount' => 7, 'created_at' => now(),
+        ]);
         $quote = ['planCode' => 'starter', 'monthlyPriceCents' => 4900, 'firstMonthCents' => 490];
         foreach ([1, 2] as $device) {
             $this->postJson($url.'/checkout', $quote, ['Idempotency-Key' => (string) Str::uuid()])
@@ -601,6 +606,9 @@ class ListingStudioPaidPaymentsTest extends TestCase
         // The ledger also writes a zero-value refund adjustment for every paid invoice.
         $this->assertSame(1, DB::table('listing_studio_credit_entries')->where('source_type', 'invoice')->count());
         $this->assertSame(6000, (int) DB::table('listing_studio_credit_entries')->sum('amount_cents'));
+        $this->getJson('/api/listing-studio/client/account')->assertOk()
+            ->assertJsonPath('data.credits.availableCents', 6000)
+            ->assertJsonPath('data.generationCredits.sharedRemaining', 7);
         $this->getJson($url)->assertJsonPath('data', null);
         $this->postJson($url.'/checkout', $quote, ['Idempotency-Key' => (string) Str::uuid()])->assertConflict();
     }

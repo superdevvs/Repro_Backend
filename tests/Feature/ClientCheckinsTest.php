@@ -44,6 +44,30 @@ class ClientCheckinsTest extends TestCase
         $this->putJson('/api/checkins/campaign', $report['campaign'])->assertConflict();
     }
 
+    public function test_canceled_bookings_do_not_trigger_shoot_feedback_and_missing_dates_do_not_block_checkins(): void
+    {
+        $client = $this->client();
+        Shoot::factory()->create(['client_id' => $client->id, 'status' => 'canceled', 'workflow_status' => 'delivered', 'admin_verified_at' => now()->subDays(2)]);
+        Shoot::factory()->create(['client_id' => $client->id, 'status' => 'completed', 'workflow_status' => 'cancelled']);
+        $this->postJson('/api/checkins/offer')->assertOk()->assertJsonPath('offer.question.key', 'welcome');
+
+        $other = $this->client();
+        $booking = Shoot::factory()->create(['client_id' => $other->id]);
+        Shoot::whereKey($booking->id)->update(['created_at' => null]);
+        $this->postJson('/api/checkins/offer')->assertOk()->assertJsonPath('offer.question.key', '02');
+    }
+
+    public function test_photographers_cannot_receive_client_prompts_or_access_staff_feedback(): void
+    {
+        $this->actingAs(User::factory()->create(['role' => 'photographer']));
+        $this->postJson('/api/checkins/offer')->assertForbidden();
+        $this->getJson('/api/checkins/preference')->assertForbidden();
+        $this->getJson('/api/checkins/report')->assertForbidden();
+        $this->getJson('/api/checkins/mine')->assertForbidden();
+        $this->getJson('/api/listing-studio/client/early-access')->assertForbidden();
+        $this->assertDatabaseCount('client_checkins', 0);
+    }
+
     public function test_delivery_delay_and_skip_pause(): void
     {
         $u = $this->client();

@@ -44,7 +44,11 @@ class ClientCheckins
         if (! $cfg['enabled'] || SupportTicket::where('requester_id', $id)->whereNotIn('status', ['resolved', 'closed'])->exists() || DB::table('client_checkins')->where('user_id', $id)->where('flagged', true)->whereNull('resolved_at')->exists()) {
             return null;
         }
-        $shoots = Shoot::where('client_id', $id)->whereNotIn('status', ['cancelled', 'declined', 'import_draft']);
+        // Legacy bookings can carry a cancellation on just one of the two status fields.
+        $excluded = ['cancelled', 'canceled', 'declined', 'import_draft'];
+        $shoots = Shoot::where('client_id', $id)
+            ->whereNotIn('status', $excluded)
+            ->where(fn ($query) => $query->whereNull('workflow_status')->orWhereNotIn('workflow_status', $excluded));
         $booked = (clone $shoots)->latest()->first();
         $count = (clone $shoots)->where('created_at', '>=', now()->subDays(30))->count();
         $segment = $count >= 4 ? 'frequent' : ($count >= 2 ? 'regular' : 'occasional');
@@ -71,7 +75,7 @@ class ClientCheckins
                 return null;
             }
             $list = ['welcome'];
-        } elseif (! $recent && $booked->created_at->lt(now()->subDays(60)) && ! $booked->scheduled_date?->isFuture()) {
+        } elseif (! $recent && $booked->created_at?->lt(now()->subDays(60)) && ! $booked->scheduled_date?->isFuture()) {
             if ($history->where('topic', 'return')->where('offered_at', '>=', $booked->created_at->toDateTimeString())->isNotEmpty()) {
                 return null;
             }
@@ -106,7 +110,7 @@ class ClientCheckins
                 if ($recent && $date->gte(now()->subWeek()) && $shoot->photographer_id) {
                     $priority[] = '05';
                 }
-                if ($booked->created_at->gte(now()->subWeek())) {
+                if ($booked->created_at?->gte(now()->subWeek())) {
                     $priority[] = '02';
                 }
             }
