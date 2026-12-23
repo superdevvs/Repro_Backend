@@ -134,6 +134,21 @@ class LightboxGenerationCreditsTest extends TestCase
         $this->assertDatabaseHas('lightbox_generation_grants',['actor_id'=>$this->staff->id,'account_id'=>$this->client->id,'amount'=>2,'request_key'=>$key]);
     }
 
+    public function test_studio_account_shows_only_the_clients_shared_generations_separately_from_subscription_credit(): void
+    {
+        $account = '/api/listing-studio/client/account';
+        Sanctum::actingAs($this->staff);
+        $this->grant($this->client, 135)->assertOk()->assertJsonPath('data.shared_remaining', 135);
+
+        Sanctum::actingAs(User::factory()->create(['role' => 'client']));
+        $this->getJson($account)->assertOk()->assertJsonPath('data.generationCredits.sharedRemaining', 0);
+
+        Sanctum::actingAs($this->client);
+        $this->getJson($account)->assertOk()->assertJsonPath('data.generationCredits', ['sharedRemaining' => 135])
+            ->assertJsonPath('data.credits.availableCents', 0)->assertJsonPath('data.capabilities.canUseCredits', false);
+        $this->getJson('/api/listing-studio/client/transactions')->assertOk()->assertJsonCount(0, 'data.transactions');
+    }
+
     public function test_client_spends_included_credit_first_then_shared_grants_and_batch_rolls_back_if_short(): void
     {
         config(['lightbox-ai.tools.extend-vertically.limits.free'=>1]);
@@ -143,6 +158,7 @@ class LightboxGenerationCreditsTest extends TestCase
         $this->assertSame(2,$this->tools()['extend-vertically']['remaining']);
         $this->postJson($this->url(),$this->preview())->assertAccepted();
         $this->assertDatabaseHas('lightbox_ai_edits',['quota_owner_id'=>$this->client->id,'quota_bucket'=>'free-lifetime']);
+        $this->getJson('/api/listing-studio/client/account')->assertOk()->assertJsonPath('data.generationCredits.sharedRemaining', 1);
         $items = [];
         foreach ([$this->photo(),$this->photo()] as $file) {
             $catalog = $this->getJson($this->url($file))->assertOk()->json('data');
@@ -156,8 +172,10 @@ class LightboxGenerationCreditsTest extends TestCase
         $this->postJson($this->url(),$input)->assertAccepted()->assertJsonPath('data.id',$id);
         $this->assertSame(3,$this->tools()['golden-hour']['remaining']);
         $this->assertDatabaseHas('lightbox_ai_edits',['id'=>$id,'quota_bucket'=>EditAllowance::SHARED_BUCKET]);
+        $this->getJson('/api/listing-studio/client/account')->assertOk()->assertJsonPath('data.generationCredits.sharedRemaining', 0);
         $this->postJson($this->url(),$this->preview())->assertStatus(429);
         LightboxAiEdit::findOrFail($id)->update(['status'=>'failed','quota_state'=>'released']);
         $this->assertSame(1,$this->tools()['extend-vertically']['remaining']);
+        $this->getJson('/api/listing-studio/client/account')->assertOk()->assertJsonPath('data.generationCredits.sharedRemaining', 1);
     }
 }

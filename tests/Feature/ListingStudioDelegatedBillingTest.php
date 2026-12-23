@@ -111,6 +111,8 @@ class ListingStudioDelegatedBillingTest extends TestCase
         $token = User::factory()->create(['role' => 'superadmin'])->createToken('support')->plainTextToken;
         $other = User::factory()->create(['role' => 'client']);
         $this->credit(1500);
+        $this->postJson('/api/admin/robbie-settings/listing-studio/credit-accounts/'.$this->client->id.'/top-ups',
+            ['amount' => 135, 'idempotency_key' => (string) Str::uuid()], ['Authorization' => 'Bearer '.$token])->assertOk();
         $order = $this->cardOrder();
         $order->item->update(['status' => 'completed', 'output_descriptor' => $order->item->source_snapshot, 'completed_at' => now()]);
         $path = 'client/orders/'.$order->id;
@@ -118,7 +120,8 @@ class ListingStudioDelegatedBillingTest extends TestCase
         $this->viewAs($token, $this->client, 'client/catalog')->assertOk()
             ->assertJsonCount(3, 'data.plans')->assertJsonPath('data.checkoutAvailable', false);
         $account = $this->viewAs($token, $this->client, 'client/account')->assertOk()
-            ->assertJsonPath('data.readOnly', true)->assertJsonPath('data.credits.availableCents', 1500);
+            ->assertJsonPath('data.readOnly', true)->assertJsonPath('data.credits.availableCents', 1500)
+            ->assertJsonPath('data.generationCredits.sharedRemaining', 135);
         $this->assertNotContains(true, $account->json('data.capabilities'));
         $this->viewAs($token, $this->client, 'client/transactions')->assertOk()->assertJsonPath('data.transactions.0.amountCents', 1500);
         $list = $this->viewAs($token, $this->client, 'client/orders')->assertOk()->assertJsonCount(1, 'data.orders');
@@ -130,6 +133,7 @@ class ListingStudioDelegatedBillingTest extends TestCase
             $this->viewAs($token, $this->client, $path.'/preview?variant='.$variant)->assertOk()->assertHeader('Content-Type', 'image/jpeg');
         }
 
+        $this->viewAs($token, $other, 'client/account')->assertOk()->assertJsonPath('data.generationCredits.sharedRemaining', 0);
         $this->viewAs($token, $other, 'client/orders')->assertOk()->assertJsonCount(0, 'data.orders');
         $this->viewAs($token, $other, 'client/transactions')->assertOk()->assertJsonCount(0, 'data.transactions');
         $this->viewAs($token, $other, $path)->assertNotFound();

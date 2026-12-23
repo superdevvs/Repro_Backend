@@ -5,6 +5,7 @@ namespace App\Http\Controllers\API;
 use App\Http\Controllers\Controller;
 use App\Models\ListingStudioOrder;
 use App\Models\ListingStudioOrderItem;
+use App\Services\LightboxAi\EditAllowance;
 use App\Services\ListingStudio\ListingStudioAccountService;
 use App\Services\ListingStudio\ListingStudioCatalogService;
 use App\Services\ListingStudio\ListingStudioOrderService;
@@ -24,9 +25,14 @@ class ListingStudioClientController extends Controller
         return $this->json($data);
     }
 
-    public function account(Request $request, ListingStudioAccountService $accounts)
+    public function account(Request $request, ListingStudioAccountService $accounts, EditAllowance $allowance)
     {
-        return $this->json($accounts->account($request->user(), readOnly: $request->attributes->get('is_impersonating', false)));
+        $client = $request->user();
+        $account = $accounts->account($client, readOnly: $request->attributes->get('is_impersonating', false));
+        // Shared photo generations are counts, separate from subscription credit in cents.
+        $account['generationCredits'] = ['sharedRemaining' => $allowance->account($client)['shared_remaining']];
+
+        return $this->json($account);
     }
 
     public function index(Request $request, ListingStudioAccountService $accounts)
