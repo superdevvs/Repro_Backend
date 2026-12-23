@@ -153,12 +153,12 @@ class ListingStudioRequestTest extends TestCase
         Sanctum::actingAs($admin);
         $this->getJson(self::URL.'?status=pending')->assertOk()->assertJsonPath('meta.total', 1);
         $this->getJson('/api/notifications')->assertOk()->assertJsonFragment([
-            'action' => 'listing_studio_request', 'actionUrl' => '/dashboard?listingStudio=1&listingStudioTab=requests',
+            'action' => 'listing_studio_request', 'actionUrl' => '/marketing-studio/listing?listingStudio=1&listingStudioTab=requests',
             'timestamp' => '2026-09-27T09:15:00+00:00',
         ]);
         $this->patchJson(self::URL.'/'.$id, ['status' => 'declined', 'review_note' => 'Please request a call.'])->assertOk();
         $this->assertCount(0, $access->notifications($admin));
-        $this->assertSame('/dashboard?listingStudio=1&listingStudioTab=requests', $access->notifications($client)->first()['actionUrl']);
+        $this->assertSame('/marketing-studio/listing?listingStudio=1&listingStudioTab=requests', $access->notifications($client)->first()['actionUrl']);
         Cache::flush();
         Sanctum::actingAs($client);
         $this->getJson('/api/notifications')->assertOk()->assertJsonFragment([
@@ -168,17 +168,34 @@ class ListingStudioRequestTest extends TestCase
 
     public function test_supported_role_aliases_and_secondary_roles_can_access_catalog(): void
     {
-        foreach (['salesRep', 'sales_rep', 'rep', 'super_admin', 'client', 'admin'] as $role) {
+        $this->travelTo(\Carbon\Carbon::parse('2026-11-01T09:15:00Z'));
+        foreach (['salesRep', 'sales_rep', 'rep', 'super_admin', 'client', 'admin', 'editing_manager'] as $role) {
             Sanctum::actingAs(User::factory()->create(['role' => $role]));
             $this->getJson('/api/listing-studio/catalog')->assertOk()->assertJsonCount(4, 'data.plans')->assertJsonCount(4, 'data.services')->assertJsonCount(3, 'data.historical_plans')->assertJsonCount(6, 'data.historical_services');
         }
         Sanctum::actingAs(User::factory()->create(['role' => 'photographer', 'secondary_roles' => ['admin']]));
         $this->getJson('/api/listing-studio/catalog')->assertOk();
-        foreach (['photographer', 'editor', 'editing_manager'] as $role) {
-            Sanctum::actingAs(User::factory()->create(['role' => $role]));
+        foreach (['photographer', 'editor'] as $role) {
+            Sanctum::actingAs(User::factory()->create(['role' => $role, 'secondary_roles' => ['editing_manager']]));
             $this->getJson(self::URL)->assertForbidden();
             $this->getJson('/api/listing-studio/catalog')->assertForbidden();
         }
+    }
+
+    public function test_editing_manager_can_assist_enrollment_without_approval_or_billing_power(): void
+    {
+        $client = User::factory()->create(['role' => 'client']);
+        Sanctum::actingAs($client);
+        $this->postJson(self::URL, $this->signup())->assertCreated();
+        $manager = User::factory()->create(['role' => 'editing_manager']);
+        Sanctum::actingAs($manager);
+        $this->getJson('/api/listing-studio/clients')->assertOk()->assertJsonPath('data.0.id', $client->id);
+        $this->getJson(self::URL)->assertOk()->assertJsonPath('meta.total', 1);
+        $this->postJson(self::URL, $this->signup(['custom_client' => ['name' => 'Prospect', 'email' => 'unregistered@example.com']]))
+            ->assertCreated()->assertJsonPath('data.status', 'pending')->assertJsonPath('data.submitted_by.id', $manager->id);
+        $this->getJson(self::URL, ['X-Impersonate-User-Id' => (string) $client->id])->assertForbidden();
+        $this->assertDatabaseCount('listing_studio_subscriptions', 0);
+        $this->assertDatabaseCount('listing_studio_billing_requests', 0);
     }
 
     public function test_iso_and_legacy_notification_timestamps_sort_in_chronological_order(): void

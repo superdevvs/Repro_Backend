@@ -4,6 +4,7 @@ namespace App\Services\LightboxAi;
 
 use App\Exceptions\EnhancementInputException;
 use App\Models\LightboxAiEdit;
+use App\Services\Studio\HolidayVideo;
 
 class RenderEdit
 {
@@ -128,6 +129,10 @@ class RenderEdit
             'preview_mime' => 'image/jpeg', 'result_mime' => $lossless || $selectedSky ? 'image/png' : 'image/jpeg', 'expires_at' => now()->addDays(30),
             'provider_state' => array_replace($edit->provider_state ?? [], ['review_width' => $reviewWidth, 'review_height' => $reviewHeight]),
             'error' => null, 'quota_state' => 'consumed']);
+        // The clip uses the finished private still. Its independent job cannot consume a second preview.
+        if ($edit->includesHolidayVideo()) {
+            HolidayVideo::enqueue($edit);
+        }
         return true;
     }
 }

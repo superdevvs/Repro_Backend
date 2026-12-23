@@ -3,6 +3,9 @@
 namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
+use App\Services\LightboxAi\EditTools;
+use App\Services\MarketingStudio\MarketingStudioAccess;
+use App\Services\Studio\HolidayWeather;
 use App\Services\Studio\StudioProviderSettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -37,9 +40,17 @@ class StudioProviderSettingsController extends Controller
         return response()->json(['data' => $settings->save($input)])->header('Cache-Control', 'private, no-store');
     }
 
-    public function capabilities(StudioProviderSettings $settings): JsonResponse
+    public function capabilities(StudioProviderSettings $settings, Request $request, EditTools $tools): JsonResponse
     {
-        return response()->json(['data' => $settings->capabilities()])->header('Cache-Control', 'private, no-store');
+        $data = $settings->capabilities();
+        // These presets open the listing editor. Never pass them through the generic workspace prompt API.
+        if (MarketingStudioAccess::staff($request->user()) && ! $request->hasHeader('X-Impersonate-User-Id')
+            && config('lightbox-ai.enabled') && ($until = HolidayWeather::availableUntil())
+            && $tools->available('holiday', config('lightbox-ai.tools.holiday'), $settings->stored(), 'exterior')) {
+            $data['holidayUntil'] = $until->toIso8601String();
+        }
+
+        return response()->json(['data' => $data])->header('Cache-Control', 'private, no-store');
     }
 
     private function authorizeSettings(Request $request): void

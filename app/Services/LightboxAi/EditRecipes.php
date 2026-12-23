@@ -4,6 +4,7 @@ namespace App\Services\LightboxAi;
 
 use App\Exceptions\EnhancementInputException;
 use App\Models\LightboxAiEdit;
+use App\Services\Studio\HolidayWeather;
 use Intervention\Image\ImageManager;
 
 final class EditRecipes
@@ -61,7 +62,7 @@ PROMPT;
                 'exterior' => self::NANO_21,
                 default => throw new EnhancementInputException('The room or exterior could not be identified for Golden hour.'),
             },
-            'declutter' => EditGeneration::NANO,
+            'declutter', 'holiday' => EditGeneration::NANO,
             'extend-vertically' => EditGeneration::OUTPAINT,
             default => throw new EnhancementInputException('This photo edit is currently unavailable.'),
         };
@@ -71,6 +72,10 @@ PROMPT;
     {
         $source = EditFiles::jpeg($source, $edit->tool === 'golden-hour' ? 3504 : 3072);
         $input = self::data($source);
+        if ($edit->tool === 'holiday') {
+            return ['image_urls' => [$input], 'prompt' => HolidayWeather::prompt($edit->options ?? []),
+                'num_images' => 1, 'aspect_ratio' => 'auto', 'resolution' => '2K', 'output_format' => 'png', 'limit_generations' => true];
+        }
         if ($edit->tool === 'declutter') {
             $regions = $edit->options['regions'] ?? [];
             if (! $regions) throw new EnhancementInputException('Select the loose items to remove first.');

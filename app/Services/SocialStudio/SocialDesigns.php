@@ -4,6 +4,7 @@ namespace App\Services\SocialStudio;
 
 use App\Exceptions\PublicApiException;
 use App\Models\User;
+use App\Services\MarketingStudio\MarketingStudioAccess;
 use App\Support\LockedWrite;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -163,7 +164,7 @@ final class SocialDesigns
     public function generate(object $rule): void
     {
         $user = User::find($rule->client_id);
-        if (! $user || $user->role !== 'client' || ! $user->isAccountEligibleForAuthentication()) {
+        if (! MarketingStudioAccess::eligible($user)) {
             LockedWrite::run(fn () => DB::table('social_draft_rules')->where('client_id', $rule->client_id)->update(['enabled' => false]), 'social.disable');
 
             return;

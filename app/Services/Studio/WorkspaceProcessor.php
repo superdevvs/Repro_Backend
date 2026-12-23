@@ -611,6 +611,7 @@ class WorkspaceProcessor
     private function presetPrompt(string $preset): string
     {
         return match ($preset) {
+            'holiday' => 'Keep the original lighting, camera and composition.',
             'twilight' => 'Create realistic dusk twilight lighting with a natural evening sky and warm existing interior lights.',
             'green-grass' => 'Restore a natural healthy green appearance to existing lawn areas only. Preserve landscaping boundaries.',
             'virtual-staging' => 'Virtually stage this room with tasteful, appropriately scaled contemporary furniture. Preserve architecture, windows, doors, walls and permanent fixtures.',

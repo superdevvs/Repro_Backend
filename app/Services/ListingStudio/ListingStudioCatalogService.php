@@ -3,6 +3,7 @@
 namespace App\Services\ListingStudio;
 
 use App\Exceptions\PublicApiException;
+use App\Services\Studio\HolidayWeather;
 use App\Services\Studio\VirtualStagingOptions;
 
 class ListingStudioCatalogService
@@ -45,6 +46,9 @@ class ListingStudioCatalogService
     {
         $services = [];
         foreach (config('listing-studio.services', []) as $id => $service) {
+            if ($id === 'holiday' && ! $this->holidayAvailable()) {
+                continue;
+            }
             $ai = $this->available('ai_edit', $id);
             $revision = $this->available('human_revision', $id);
             $services[] = ['id' => $id, 'name' => $service['name'],
@@ -52,18 +56,25 @@ class ListingStudioCatalogService
                 'revisionBasePriceCents' => $service['revision_price_cents'],
                 'revisionBaseCreditCents' => $service['revision_price_cents'],
                 'aiAvailable' => $ai, 'revisionAvailable' => $revision,
-                'unavailableReason' => $ai && $revision ? null : 'service_unavailable'];
+                'unavailableReason' => $ai && $revision ? null : 'service_unavailable',
+                ...($id === 'holiday' ? ['availableUntil' => HolidayWeather::availableUntil()?->toIso8601String()] : [])];
         }
 
         return ['version' => 'catalog-v1', 'currency' => 'usd', 'creditScale' => 100,
             'services' => $services, 'plans' => $this->plans(),
             'rules' => ['creditRollover' => false, 'mixedFunding' => false, 'photosPerAiOrder' => 1],
-            'checkoutAvailable' => $this->checkoutAvailable(), 'dashboardPath' => '/listing-studio',
+            'checkoutAvailable' => $this->checkoutAvailable(), 'dashboardPath' => '/marketing-studio/listing',
             'uploadConstraints' => ['mimeTypes' => ['image/jpeg', 'image/png', 'image/webp'],
                 'maxFileBytes' => 10485760, 'maxPixels' => 40000000, 'maxFiles' => 1],
             'stagingOptions' => ['rooms' => VirtualStagingOptions::ROOMS, 'styles' => VirtualStagingOptions::STYLES,
                 'defaults' => ['roomType' => 'living', 'style' => 'modern']],
             'revisionConstraints' => ['maxInstructionsLength' => 4000]];
+    }
+
+    public function holidayAvailable(): bool
+    {
+        return config('listing-studio.paid_enabled') && config('listing-studio.paid_services.holiday')
+            && HolidayWeather::availableUntil() !== null;
     }
 
     public function available(string $kind, string $service): bool
@@ -76,6 +87,7 @@ class ListingStudioCatalogService
 
         return (bool) config('listing-studio.paid_enabled', false)
             && array_key_exists($service, config('listing-studio.services', []))
+            && ($service !== 'holiday' || $this->holidayAvailable())
             && ($kind === 'human_revision' ? (bool) config('listing-studio.human_revisions_enabled', false)
                 : ($kind === 'ai_edit' && (bool) config('listing-studio.paid_services.'.$service, false) && $this->aiReady($service)));
     }
@@ -124,10 +136,15 @@ class ListingStudioCatalogService
 
     public function legacy(): array
     {
+        $historical = self::HISTORICAL_SERVICES;
+        if (! $this->holidayAvailable() && HolidayWeather::hasLaunched()) {
+            $historical[] = ['code' => 'holiday', 'name' => config('listing-studio.services.holiday.name')];
+        }
+
         return ['plans' => [...array_map(fn ($plan) => ['code' => $plan['code'], 'name' => $plan['name'],
             'reference_price_usd' => $plan['monthlyPriceCents'] / 100], $this->plans()),
             ['code' => 'custom', 'name' => 'Custom plan', 'reference_price_usd' => null]],
             'services' => array_map(fn ($item) => ['code' => $item['id'], 'name' => $item['name']], $this->present()['services']),
-            'historical_plans' => self::HISTORICAL_PLANS, 'historical_services' => self::HISTORICAL_SERVICES];
+            'historical_plans' => self::HISTORICAL_PLANS, 'historical_services' => $historical];
     }
 }

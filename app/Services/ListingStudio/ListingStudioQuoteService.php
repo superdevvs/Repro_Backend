@@ -6,6 +6,7 @@ use App\Contracts\ListingStudio\ListingStudioSourceResolver;
 use App\Exceptions\PublicApiException;
 use App\Models\ListingStudioQuote;
 use App\Models\User;
+use App\Services\Studio\HolidayWeather;
 use App\Services\Studio\VirtualStagingOptions;
 use App\Support\LockedWrite;
 use Carbon\CarbonImmutable;
@@ -25,15 +26,18 @@ class ListingStudioQuoteService
     public function create(User $client, array $input, ?User $actor = null): ListingStudioQuote
     {
         ListingStudioClientAccess::assert($client);
+        $holiday = ($input['service'] ?? null) === 'holiday' && ($input['kind'] ?? null) === 'ai_edit';
         $data = Validator::make($input, [
             'kind' => ['required', Rule::in(['ai_edit', 'human_revision'])],
             'service' => ['required', Rule::in(array_keys(config('listing-studio.services', [])))],
             'source' => ['required', 'array:kind,id'],
             'source.kind' => ['required', Rule::in(['upload', 'paid_item', 'claimed_trial'])],
             'source.id' => ['required', 'uuid'],
-            'options' => ['sometimes', 'array:roomType,style'],
-            'options.roomType' => ['sometimes', Rule::in(array_keys(VirtualStagingOptions::ROOMS))],
-            'options.style' => ['sometimes', Rule::in(array_keys(VirtualStagingOptions::STYLES))],
+            ...($holiday ? ['options' => ['sometimes', 'array']] : [
+                'options' => ['sometimes', 'array:roomType,style'],
+                'options.roomType' => ['sometimes', Rule::in(array_keys(VirtualStagingOptions::ROOMS))],
+                'options.style' => ['sometimes', Rule::in(array_keys(VirtualStagingOptions::STYLES))],
+            ]),
             'instructions' => ['sometimes', 'string', 'max:4000'],
         ])->validate();
         $kind = $data['kind'];
@@ -43,12 +47,14 @@ class ListingStudioQuoteService
         if (($kind === 'ai_edit' && $sourceKind !== 'upload')
             || ($kind === 'human_revision' && ! in_array($sourceKind, ['paid_item', 'claimed_trial'], true))
             || ($kind === 'ai_edit' && array_key_exists('instructions', $data))
-            || (($kind === 'human_revision' || $service !== 'staging') && $options !== [])
+            || (! $holiday && ($kind === 'human_revision' || $service !== 'staging') && $options !== [])
             || ($kind === 'human_revision' && trim($data['instructions'] ?? '') === '')) {
             throw new PublicApiException('Choose an eligible photo and supported editing options.', 'validation_failed', 422);
         }
         if ($kind === 'ai_edit' && $service === 'staging') {
             $options = ['roomType' => $options['roomType'] ?? 'living', 'style' => $options['style'] ?? 'modern'];
+        } elseif ($holiday) {
+            $options = HolidayWeather::options($options);
         }
         $this->catalog->assertAvailable($kind, $service);
         if ($actor) {
@@ -76,6 +82,9 @@ class ListingStudioQuoteService
             $this->assertBillingReady($selection);
             $subscription = $selection['creditSubscription'];
             $expires = CarbonImmutable::now()->addMinutes(15);
+            if ($service === 'holiday' && ($until = HolidayWeather::availableUntil())) {
+                $expires = $expires->min($until->utc());
+            }
             if ($subscription?->current_period_end && $subscription->current_period_end->lt($expires)) {
                 $expires = CarbonImmutable::instance($subscription->current_period_end);
             }

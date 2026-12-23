@@ -6,6 +6,8 @@ use App\Exceptions\StudioProviderException;
 use App\Jobs\ProcessStudioWorkspace;
 use App\Models\ListingStudioOrderItem;
 use App\Models\StudioWorkspace;
+use App\Services\Studio\HolidayVideo;
+use App\Services\Studio\HolidayWeather;
 use App\Services\Studio\StudioProviderSettings;
 use App\Support\LockedWrite;
 use Illuminate\Support\Facades\Cache;
@@ -150,6 +152,10 @@ class ListingStudioPaidPipeline
             return;
         }
         $item = ListingStudioOrderItem::where('workspace_id', $workspace->id)->whereKey($workspace->listing_studio_order_item_id)->first();
+        if ($item?->status === 'completed' && $item->service === 'holiday' && HolidayWeather::includesVideo($item->options ?? [])) {
+            // A redelivery can follow a crash immediately after the still was committed.
+            HolidayVideo::enqueue($item);
+        }
         if (! $item || in_array($item->status, ['completed', 'failed', 'cancelled'], true)) {
             return;
         }
@@ -162,10 +168,14 @@ class ListingStudioPaidPipeline
                     throw new \RuntimeException('Private output is unavailable.');
                 }
                 $descriptor = app(ListingStudioPaidMedia::class)->completeOutput($item, ['disk' => ListingStudioPaidStorage::DISK, 'path' => $path]);
-                $orders->completeItem($item->id, $descriptor);
+                $delivered = $orders->completeItem($item->id, $descriptor);
             } catch (\Throwable $exception) {
                 $orders->holdItem($item->id, 'output_unavailable');
                 throw $exception;
+            }
+            // A video delay or outage must never block or reverse a delivered still.
+            if ($delivered->service === 'holiday' && HolidayWeather::includesVideo($delivered->options ?? [])) {
+                HolidayVideo::enqueue($delivered);
             }
         } elseif ($workspace->status === 'failed') {
             if ($workspace->operation['paidFailureDefinitive'] ?? false) {

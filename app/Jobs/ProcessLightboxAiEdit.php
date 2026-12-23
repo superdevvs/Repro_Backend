@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Exceptions\{EnhancementInputException, FalTerminalException, LawnSelectionRequired, OpenAiImageException, StudioProviderException};
 use App\Models\LightboxAiEdit;
 use App\Services\LightboxAi\{EditProgress, RenderEdit};
+use App\Services\Studio\HolidayVideo;
 use App\Support\LockedWrite;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -34,6 +35,11 @@ class ProcessLightboxAiEdit implements ShouldQueue
         if (! $lock->get()) { $this->release(12); return; }
         try {
             $edit = LightboxAiEdit::find($this->editId);
+            // Recover a worker exit between committing the finished still and enqueuing the optional clip.
+            if ($edit && $edit->includesHolidayVideo() && $edit->usable() && ! $edit->private_bytes_deleted_at) {
+                HolidayVideo::enqueue($edit);
+                return;
+            }
             if (! $edit || ! in_array($edit->status, LightboxAiEdit::ACTIVE, true)) return;
             $progress = new EditProgress($edit);
             $age = now()->timestamp - $edit->created_at->timestamp;

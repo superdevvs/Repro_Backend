@@ -2,11 +2,12 @@
 
 namespace Tests\Feature;
 
-use App\Jobs\{DetectLightboxScene, ProcessLightboxAiEdit};
-use App\Models\{LightboxAiEdit, ListingStudioSubscription, Shoot, ShootFile, User};
-use App\Services\LightboxAi\{EditAllowance, EditAreaMasks, EditFiles, EditRecipes, EditSources, SkyMask};
+use App\Jobs\{DetectLightboxScene, ProcessLightboxAiEdit, RenderHolidayVideo};
+use App\Models\{LightboxAiEdit, ListingStudioSubscription, Shoot, ShootFile, StudioHolidayVideo, User};
+use App\Services\LightboxAi\{EditAllowance, EditAreaMasks, EditFiles, EditGeneration, EditRecipes, EditSources, RenderEdit, SkyMask};
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\{Queue, Storage};
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\{Http, Queue, Storage};
 use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
@@ -91,6 +92,7 @@ class LightboxAiEditApiTest extends TestCase
         EditFiles::disk()->put('draft.jpg', ob_get_clean());
         $this->getJson($this->url())->assertOk()->assertJsonPath('data.jobs.0.has_download', false);
         $this->getJson($this->url().'/'.$edit->id.'/download')->assertForbidden();
+        $this->getJson($this->url().'/'.$edit->id.'/video')->assertForbidden();
         $publisher = app(\App\Services\LightboxAi\EditPublisher::class);
         $publisher->publish($edit, $editor, false, 1);
         $publisher->stage($edit->fresh(), 1, false);
@@ -263,6 +265,125 @@ class LightboxAiEditApiTest extends TestCase
         }
         $this->assertDatabaseCount('lightbox_ai_edits', 16);
         Queue::assertPushed(ProcessLightboxAiEdit::class, 16);
+    }
+
+    public function test_holiday_preview_uses_the_selected_exterior_and_can_replay_after_the_window_closes(): void
+    {
+        $this->travelTo(now()->setDate(2026, 12, 23));
+        $url = $this->url();
+        $settings = ['snow' => 'none', 'decorations' => 'maximum', 'style' => 'woodland'];
+        $input = $this->request(['tool' => 'holiday', 'settings' => $settings]);
+        $this->correct(extra: ['scene' => 'interior']);
+        $this->postJson($url, $input)->assertUnprocessable();
+        $this->correct(extra: ['signals' => []]);
+        $tool = collect($this->getJson($url)->assertOk()->json('data.tools'))->firstWhere('id', 'holiday');
+        $this->assertTrue($tool['enabled']);
+        $this->assertSame('2027-01-07T00:00:00-05:00', $tool['availableUntil']);
+        $this->assertSame(['classic', 'champagne', 'nordic', 'woodland', 'jewel'], array_column($tool['styles'], 'value'));
+        $this->postJson($url, ['settings' => ['prompt' => 'swap the house']] + $input)->assertUnprocessable();
+        $first = $this->postJson($url, $input)->assertAccepted()->assertJsonPath('data.settings', $settings)->json('data.id');
+        $edit = LightboxAiEdit::findOrFail($first);
+        $this->assertSame([$this->file->id], $edit->source_ids);
+        $this->assertSame('reserved', $edit->quota_state);
+        $this->assertFalse(in_array('holiday', app(\App\Services\LightboxAi\EditScenes::class)
+            ->present('ready', ['scene' => 'exterior'], $edit)['tools'], true));
+        $second = $this->request(['tool' => 'holiday', 'settings' => ['snow' => 'light'] + $settings]);
+        $this->assertNotSame($first, $this->postJson($url, $second)->assertAccepted()->json('data.id'));
+
+        $this->travelTo(now()->setDate(2027, 1, 7)->setTime(5, 0));
+        $this->assertNotContains('holiday', array_column($this->getJson($url)->assertOk()->json('data.tools'), 'id'));
+        $this->postJson($url, $input)->assertAccepted()->assertJsonPath('data.id', $first);
+        $this->postJson($url, $this->request(['tool' => 'holiday', 'variation' => true]))->assertStatus(503);
+        $this->assertDatabaseCount('lightbox_ai_edits', 2);
+        Queue::assertPushed(ProcessLightboxAiEdit::class, 2);
+    }
+
+    public function test_holiday_motion_starts_once_from_the_finished_private_photo_only_when_requested(): void
+    {
+        $this->travelTo(now()->setDate(2026, 12, 23));
+        Http::preventStrayRequests();
+        $this->correct();
+        $url = $this->url();
+        foreach (['santa', 'video'] as $flag) {
+            $this->postJson($url, $this->request(['tool' => 'holiday', 'settings' => [$flag => 'true']]))->assertUnprocessable();
+        }
+        $photo = UploadedFile::fake()->image('listing.jpg', 640, 480);
+        $jpeg = file_get_contents($photo->getRealPath());
+        EditFiles::put('fixture.jpg', $jpeg);
+        $this->mock(EditSources::class)->shouldReceive('neutral')->times(3)->andReturn('fixture.jpg');
+        $this->mock(EditGeneration::class)->shouldReceive('run')->times(3)->andReturn($jpeg);
+        foreach ([[], ['video' => true], ['santa' => true]] as $settings) {
+            $input = $this->request(['tool' => 'holiday', 'settings' => $settings]);
+            $id = $this->postJson($url, $input)->assertAccepted()->assertJsonPath('data.videoStatus', null)->json('data.id');
+            $this->getJson($url.'/'.$id.'/video')->assertConflict();
+            $worker = new ProcessLightboxAiEdit($id);
+            $worker->handle(app(RenderEdit::class));
+            $worker->handle(app(RenderEdit::class));
+            $expected = $settings ? 'queued' : null;
+            $this->postJson($url, $input)->assertAccepted()->assertJsonPath('data.id', $id)
+                ->assertJsonPath('data.videoStatus', $expected);
+            $this->getJson($url.'/'.$id)->assertOk()->assertJsonPath('data.status', 'ready')
+                ->assertJsonPath('data.videoStatus', $expected)->assertJsonMissingPath('data.provider_state');
+            $this->getJson($url)->assertOk()->assertJsonPath('data.jobs.0.videoStatus', $expected);
+            $this->getJson($url.'/'.$id.'/video')->assertNotFound();
+            $this->get($url.'/'.$id.'/download')->assertOk()->assertStreamedContent($jpeg);
+            if (! $settings) {
+                $this->assertDatabaseCount('studio_holiday_videos', 0);
+                $this->postJson($url, ['settings' => ['video' => true]] + $input)->assertConflict();
+            }
+            if (isset($settings['santa'])) {
+                $this->postJson($url, ['settings' => $settings + ['video' => true]] + $input)
+                    ->assertAccepted()->assertJsonPath('data.id', $id);
+            }
+        }
+        $this->assertSame(3, LightboxAiEdit::where('quota_state', 'consumed')->count());
+        $this->assertDatabaseCount('studio_holiday_videos', 2);
+        Queue::assertPushed(ProcessLightboxAiEdit::class, 3);
+        Queue::assertPushed(RenderHolidayVideo::class, 2);
+        Http::assertNothingSent();
+    }
+
+    public function test_holiday_video_respects_edit_ownership_delivery_access_and_private_retention(): void
+    {
+        $this->travelTo(now()->setDate(2026, 12, 23));
+        Http::preventStrayRequests();
+        $this->correct();
+        $url = $this->url();
+        $id = $this->postJson($url, $this->request(['tool' => 'holiday', 'settings' => ['video' => true]]))
+            ->assertAccepted()->json('data.id');
+        $edit = LightboxAiEdit::findOrFail($id);
+        $photo = UploadedFile::fake()->image('listing.jpg', 640, 480);
+        $jpeg = file_get_contents($photo->getRealPath());
+        $still = EditFiles::path($id, 'clean.jpg');
+        EditFiles::put($still, $jpeg);
+        $edit->update(['status' => 'ready', 'quota_state' => 'consumed', 'result_path' => $still, 'expires_at' => now()->addDays(30)]);
+        // A redelivered worker can recover a finished still with no video reservation yet.
+        (new ProcessLightboxAiEdit($id))->handle(app(RenderEdit::class));
+        $video = StudioHolidayVideo::where('source_type', 'edit')->where('source_id', (string) $id)->sole();
+        $video->update(['status' => 'failed']);
+        $this->getJson($url.'/'.$id)->assertOk()->assertJsonPath('data.videoStatus', 'failed')->assertJsonPath('data.has_download', true);
+        $mp4 = "\x00\x00\x00\x18ftypmp42".str_repeat("\x00", 1024);
+        $clip = EditFiles::path($id, 'holiday.mp4');
+        EditFiles::disk()->put($clip, $mp4);
+        $video->update(['status' => 'completed', 'output_sha256' => hash('sha256', $mp4), 'input_sha256' => hash('sha256', $jpeg)]);
+        $this->travel(16)->days();
+        $endpoint = $url.'/'.$id.'/video';
+        $this->getJson($url.'/'.$id)->assertOk()->assertJsonPath('data.videoStatus', 'completed')
+            ->assertJsonMissingPath('data.output_sha256')->assertJsonMissingPath('data.provider_state');
+        $this->get($endpoint)->assertOk()->assertHeader('Content-Type', 'video/mp4')->assertStreamedContent($mp4);
+        Sanctum::actingAs($this->manager);
+        $this->getJson($endpoint)->assertNotFound();
+        Sanctum::actingAs($this->client);
+        $this->getJson($this->url($this->file()).'/'.$id.'/video')->assertNotFound();
+        $this->shoot->update(['payment_status' => 'unpaid']);
+        $this->getJson($endpoint)->assertForbidden();
+        $this->shoot->update(['payment_status' => 'paid']);
+        $this->travel(15)->days();
+        $this->getJson($endpoint)->assertGone();
+        $this->getJson($url.'/'.$id)->assertOk()->assertJsonPath('data.videoStatus', null);
+        $this->artisan('lightbox-ai:maintain')->assertSuccessful();
+        EditFiles::disk()->assertMissing([$still, $clip]);
+        Http::assertNothingSent();
     }
 
     public function test_local_sky_selection_runs_once_and_binds_the_mask_to_actor_source_and_tool(): void

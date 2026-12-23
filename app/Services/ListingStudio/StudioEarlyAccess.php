@@ -74,7 +74,7 @@ final class StudioEarlyAccess
         }
         $starter = collect($this->catalog->plans())->firstWhere('code', 'starter');
         $services = collect(config('listing-studio.services'))->filter(fn ($service, $code) =>
-            config('listing-studio.paid_services.'.$code))->pluck('name')->all();
+            config('listing-studio.paid_services.'.$code) && ($code !== 'holiday' || $this->catalog->holidayAvailable()))->pluck('name')->all();
 
         return $starter && $services ? ['plan' => $starter + ['firstMonthCents' => $this->discounted($starter['monthlyPriceCents'])], 'services' => $services,
             'humanRevisions' => (bool) config('listing-studio.human_revisions_enabled'),

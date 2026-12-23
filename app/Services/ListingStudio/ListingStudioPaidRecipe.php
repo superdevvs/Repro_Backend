@@ -2,6 +2,7 @@
 
 namespace App\Services\ListingStudio;
 
+use App\Services\Studio\HolidayWeather;
 use App\Services\Studio\VirtualStagingOptions;
 
 /** Versioned server-owned recipe; clients cannot select prompts, routes or provider controls. */
@@ -9,7 +10,7 @@ class ListingStudioPaidRecipe
 {
     public const VERSION = 'quality-v2';
 
-    public const PRESETS = ['staging' => 'virtual-staging', 'decluttering' => 'listing-ready', 'grass' => 'green-grass', 'twilight' => 'twilight'];
+    public const PRESETS = ['staging' => 'virtual-staging', 'decluttering' => 'listing-ready', 'grass' => 'green-grass', 'twilight' => 'twilight', 'holiday' => 'holiday'];
 
     public const LEGACY_DECLUTTER_PROMPT = 'Remove loose everyday clutter such as scattered clothing, papers, toys, trash and loose countertop items. Preserve all furniture, permanent fixtures, appliances, cabinetry, doors, windows, flooring, architectural details, room layout and camera perspective. Do not empty the room, add furniture or alter the property.';
 
@@ -48,13 +49,14 @@ class ListingStudioPaidRecipe
 
         return ['version' => $version, 'preset' => self::PRESETS[$service], 'type' => $service === 'decluttering' ? 'revision' : 'generate',
             'prompt' => match ($service) {
+                'holiday' => HolidayWeather::prompt($options),
                 'twilight' => $legacy ? self::PREVIOUS_TWILIGHT_PROMPT : self::TWILIGHT_PROMPT, 'grass' => $legacy ? '' : self::GRASS_PROMPT, default => ''
             }, 'adjustments' => $adjustments,
             'payload' => $service === 'decluttering' ? ['mediaId' => 'source', 'prompt' => $legacy ? self::PREVIOUS_DECLUTTER_PROMPT : self::DECLUTTER_PROMPT] : [],
             'routeKey' => $service === 'decluttering' ? 'revision' : self::PRESETS[$service],
             'route' => match ($service) {
                 'staging' => ['provider' => 'virtualstagingai', 'model' => 'staging', 'fallback' => null],
-                'decluttering', 'twilight' => ['provider' => 'fal', 'model' => 'fal-ai/nano-banana-pro/edit', 'fallback' => null],
+                'decluttering', 'twilight', 'holiday' => ['provider' => 'fal', 'model' => 'fal-ai/nano-banana-pro/edit', 'fallback' => null],
                 'grass' => $legacy ? ['provider' => 'autoenhance', 'model' => 'enhance', 'fallback' => null] : ['provider' => 'fal', 'model' => 'fal-ai/nano-banana-pro/edit', 'fallback' => null],
                 default => ['provider' => 'autoenhance', 'model' => 'enhance', 'fallback' => null],
             }];

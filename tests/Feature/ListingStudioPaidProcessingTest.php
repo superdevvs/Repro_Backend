@@ -12,12 +12,16 @@ use App\Models\ListingStudioRevisionTask;
 use App\Models\ListingStudioUpload;
 use App\Models\StudioWorkspace;
 use App\Models\User;
+use App\Services\FalService;
+use App\Services\ListingStudio\ListingStudioCatalogService;
+use App\Services\ListingStudio\ListingStudioOrderService;
 use App\Services\ListingStudio\ListingStudioPaidMedia;
 use App\Services\ListingStudio\ListingStudioPaidOutcomeGuard;
 use App\Services\ListingStudio\ListingStudioPaidPipeline;
 use App\Services\ListingStudio\ListingStudioPaidRecipe;
 use App\Services\ListingStudio\ListingStudioPaidSourceResolver;
 use App\Services\ListingStudio\ListingStudioRevisionService;
+use App\Services\Studio\HolidayWeather;
 use App\Services\Studio\WorkspaceImageOperations;
 use App\Services\Studio\WorkspaceMediaService;
 use App\Services\Studio\WorkspaceProcessor;
@@ -48,6 +52,166 @@ class ListingStudioPaidProcessingTest extends TestCase
         Storage::fake('public');
         Queue::fake();
         Http::preventStrayRequests();
+    }
+
+    public function test_holiday_window_is_eastern_configurable_and_closed_on_invalid_dates(): void
+    {
+        $catalog = app(ListingStudioCatalogService::class);
+        $season = fn () => collect($catalog->present()['services'])->firstWhere('id', 'holiday');
+        config(['services.fal.key' => 'fixture', 'listing-studio.paid_services.holiday' => true]);
+        $this->travelTo(now()->setDate(2026, 12, 1)->setTime(4, 59, 59));
+        $this->assertNull($season());
+        $this->travel(1)->second();
+        $this->assertSame('2027-01-07T00:00:00-05:00', $season()['availableUntil']);
+        $this->assertTrue($season()['aiAvailable']);
+        $this->assertSame(1000, $season()['aiPriceCents']);
+        $this->assertSame(1500, $season()['revisionBasePriceCents']);
+        config(['services.fal.key' => '']);
+        $this->assertFalse($season()['aiAvailable']);
+        config(['services.fal.key' => 'fixture', 'listing-studio.paid_services.holiday' => false]);
+        $this->assertNull($season());
+        config(['listing-studio.paid_services.holiday' => true, 'listing-studio.holiday.ends_on' => '2026-12-24']);
+        $this->assertSame('2026-12-25T00:00:00-05:00', $season()['availableUntil']);
+        config(['listing-studio.holiday.ends_on' => '2026-12-32']);
+        $this->assertNull($season());
+    }
+
+    public function test_holiday_quote_rejects_arbitrary_prompts_and_non_seasonal_options(): void
+    {
+        $this->travelTo(now()->setDate(2026, 12, 23));
+        config(['services.fal.key' => 'fixture', 'listing-studio.paid_services.holiday' => true]);
+        $client = User::factory()->create(['role' => 'client']);
+        Sanctum::actingAs($client);
+        $upload = app(ListingStudioPaidMedia::class)->upload($client, UploadedFile::fake()->image('photo.jpg'), (string) Str::uuid());
+        $data = ['kind' => 'ai_edit', 'service' => 'holiday', 'source' => ['kind' => 'upload', 'id' => $upload->id]];
+        $url = '/api/listing-studio/client/quotes';
+        foreach ([['style' => 'modern'], ['roomType' => 'living'], ['snow' => true], ['decorations' => 'heavy'],
+            ['santa' => 'true'], ['video' => 1], ['santa' => null], ['video' => []],
+            ['prompt' => 'renovate'], ['model' => 'custom'], ['snow' => ['light']]] as $bad) {
+            $this->postJson($url, $data + ['options' => $bad])->assertUnprocessable();
+        }
+        $this->postJson($url, ['service' => 'staging', 'options' => ['snow' => 'none']] + $data)->assertUnprocessable();
+        $this->postJson($url, $data + ['instructions' => 'replace the house'])->assertUnprocessable();
+        $this->assertDatabaseCount('listing_studio_quotes', 0);
+        $this->postJson($url, $data)->assertCreated()->assertJsonPath('data.quote.options', HolidayWeather::DEFAULTS);
+        $this->postJson($url, $data + ['options' => ['video' => true]])->assertCreated()
+            ->assertJsonPath('data.quote.options', HolidayWeather::DEFAULTS + ['video' => true]);
+        $this->assertDatabaseCount('listing_studio_orders', 0);
+        Http::assertNothingSent();
+    }
+
+    public function test_holiday_styles_change_only_decorated_looks_and_have_stable_recipes(): void
+    {
+        $looks = [];
+        $sculptures = ['classic' => 'snowman', 'champagne' => 'resting deer', 'nordic' => 'sculpted fir trees', 'woodland' => 'sitting fox', 'jewel' => 'carved gift boxes'];
+        $bases = ['none' => 'the only snow', 'light' => 'sparse dusting', 'natural' => 'shallow compression line'];
+        foreach (['none', 'light', 'natural'] as $snow) {
+            $weatherOnly = HolidayWeather::prompt(['snow' => $snow, 'decorations' => 'off']);
+            $this->assertStringNotContainsString('sculptures', $weatherOnly);
+            $this->assertStringContainsString('Adjust weather only', $weatherOnly);
+            foreach (['classic', 'champagne', 'nordic', 'woodland', 'jewel'] as $style) {
+                $this->assertSame($weatherOnly, HolidayWeather::prompt(compact('snow', 'style') + ['decorations' => 'off']));
+                foreach (['minimal', 'medium', 'maximum'] as $decorations) {
+                    $options = compact('snow', 'decorations', 'style');
+                    $prompt = ListingStudioPaidRecipe::definition('holiday', $options)['prompt'];
+                    $this->assertSame($prompt, HolidayWeather::prompt(array_reverse($options)));
+                    $this->assertStringContainsString('Preserve the exact property', $prompt);
+                    if ($decorations === 'maximum') {
+                        $this->assertStringContainsString('hand-carved snow sculptures', $prompt);
+                        $this->assertStringContainsString($sculptures[$style], $prompt);
+                        $this->assertStringContainsString($bases[$snow], $prompt);
+                        $this->assertStringContainsString('no safe outdoor ground', $prompt);
+                    } else {
+                        $this->assertStringNotContainsString('sculptures', $prompt);
+                    }
+                    $looks[] = $prompt;
+                }
+            }
+        }
+        $this->assertCount(45, array_unique($looks));
+    }
+
+    public function test_holiday_santa_chooses_exactly_one_scene_and_video_keeps_that_moment(): void
+    {
+        $this->assertSame(HolidayWeather::DEFAULTS, HolidayWeather::options(['santa' => false, 'video' => false]));
+        $this->assertFalse(HolidayWeather::includesVideo(HolidayWeather::DEFAULTS));
+        foreach (['none', 'light', 'natural'] as $snow) {
+            foreach (['off', 'minimal', 'medium', 'maximum'] as $decorations) {
+                $options = compact('snow', 'decorations');
+                $this->assertSame(HolidayWeather::prompt($options), HolidayWeather::prompt($options + ['video' => true]));
+                $santa = HolidayWeather::options($options + ['santa' => true, 'video' => true]);
+                $this->assertArrayNotHasKey('video', $santa);
+                $this->assertTrue(HolidayWeather::includesVideo($santa));
+                $this->assertTrue(HolidayWeather::includesVideo($options + ['video' => true]));
+                $prompt = HolidayWeather::prompt($santa);
+                foreach (['Choose exactly ONE moment', 'gentle landing', 'wrapped gift', 'distant flyover'] as $phrase) {
+                    $this->assertStringContainsString($phrase, $prompt);
+                }
+                $this->assertStringNotContainsString('added people', $prompt);
+                $this->assertStringContainsString('ONE Santa', HolidayWeather::motionPrompt($santa));
+                $this->assertStringNotContainsString('Santa', HolidayWeather::motionPrompt($options));
+                $this->assertStringContainsString('Locked tripod', HolidayWeather::motionPrompt($options));
+            }
+        }
+    }
+
+    public function test_holiday_accepted_order_keeps_original_source_and_renders_once_across_cutoff(): void
+    {
+        $this->travelTo(now()->setDate(2027, 1, 7)->setTime(4, 59));
+        config(['listing-studio.paid_services.holiday' => true, 'listing-studio.paid_checkout_enabled' => true,
+            'listing-studio.stripe_enabled' => true, 'services.fal.key' => 'fixture', 'services.autoenhance.api_key' => null]);
+        $client = User::factory()->create(['role' => 'client']);
+        Sanctum::actingAs($client);
+        $upload = app(ListingStudioPaidMedia::class)->upload($client, UploadedFile::fake()->image('listing.jpg', 640, 480), (string) Str::uuid());
+        $options = ['snow' => 'natural', 'decorations' => 'maximum', 'style' => 'nordic', 'santa' => true];
+        $data = ['kind' => 'ai_edit', 'service' => 'holiday', 'source' => ['kind' => 'upload', 'id' => $upload->id], 'options' => $options];
+        $url = '/api/listing-studio/client/quotes';
+        $quote = $this->postJson($url, $data)->assertCreated()->assertJsonPath('data.quote.options', $options)
+            ->assertJsonPath('data.quote.expiresAt', '2027-01-07T05:00:00+00:00')->json('data.quote.id');
+        $orders = app(ListingStudioOrderService::class);
+        $key = (string) Str::uuid();
+        $order = $orders->acceptQuote($client, $quote, 'card', $key)['order'];
+        $this->assertSame($options, $order->item->options);
+        DB::transaction(function () use ($order, $orders) {
+            $order->update(['funding_status' => 'settled', 'paid_amount_cents' => $order->total_cents]);
+            $orders->fundOrder($order);
+        });
+        $this->travel(1)->minute();
+        $this->assertNull(HolidayWeather::availableUntil());
+        $this->postJson($url, $data)->assertStatus(503);
+        $this->assertFalse($orders->acceptQuote($client, $quote, 'card', $key)['created']);
+        $item = $order->item->fresh();
+        app(ListingStudioPaidPipeline::class)->start($item->id, $item->processing_attempt_id);
+        $workspace = StudioWorkspace::findOrFail($item->fresh()->workspace_id);
+        $this->assertSame($upload->sha256, $item->fresh()->source_snapshot['sha256']);
+        $this->assertSame(HolidayWeather::prompt($options), $workspace->config['prompt']);
+        $fal = $this->mock(FalService::class);
+        $model = 'fal-ai/nano-banana-pro/edit';
+        $fal->shouldReceive('submitModel')->once()->withArgs(function ($name, $payload) use ($model) {
+            $this->assertSame($model, $name);
+            $this->assertCount(1, $payload['image_urls']);
+            $this->assertSame('auto', $payload['aspect_ratio']);
+            foreach (['freshly settled', 'festive', 'Nordic spruce', 'sculpted fir trees', 'Preserve the exact property'] as $phrase) {
+                $this->assertStringContainsString($phrase, $payload['prompt']);
+            }
+            return true;
+        })->andReturn('holiday-job');
+        $fal->shouldReceive('modelStatus')->once()->with($model, 'holiday-job')->andReturn('COMPLETED');
+        $fal->shouldReceive('modelImageResult')->once()->with($model, 'holiday-job')->andReturn('data:image/jpeg;base64,'.base64_encode($this->jpeg()));
+        $job = new ProcessStudioWorkspace($workspace->id, $workspace->operation['id']);
+        $job->handle(app(WorkspaceProcessor::class));
+        $job->handle(app(WorkspaceProcessor::class));
+        $this->assertSame('completed', $item->fresh()->status);
+        Storage::disk('listing_studio_orders')->assertExists($item->fresh()->output_descriptor['path']);
+        $this->assertTrue($orders->present($order->fresh())['actions']['canDownload']);
+        app(ListingStudioPaidPipeline::class)->syncWorkspace($workspace->fresh());
+        Queue::assertPushed(\App\Jobs\RenderHolidayVideo::class, 1);
+        $this->assertSame($options, $orders->present($order->fresh())['item']['options']);
+        $this->assertSame('queued', $orders->present($order->fresh())['item']['videoStatus']);
+        $this->getJson('/api/listing-studio/client/orders/'.$order->id.'/video')->assertNotFound();
+        Sanctum::actingAs(User::factory()->create(['role' => 'client']));
+        $this->getJson('/api/listing-studio/client/orders/'.$order->id.'/video')->assertNotFound();
+        Http::assertNothingSent();
     }
 
     public function test_old_paid_grass_recipe_remains_authorized_without_becoming_a_new_render(): void

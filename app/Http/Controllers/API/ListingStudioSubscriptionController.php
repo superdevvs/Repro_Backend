@@ -16,13 +16,14 @@ class ListingStudioSubscriptionController extends Controller
 {
     public function index(Request $request, ListingStudioAccess $access, ListingStudioCreditService $credits): JsonResponse
     {
-        abort_unless(in_array($access->role($request->user()), ['admin', 'superadmin', 'salesrep'], true), 403);
+        $all = $access->canViewAll($request->user());
+        abort_unless($all || $access->role($request->user()) === 'salesrep', 403);
         $data = $request->validate([
             'q' => ['nullable', 'string', 'max:100'], 'page' => ['sometimes', 'integer', 'min:1'],
             'status' => ['nullable', Rule::in(['active', 'past_due', 'unpaid', 'canceled', 'incomplete', 'incomplete_expired', 'trialing', 'paused', 'needs_attention'])],
         ]);
         $query = ListingStudioSubscription::with(['client', 'accountSetup']);
-        if (! $access->isAdmin($request->user())) {
+        if (! $all) {
             $query->whereIn('client_id', $access->clients($request->user())->select('users.id'));
         }
         if (! empty($data['status'])) {

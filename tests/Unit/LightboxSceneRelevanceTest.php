@@ -10,6 +10,7 @@ class LightboxSceneRelevanceTest extends TestCase
 {
     public function test_scene_suggestions_require_visible_evidence_and_skip_prior_treatments(): void
     {
+        $this->travelTo(now()->setDate(2026, 11, 1));
         $service = new EditScenes;
         foreach (array_keys(config('lightbox-ai.tools')) as $tool) config(["lightbox-ai.tools.{$tool}.enabled" => true]);
         $outside = ['scene' => 'exterior', 'signals' => ['lawn' => true, 'daylight' => true, 'sky' => true]];

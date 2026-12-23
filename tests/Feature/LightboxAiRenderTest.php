@@ -92,6 +92,7 @@ class LightboxAiRenderTest extends TestCase
         $regions = [[[0.2, 0.2], [0.6, 0.25], [0.5, 0.7]]];
         return [
             ['twilight', [], EditRecipes::FLARE, 'image/png'],
+            'Christmas weather' => ['holiday', ['snow' => 'none', 'decorations' => 'maximum', 'style' => 'woodland'], EditGeneration::NANO, 'image/jpeg'],
             ['green-grass', ['regions' => $regions], EditRecipes::FLARE, 'image/png'],
             ['green-grass', ['regions' => $regions, 'style' => 'deep'], EditRecipes::FLARE, 'image/png'],
             ['twilight', ['style' => 'indigo'], EditRecipes::FLARE, 'image/png'],
@@ -152,6 +153,16 @@ class LightboxAiRenderTest extends TestCase
             $this->assertSame($mime, $edit->result_mime);
             $this->assertSame($mime, EditFiles::dimensions(EditFiles::disk()->get($edit->result_path))['mime']);
             $this->assertTrue(EditFiles::disk()->exists(EditFiles::path($edit->id, 'native')));
+        }
+        if ($tool === 'holiday') {
+            $post = Http::recorded(fn ($r) => $r->method() === 'POST')->first()[0];
+            $this->assertSame('https://queue.fal.run/'.$model, $post->url());
+            $source = EditFiles::disk()->get($edit->provider_state['source_preview_path']);
+            $this->assertSame(['data:image/jpeg;base64,'.base64_encode($source)], $post['image_urls']);
+            $this->assertStringContainsString('Remove outdoor snow', $post['prompt']);
+            $this->assertStringContainsString('Rustic cedar', $post['prompt']);
+            $this->assertStringContainsString('hand-carved snow sculptures depicting a sitting fox', $post['prompt']);
+            $this->assertStringContainsString('The sculptures are the only snow', $post['prompt']);
         }
         if (in_array($tool, ['twilight', 'golden-hour', 'declutter', 'green-grass'], true)) {
             $post = Http::recorded(fn ($r) => $r->method() === 'POST')->first()[0];

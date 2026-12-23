@@ -545,7 +545,7 @@ Route::middleware('auth:sanctum')->prefix('profile')->group(function () {
     Route::delete('/security/sessions/{tokenId}', [ProfileSecurityController::class, 'revokeSession'])->whereNumber('tokenId');
 });
 
-Route::middleware(['auth:sanctum', 'role:client,salesRep,rep,admin,superadmin'])->prefix('listing-studio')->group(function () {
+Route::middleware(['auth:sanctum', \App\Http\Middleware\EnsureListingStudioEnrollment::class])->prefix('listing-studio')->group(function () {
     Route::get('/subscriptions', [\App\Http\Controllers\API\ListingStudioSubscriptionController::class, 'index']);
     Route::get('/catalog', [ListingStudioRequestController::class, 'catalog']);
     Route::get('/clients', [ListingStudioRequestController::class, 'clients']);
@@ -866,7 +866,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/selection-mask', 'selectionMask')->middleware('throttle:60,1');
         Route::get('/selection-mask', 'selectionMask');
         Route::get('/{edit}', 'show')->whereNumber('edit');
-        Route::get('/{edit}/{asset}', 'asset')->whereNumber('edit')->whereIn('asset', ['original', 'thumbnail', 'preview', 'download']);
+        Route::get('/{edit}/{asset}', 'asset')->whereNumber('edit')->whereIn('asset', ['original', 'thumbnail', 'preview', 'download', 'video']);
         Route::post('/{edit}/publish', 'publish')->whereNumber('edit');
         Route::post('/{edit}/undo', 'undo')->whereNumber('edit');
     });

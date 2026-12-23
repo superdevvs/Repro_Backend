@@ -4,7 +4,9 @@ namespace App\Http\Controllers\API;
 
 use App\Exceptions\PublicApiException;
 use App\Http\Controllers\Controller;
+use App\Services\MarketingStudio\StudioInsights;
 use App\Services\MarketingStudio\StudioProjects;
+use App\Services\SocialStudio\SocialMedia;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
@@ -25,6 +27,17 @@ final class MarketingStudioController extends Controller
     ];
 
     public function __construct(private readonly StudioProjects $projects) {}
+
+    public function listingForPhoto(Request $request, SocialMedia $media, string $listingShootId, string $listingFileId): JsonResponse
+    {
+        $user = $request->user();
+        $selected = $media->eligible($user)->findOrFail($listingShootId);
+        $listing = $media->listing($user, $selected);
+        abort_unless($listing && collect($listing['assets'])->contains(fn ($asset) => (string) $asset['fileId'] === $listingFileId
+            && str_starts_with($asset['mime'], 'image/')), 404);
+
+        return $this->result(['id' => $listing['id']]);
+    }
 
     private function result(array $data): JsonResponse
     {
@@ -103,6 +116,13 @@ final class MarketingStudioController extends Controller
         ], 2129920);
 
         return $this->result($this->projects->save($request->user(), $data));
+    }
+
+    public function insights(Request $request, StudioInsights $insights): JsonResponse
+    {
+        $data = $request->validate(['days' => 'sometimes|integer|in:7,30,90']);
+
+        return $this->result($insights->summary((int) ($data['days'] ?? 30)));
     }
 
     public function projects(Request $request): JsonResponse

@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\ListingStudioOrder;
 use App\Services\ListingStudio\ListingStudioPaidMedia;
 use App\Services\ListingStudio\ListingStudioPaidStorage;
+use App\Services\Studio\HolidayVideo;
 use Illuminate\Http\Request;
 
 class ListingStudioPaidMediaController extends Controller
@@ -52,6 +53,14 @@ class ListingStudioPaidMediaController extends Controller
         return response($bytes)->withHeaders(['Content-Type' => $descriptor['mime'],
             'Content-Disposition' => 'attachment; filename="listing-studio-'.$record->id.'.'.$media->extension($descriptor['mime']).'"',
             'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff']);
+    }
+
+    public function video(Request $request, string $order)
+    {
+        $record = ListingStudioOrder::where('client_id', $request->user()->id)->with('item')->findOrFail($order);
+        abort_unless($record->item?->status === 'completed' && $record->item->service === 'holiday', 404);
+
+        return HolidayVideo::download($record->item);
     }
 
     private function image(string $bytes)

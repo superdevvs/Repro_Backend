@@ -23,7 +23,7 @@ class ListingStudioLegacyBillingCatalogTest extends TestCase
         Queue::fake();
         config(['listing-studio.paid_enabled' => false, 'listing-studio.paid_checkout_enabled' => false]);
         $legacy = app(ListingStudioCatalogService::class)->legacy();
-        foreach (['admin', 'superadmin', 'client', 'salesRep', 'rep'] as $role) {
+        foreach (['admin', 'superadmin', 'editing_manager', 'client', 'salesRep', 'rep'] as $role) {
             Sanctum::actingAs(User::factory()->create(['role' => $role]));
             $response = $this->getJson('/api/listing-studio/catalog')->assertOk()
                 ->assertJsonPath('data.billing.version', 'catalog-v1')
@@ -58,17 +58,19 @@ class ListingStudioLegacyBillingCatalogTest extends TestCase
         Queue::assertNothingPushed();
     }
 
-    public function test_catalog_extension_does_not_expand_roles_or_grant_admin_delegated_purchase_access(): void
+    public function test_catalog_access_does_not_grant_delegated_purchase_access(): void
     {
         config(['listing-studio.delegated_enabled' => true]);
-        foreach (['editing_manager', 'editor', 'photographer'] as $role) {
+        foreach (['editor', 'photographer'] as $role) {
             Sanctum::actingAs(User::factory()->create(['role' => $role]));
             $this->getJson('/api/listing-studio/catalog')->assertForbidden();
         }
         $client = User::factory()->create(['role' => 'client']);
-        Sanctum::actingAs(User::factory()->create(['role' => 'admin']));
-        $this->postJson('/api/listing-studio/staff/clients/'.$client->id.'/billing-requests', [])->assertForbidden();
-        $this->getJson('/api/listing-studio/client/account')->assertForbidden();
+        foreach (['admin', 'editing_manager'] as $role) {
+            Sanctum::actingAs(User::factory()->create(['role' => $role]));
+            $this->postJson('/api/listing-studio/staff/clients/'.$client->id.'/billing-requests', [])->assertForbidden();
+            $this->getJson('/api/listing-studio/client/account')->assertForbidden();
+        }
         $this->assertDatabaseCount('listing_studio_billing_requests', 0);
     }
 }

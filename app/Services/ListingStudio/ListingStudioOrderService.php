@@ -11,6 +11,8 @@ use App\Models\ListingStudioOutbox;
 use App\Models\ListingStudioQuote;
 use App\Models\StudioWorkspace;
 use App\Models\User;
+use App\Services\Studio\HolidayVideo;
+use App\Services\Studio\HolidayWeather;
 use App\Support\LockedWrite;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -361,6 +363,10 @@ class ListingStudioOrderService
                 'capturedCreditCents' => $reservation?->status === 'captured' ? $reservation->amount_cents : 0,
                 'paidAmountCents' => $order->paid_amount_cents, 'refundedAmountCents' => $order->refunded_amount_cents],
             'item' => ['id' => $item->id, 'status' => $item->status, 'progress' => $item->progress,
+                ...($item->service === 'holiday' && $item->kind === 'ai_edit' ? [
+                    'options' => HolidayWeather::options($item->options ?? []),
+                    'videoStatus' => $completed && HolidayWeather::includesVideo($item->options ?? []) ? HolidayVideo::status($item) : null,
+                ] : []),
                 'source' => ['kind' => $item->source_kind, 'id' => $item->source_id,
                     'originalPreviewAvailable' => $sourcePreviewAvailable],
                 'previewAvailable' => $completed && filled($item->output_descriptor['preview'] ?? null),

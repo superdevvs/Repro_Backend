@@ -7,6 +7,7 @@ use App\Jobs\PrepareLightboxSelection;
 use App\Models\{LightboxAiEdit, Shoot, ShootFile, User};
 use App\Services\LightboxAi\{EditAccess, EditArtifacts, EditFiles, EditPresentation, EditPublisher, EditRequests, EditSources};
 use App\Services\LightboxAi\EditAreaMasks;
+use App\Services\Studio\HolidayVideo;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Cache;
@@ -160,8 +161,14 @@ class LightboxAiEditController extends Controller
         $actor = $this->actor($request);
         $this->access->authorizeJob($actor, $shoot, $file, $edit);
         abort_if($edit->expired(), 410, 'This draft has expired.');
-        abort_if($asset === 'download' && $edit->source_kind === 'ordered', 403, 'Save this edit for review first.');
+        abort_if(in_array($asset, ['download', 'video'], true) && $edit->source_kind === 'ordered', 403, 'Save this edit for review first.');
         abort_unless($edit->usable(), 409, 'This preview is not ready.');
+        if ($asset === 'video') {
+            abort_if($edit->private_bytes_deleted_at, 410, 'This draft has expired.');
+            abort_unless($edit->includesHolidayVideo(), 404);
+
+            return HolidayVideo::download($edit);
+        }
         $disk = Storage::disk(LightboxAiEdit::DISK);
         $path = match ($asset) {
             'download' => $edit->result_path && $disk->exists($edit->result_path)

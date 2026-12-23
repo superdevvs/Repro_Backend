@@ -27,7 +27,7 @@ class ListingStudioAccountService
         $credit = $creditSubscription ? $this->credits->summary($creditSubscription) : null;
         $trialRows = ListingStudioGuestTrial::where('client_id', $client->id)->get(['service', 'status', 'completed_at']);
         $usage = [];
-        foreach (array_keys(config('listing-studio.services', [])) as $service) {
+        foreach (array_keys(ListingStudioGuestTrialService::SERVICES) as $service) {
             $rows = $trialRows->where('service', $service);
             $completed = (int) $rows->contains(fn ($trial) => $trial->completed_at || $trial->status === 'completed');
             $reserved = (int) ($completed === 0 && $rows->contains(fn ($trial) => in_array($trial->status, ['queued', 'processing', 'needs_attention'], true)));

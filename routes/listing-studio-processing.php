@@ -9,6 +9,7 @@ Route::middleware(['auth:sanctum', \App\Http\Middleware\EnsureListingStudioClien
     Route::get('/uploads/{upload}/preview', [ListingStudioPaidMediaController::class, 'uploadPreview'])->whereUuid('upload');
     Route::get('/orders/{order}/preview', [ListingStudioPaidMediaController::class, 'preview'])->whereUuid('order')->name('listing-studio.client.orders.preview');
     Route::get('/orders/{order}/download', [ListingStudioPaidMediaController::class, 'download'])->whereUuid('order');
+    Route::get('/orders/{order}/video', [ListingStudioPaidMediaController::class, 'video'])->whereUuid('order');
 });
 
 Route::middleware(['auth:sanctum', 'throttle:90,1'])->prefix('listing-studio/team/revisions')->group(function () {

@@ -15,7 +15,7 @@ class ListingStudioRevisionController extends Controller
     {
         $input = $request->validate(['status' => ['sometimes', 'in:queued,assigned,in_progress,delivered,cancelled'], 'page' => ['sometimes', 'integer', 'min:1'],
             'perPage' => ['sometimes', 'integer', 'min:1', 'max:100'], 'assigneeId' => ['sometimes', 'integer', 'min:1'],
-            'service' => ['sometimes', 'in:staging,decluttering,grass,twilight']]);
+            'service' => ['sometimes', Rule::in(array_keys(config('listing-studio.services', [])))]]);
         $query = $service->visible($request->user())->with(['item.client', 'assignee', 'deliveryAttempt'])->latest();
         if (isset($input['status'])) {
             $query->where('status', $input['status']);

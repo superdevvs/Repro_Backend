@@ -142,12 +142,48 @@ class SocialStudioTest extends TestCase
         (new ProcessSocialPost($id))->handle(app(SocialDispatch::class));
     }
 
-    public function test_only_real_active_client_can_access_the_studio(): void
+    public function test_only_authorized_primary_roles_can_access_the_studio(): void
     {
         $this->getJson(self::API.'channels')->assertOk()->assertJsonCount(16, 'data')
             ->assertJsonPath('data.0.manual', true)->assertJsonPath('data.0.direct', false);
         $this->getJson(self::API.'designs', ['X-Impersonate-User-Id' => (string) $this->client->id])->assertForbidden();
-        $this->actingAs(User::factory()->admin()->create())->getJson(self::API.'listings')->assertForbidden();
+        $this->actingAs(User::factory()->create(['role' => 'editor', 'secondary_roles' => ['admin']]))
+            ->getJson(self::API.'listings')->assertForbidden();
+    }
+
+    public function test_staff_use_released_listing_media_under_their_own_identity_and_permissions(): void
+    {
+        [$shoot, $file] = $this->delivery();
+        $owner = $this->getJson(self::API.'listings')->assertOk()
+            ->assertJsonPath('data.listings.0.shootId', $shoot->id)
+            ->assertJsonPath('data.listings.0.assets.0.fileId', $file->id)->json('data.listings.0');
+        $clientUpload = $this->upload();
+        $clientDesign = $this->createDesign($owner);
+        foreach (['admin', 'superadmin', 'editing_manager'] as $role) {
+            $this->actingAs(User::factory()->create(['role' => $role]));
+            $listing = $this->getJson(self::API.'listings')->assertOk()
+                ->assertJsonPath('data.listings.0.shootId', $shoot->id)
+                ->assertJsonPath('data.listings.0.assets.0.fileId', $file->id)->json('data.listings.0');
+            $this->assertNotSame($owner['id'], $listing['id']);
+            $this->getJson('/api/marketing-studio/listing-for-photo/'.$shoot->id.'/'.$file->id)->assertOk()->assertJsonPath('id', $listing['id']);
+            $this->getJson('/api/marketing-studio/listing-for-photo/'.$shoot->id.'/999999')->assertNotFound();
+            $this->getJson(self::API.'assets/'.$listing['coverId'])->assertOk();
+            $this->getJson(self::API.'assets/'.$owner['coverId'])->assertNotFound();
+            $this->getJson(self::API.'assets/'.$clientUpload)->assertNotFound();
+            $this->getJson(self::API.'designs/'.$clientDesign['id'])->assertNotFound();
+            $design = $this->createDesign($listing);
+            $id = $this->submit($this->approval($design))->assertCreated()->json('data.0.id');
+            $this->runPost($id);
+            $this->assertDatabaseHas('social_posts', ['id' => $id, 'status' => 'manual_ready']);
+        }
+        $file->update(['is_client_hidden' => true]);
+        $this->getJson(self::API.'assets/'.$listing['coverId'])->assertNotFound();
+        $file->update(['is_client_hidden' => false]);
+        $this->actingAs(User::factory()->create(['role' => 'admin', 'permission_overrides' => ['deny' => ['media-download']]]));
+        $this->getJson(self::API.'listings')->assertOk()->assertJsonCount(0, 'data.listings');
+        $this->actingAs($this->client);
+        $this->getJson(self::API.'assets/'.$listing['coverId'])->assertNotFound();
+        $this->getJson(self::API.'designs/'.$design['id'])->assertNotFound();
     }
 
     public function test_assets_are_private_deduplicated_scanned_and_tampering_is_detected(): void

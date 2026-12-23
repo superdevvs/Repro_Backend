@@ -1,6 +1,6 @@
 # Social Media Studio operations
 
-This release exposes authenticated client APIs under `/api/social-studio`. Staff, impersonated requests and inactive accounts cannot access them. All 16 channels support manual reminders. Direct dispatch defaults to off.
+The APIs under `/api/social-studio` are available to active clients, admins, superadmins and editing managers in their own accounts. The API checks primary roles and rejects impersonation. The scheduler and dispatch workers recheck account eligibility. All 16 channels support manual reminders. Direct dispatch defaults to off.
 
 ## Release checks
 
@@ -26,7 +26,7 @@ The separate shoot slideshow tool retains its existing Ayrshare configuration. P
 
 All JSON responses use a `data` envelope. Binary media requires authentication on every request. All timestamps are UTC instants. Include a numeric offset or Z plus a separate IANA display timezone when scheduling.
 
-- `GET listings?q=&page=` returns ten candidates per page, eligible results and `hasMore`. Continue when a page has no released files but has more candidates. `GET listings/{listingId}` fetches the full eligible source set by opaque identifier. Listing photos require ownership, delivery, payment or a zero balance and current file authorization.
+- `GET listings?q=&page=` returns ten candidates per page, eligible results and `hasMore`. Continue when a page has no released files but has more candidates. `GET listings/{listingId}` fetches the full eligible source set by opaque identifier. Clients see their own listings. Staff see listings within their shoot and edited-media permissions. Both require delivery, payment or a zero balance, approved visible files and current download authorization. Each listing includes `shootId` and each approved asset includes `fileId` for the in-app photo editor. Continue using account-scoped opaque IDs for Marketing Studio media, designs and publication.
 - `POST assets` takes a multipart `file` up to 150 MiB. JPEG, PNG, WebP, MP4, WebM and QuickTime source files are supported. `GET assets/{id}` retrieves the authorized original or render. Keep IDs in the document. Browser object URLs belong in local editor state.
 - `POST designs` saves a design up to 1 MiB with its title, format, optional listingId, assetIds and editable document. `PUT designs/{id}` requires the current version. `GET designs/{id}?version=1` opens an immutable version. `GET designs?page=` returns up to 30 current documents.
 - `GET channels` lists manual options and dispatch availability. `GET accounts` lists client-scoped connections and their supported formats. `POST accounts/link` takes a channel and returns a single-use authorization URL. Use `POST accounts/refresh` to load connections after authorization and `POST accounts/{id}/disconnect` to revoke a specific local UUID. Only one profile per channel can be selected in each approval.

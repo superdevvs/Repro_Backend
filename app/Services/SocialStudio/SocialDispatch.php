@@ -3,6 +3,7 @@
 namespace App\Services\SocialStudio;
 
 use App\Models\User;
+use App\Services\MarketingStudio\MarketingStudioAccess;
 use App\Services\SocialProviders\Publisher;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -42,7 +43,7 @@ final class SocialDispatch
             return;
         }
         $user = User::find($row->client_id);
-        if (! $user || $user->role !== 'client' || ! $user->isAccountEligibleForAuthentication() ||
+        if (! MarketingStudioAccess::eligible($user) ||
             ! $row->approved_at || ! $row->rights_confirmed_at) {
             $this->attention($row, 'Account or approval unavailable.');
 
@@ -96,7 +97,7 @@ final class SocialDispatch
             if (! $fresh || $fresh->status !== 'dispatching' || $fresh->client_id !== $claim->client_id
                 || $fresh->request_hash !== $claim->request_hash || ! $fresh->approved_at || ! $fresh->rights_confirmed_at
                 || CarbonImmutable::parse($fresh->scheduled_at, 'UTC')->lt(now()->subMinutes(10))
-                || ! $user || $user->role !== 'client' || ! $user->isAccountEligibleForAuthentication()) {
+                || ! MarketingStudioAccess::eligible($user)) {
                 return false;
             }
             if ($final) {
@@ -119,7 +120,7 @@ final class SocialDispatch
         // The receipt's original destination is server-only. It cannot authorize a new submission.
         $post['providerAccountId'] = $row->provider_account_id;
         $user = User::find($row->client_id);
-        if (! $user || $user->role !== 'client' || ! $user->isAccountEligibleForAuthentication()
+        if (! MarketingStudioAccess::eligible($user)
             || ! $row->receipt_id || $row->checks >= 24) {
             $this->posts->change($row, 'unknown', ['error' => 'Check the existing provider receipt before posting again.']);
 

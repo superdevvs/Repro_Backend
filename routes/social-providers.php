@@ -3,7 +3,7 @@
 use App\Http\Controllers\API\SocialProviderController;
 use Illuminate\Support\Facades\Route;
 
-// Included only inside the authenticated Social Studio client group.
+// Included only inside the authenticated Marketing Studio account group.
 Route::prefix('accounts')->controller(SocialProviderController::class)->group(function () {
     Route::get('/', 'index');
     Route::post('link', 'link')->middleware('throttle:5,1,social-links');

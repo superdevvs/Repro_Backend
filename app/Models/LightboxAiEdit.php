@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\Studio\HolidayWeather;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -48,5 +49,11 @@ class LightboxAiEdit extends Model
     public function usable(): bool
     {
         return in_array($this->status, ['ready', 'published'], true) && ! $this->expired();
+    }
+
+    public function includesHolidayVideo(): bool
+    {
+        return $this->tool === 'holiday' && $this->source_kind !== 'ordered'
+            && HolidayWeather::includesVideo($this->options ?? []);
     }
 }

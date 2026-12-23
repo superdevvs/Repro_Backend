@@ -4,6 +4,7 @@ namespace App\Services\LightboxAi;
 
 use App\Jobs\DetectLightboxScene;
 use App\Models\{LightboxAiEdit, Shoot, ShootFile, User};
+use App\Services\Studio\HolidayWeather;
 use App\Support\LockedWrite;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -61,6 +62,11 @@ class EditScenes
             if (in_array($name, $applied, true) || ($signals[$signal] ?? false) !== true) continue;
             if (in_array($name, ['twilight', 'golden-hour'], true) && array_intersect($applied, ['twilight', 'golden-hour'])) continue;
             $tools[] = $name;
+        }
+        // Snow removal must also work on overcast photos without visible grass or sky.
+        if ($scene === 'exterior' && ! in_array('holiday', $applied, true)
+            && config('lightbox-ai.tools.holiday.enabled') && HolidayWeather::availableUntil()) {
+            $tools[] = 'holiday';
         }
         if (! in_array('extend-vertically', $applied, true)) $tools[] = 'extend-vertically';
         $suggestions = array_values(array_filter($tools, fn ($tool) => config("lightbox-ai.tools.{$tool}.enabled", false)));

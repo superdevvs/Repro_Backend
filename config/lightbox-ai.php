@@ -9,6 +9,7 @@ foreach ([
     'extend-vertically' => ['Extend vertically', 'fal'],
     'sky-replacement' => ['Sky replacement', 'autoenhance'],
     'declutter' => ['Declutter', 'fal'],
+    'holiday' => ['Christmas weather', 'fal'],
 ] as $id => [$label, $provider]) {
     $prefix = 'LIGHTBOX_AI_'.strtoupper(str_replace('-', '_', $id));
     $tools[$id] = [

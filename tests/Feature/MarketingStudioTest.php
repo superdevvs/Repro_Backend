@@ -420,7 +420,7 @@ class MarketingStudioTest extends TestCase
         $this->assertDatabaseCount('listing_studio_credit_entries', 2);
     }
 
-    public function test_rejects_unsafe_documents_and_non_client_accounts(): void
+    public function test_rejects_unsafe_documents_and_ineligible_accounts(): void
     {
         $save = $this->save($this->review());
         $save['document'] = ['media' => 'blob:https://example.org/a'];
@@ -430,8 +430,29 @@ class MarketingStudioTest extends TestCase
         $this->postJson(self::API.'plan', $this->prompt('social'))->assertNotFound();
         $this->withHeader('X-Impersonate-User-Id', (string) $this->client->id)->getJson(self::API.'projects')->assertForbidden();
         $this->flushHeaders();
-        Sanctum::actingAs(User::factory()->create(['role' => 'admin']));
+        Sanctum::actingAs(User::factory()->create(['role' => 'editor']));
         $this->postJson(self::API.'quote', $this->review())->assertForbidden();
+    }
+
+    public function test_marketing_staff_save_own_projects_without_access_to_client_projects_or_credit(): void
+    {
+        $this->subscription();
+        $this->postJson(self::API.'save', $this->save($this->review()))->assertOk();
+        $private = $this->id;
+        foreach (['admin', 'superadmin', 'editing_manager'] as $role) {
+            Sanctum::actingAs(User::factory()->create(['role' => $role]));
+            $this->getJson(self::API.'projects')->assertOk()->assertJsonCount(0, 'projects');
+            $this->getJson(self::API.'projects/'.$private)->assertNotFound();
+            $this->id = $private;
+            $this->postJson(self::API.'quote', $this->review())->assertNotFound();
+            $this->id = (string) Str::uuid();
+            $this->postJson(self::API.'save', $this->save($this->review(), 'print'))->assertOk()
+                ->assertJsonPath('amount_cents', 0)->assertJsonPath('remaining_cents', 0);
+            $this->getJson(self::API.'projects/'.$this->id)->assertOk()->assertJsonPath('version', 1);
+        }
+        Sanctum::actingAs($this->client);
+        $this->getJson(self::API.'projects/'.$this->id)->assertNotFound();
+        $this->assertDatabaseCount('listing_studio_credit_entries', 1);
     }
 
     public function test_rewriting_one_book_page_preserves_context_and_the_remaining_document(): void

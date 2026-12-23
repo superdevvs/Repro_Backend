@@ -2,7 +2,7 @@
 
 namespace App\Services\LightboxAi;
 
-use App\Services\Studio\{StudioProviderSettings, VirtualStagingOptions};
+use App\Services\Studio\{HolidayWeather, StudioProviderSettings, VirtualStagingOptions};
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -13,6 +13,7 @@ class EditTools
     private const STYLES = [
         'green-grass' => ['natural' => 'Natural green', 'spring' => 'Spring lawn', 'deep' => 'Deep emerald', 'sunlit' => 'Sunlit meadow'],
         'twilight' => ['classic' => 'Classic dusk', 'blue-hour' => 'Blue hour', 'rose' => 'Rose dusk', 'indigo' => 'Deep indigo'],
+        'holiday' => ['classic' => 'Classic', 'champagne' => 'Champagne', 'nordic' => 'Nordic', 'woodland' => 'Woodland', 'jewel' => 'Jewel tones'],
         'golden-hour' => ['classic' => 'Classic golden hour', 'honey' => 'Honey light', 'peach' => 'Peach glow', 'soft' => 'Soft late sun'],
         'sky-replacement' => ['CLEAR' => 'Clear blue', 'LOW_CLOUD' => 'Soft clouds', 'HIGH_CLOUD' => 'Vivid clouds', 'LOW_CLOUD_LOW_SAT' => 'Muted clouds'],
     ];
@@ -21,7 +22,7 @@ class EditTools
 
     public function available(string $id, array $definition, array $credentials, ?string $scene = null): bool
     {
-        if (! $definition['enabled']) {
+        if (! $definition['enabled'] || ($id === 'holiday' && ! HolidayWeather::availableUntil())) {
             return false;
         }
         if ($id === 'virtual-staging' && StagingQualityReview::appliesTo($definition['recipe_version'] ?? null) && ! StagingQualityReview::configured()) return false;
@@ -36,6 +37,10 @@ class EditTools
         $stored = $this->providers->stored();
         $tools = [];
         foreach (config('lightbox-ai.tools') as $id => $definition) {
+            $until = $id === 'holiday' ? HolidayWeather::availableUntil() : null;
+            if ($id === 'holiday' && (! $until || ! in_array($id, $scene['tools'] ?? [], true))) {
+                continue;
+            }
             $reason = match (true) {
                 ! $this->available($id, $definition, $stored, $scene['scene'] ?? null) => 'This edit is currently unavailable.',
                 ! in_array($id, $scene['tools'] ?? [], true) => 'This edit is unavailable for this scene.',
@@ -53,7 +58,8 @@ class EditTools
             }
             $tools[] = ['id' => $id, 'label' => $definition['label'], 'recipe_version' => $definition['recipe_version'],
                 'enabled' => $reason === null && ! $quotaExhausted, 'reason' => $quotaExhausted ? 'No previews remaining.' : $reason,
-                'quota_exhausted' => $quotaExhausted, 'styles' => $styles] + $balances[$id];
+                'quota_exhausted' => $quotaExhausted, 'styles' => $styles,
+                ...($until ? ['availableUntil' => $until->toIso8601String()] : [])] + $balances[$id];
         }
 
         return $tools;
@@ -61,6 +67,9 @@ class EditTools
 
     public function options(string $tool, array $input): array
     {
+        if ($tool === 'holiday') {
+            return HolidayWeather::options($input, 'settings');
+        }
         $regions = null;
         $mask = null;
         if (in_array($tool, EditAreaMasks::TOOLS, true) && array_key_exists('auto_mask', $input)) {

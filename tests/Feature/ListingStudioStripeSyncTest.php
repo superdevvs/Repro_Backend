@@ -263,7 +263,7 @@ class ListingStudioStripeSyncTest extends TestCase
         $this->getJson('/api/listing-studio/subscriptions?q=buyer&status=active')->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.plan_name', 'Starter');
         Sanctum::actingAs(User::factory()->create(['role' => 'salesRep']));
         $this->getJson('/api/listing-studio/subscriptions')->assertOk()->assertJsonPath('meta.total', 0);
-        foreach (['admin', 'superadmin'] as $role) {
+        foreach (['admin', 'superadmin', 'editing_manager'] as $role) {
             Sanctum::actingAs(User::factory()->create(['role' => $role]));
             $this->getJson('/api/listing-studio/subscriptions')->assertOk()->assertJsonPath('meta.total', 1)->assertJsonMissingPath('data.0.stripe_customer_id');
         }

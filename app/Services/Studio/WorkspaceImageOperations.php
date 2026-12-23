@@ -42,7 +42,9 @@ class WorkspaceImageOperations
         $preciseDeclutter = ($workspace->operation['recipeVersion'] ?? null) === \App\Services\ListingStudio\ListingStudioPaidRecipe::VERSION
             && (($service === 'revision' && ($workspace->operation['payload']['prompt'] ?? null) === \App\Services\ListingStudio\ListingStudioPaidRecipe::DECLUTTER_PROMPT)
                 || ($service === 'decluttering' && ($workspace->operation['presetPrompt'] ?? null) === \App\Services\ListingStudio\ListingStudioPaidRecipe::DECLUTTER_PROMPT));
-        if ($routeOverride === null && $route['provider'] !== 'fotello' && ! $workspace->isVideo() && empty($workspace->operation['payload']['customEdit']) && ! $preciseDeclutter) {
+        // A seasonal edit must start with the actual photo, without a sky or lawn replacement.
+        if ($routeOverride === null && $route['provider'] !== 'fotello' && ! $workspace->isVideo()
+            && empty($workspace->operation['payload']['customEdit']) && ! $preciseDeclutter && $service !== 'holiday') {
             $enhanceService = ($workspace->operation['recipeVersion'] ?? null) === \App\Services\ListingStudio\ListingStudioPaidRecipe::VERSION && $workspace->preset_id === 'green-grass' ? 'green-grass' : 'listing-ready';
             $source = app(WorkspaceAutoenhance::class)->run($workspace, $operationId, $item, $source, $enhanceService);
         }

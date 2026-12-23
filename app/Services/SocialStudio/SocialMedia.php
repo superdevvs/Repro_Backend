@@ -7,6 +7,8 @@ use App\Exceptions\Scanning\ClamAvUnavailable;
 use App\Models\Shoot;
 use App\Models\ShootFile;
 use App\Models\User;
+use App\Services\MarketingStudio\MarketingStudioAccess;
+use App\Services\RolePermissionService;
 use App\Services\Scanning\ClamAvClient;
 use App\Services\Shoots\ShootAuthorizationSupport;
 use App\Services\Shoots\ShootClientReleaseAccessService;
@@ -43,7 +45,18 @@ final class SocialMedia
 
     public function eligible(User $user): Builder
     {
-        return Shoot::query()->where('client_id', $user->id)
+        $query = Shoot::query();
+        if (MarketingStudioAccess::staff($user)) {
+            $permissions = app(RolePermissionService::class)->effectivePayloadForUser($user)['permissionIds'];
+            if (array_diff(['media-view', 'media-download', 'edited-media-view'], $permissions)) {
+                return $query->whereRaw('1 = 0');
+            }
+            $this->access->scopeAccessibleShootMedia($query, $user);
+        } else {
+            $query->where('client_id', $user->id);
+        }
+
+        return $query
             ->whereIn('workflow_status', ['delivered', 'completed', 'active'])
             ->whereNotIn('status', ['cancelled', 'canceled', 'declined', 'on_hold', 'hold_on', 'import_draft'])
             ->whereNotNull('total_quote')
@@ -108,13 +121,13 @@ final class SocialMedia
 
     public function listing(User $user, Shoot $shoot): ?array
     {
-        if ((int) $shoot->client_id !== (int) $user->id || ! $this->payableAndReleased($shoot)) {
+        if ((! MarketingStudioAccess::staff($user) && (int) $shoot->client_id !== (int) $user->id) || ! $this->payableAndReleased($shoot)) {
             return null;
         }
         $assets = [];
         foreach ($shoot->files as $file) {
             if ($this->allowed($user, $shoot, $file)) {
-                $assets[] = ['id' => $this->ref($user, $shoot, $file), 'name' => basename($file->filename),
+                $assets[] = ['id' => $this->ref($user, $shoot, $file), 'fileId' => (int) $file->id, 'name' => basename($file->filename),
                     'mime' => $this->mediaType($file), 'size' => (int) $file->file_size];
             }
         }
@@ -123,7 +136,7 @@ final class SocialMedia
         }
         $cover = collect($assets)->first(fn ($a) => str_starts_with($a['mime'], 'image/')) ?? $assets[0];
 
-        return ['id' => $this->ref($user, $shoot), 'address' => (string) $shoot->address,
+        return ['id' => $this->ref($user, $shoot), 'shootId' => (int) $shoot->id, 'address' => (string) $shoot->address,
             'city' => (string) $shoot->city, 'state' => (string) $shoot->state, 'zip' => (string) $shoot->zip,
             'deliveredAt' => ($shoot->admin_verified_at ?? $shoot->completed_at)?->toIso8601String(),
             'assetCount' => count($assets), 'assets' => $assets, 'coverId' => $cover['id']];

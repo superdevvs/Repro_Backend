@@ -16,11 +16,17 @@ return [
     'ai_revisions_enabled' => (bool) env('LISTING_STUDIO_AI_REVISIONS_ENABLED', true),
     'max_active_sources_per_client' => 20,
     'max_unpaid_orders_per_client' => 20,
+    // Eastern calendar dates. Both Listing Studio and the lightbox use this window.
+    'holiday' => [
+        'starts_on' => env('STUDIO_HOLIDAY_STARTS_ON', '2026-12-01'),
+        'ends_on' => env('STUDIO_HOLIDAY_ENDS_ON', '2027-01-06'),
+    ],
     'paid_services' => [
         'staging' => (bool) env('LISTING_STUDIO_PAID_STAGING_ENABLED', false),
         'decluttering' => (bool) env('LISTING_STUDIO_PAID_DECLUTTERING_ENABLED', false),
         'grass' => (bool) env('LISTING_STUDIO_PAID_GRASS_ENABLED', false),
         'twilight' => (bool) env('LISTING_STUDIO_PAID_TWILIGHT_ENABLED', false),
+        'holiday' => (bool) env('LISTING_STUDIO_PAID_HOLIDAY_ENABLED', true),
         'video' => (bool) env('LISTING_STUDIO_PAID_VIDEO_ENABLED', false),
     ],
     'services' => [
@@ -28,6 +34,7 @@ return [
         'decluttering' => ['name' => 'Decluttering', 'ai_price_cents' => 1200, 'revision_price_cents' => 1500],
         'grass' => ['name' => 'Grass enhancement', 'ai_price_cents' => 700, 'revision_price_cents' => 1500],
         'twilight' => ['name' => 'Virtual twilight', 'ai_price_cents' => 1000, 'revision_price_cents' => 1500],
+        'holiday' => ['name' => 'Christmas weather', 'ai_price_cents' => 1000, 'revision_price_cents' => 1500],
     ],
     // Studio Videos (AI Editing > Videos). Placeholder prices until the owner sets them: one charge per
     // Create video, captured only after the videos render. Branded + unbranded copies of one version
