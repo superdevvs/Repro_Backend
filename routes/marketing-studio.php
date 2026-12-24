@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\API\MarketingSeasonController;
 use App\Http\Controllers\API\MarketingStudioController;
+use App\Http\Controllers\API\MarketingStudioMediaController;
 use App\Http\Middleware\EnsureMarketingStudioAccount;
 use Illuminate\Support\Facades\Route;
 
@@ -10,6 +11,9 @@ Route::middleware(['auth:sanctum', EnsureMarketingStudioAccount::class.':staff',
         Route::get('marketing-studio/holiday', [MarketingSeasonController::class, 'show']);
         Route::put('marketing-studio/holiday', [MarketingSeasonController::class, 'update']);
     });
+
+Route::get('marketing-studio/media', MarketingStudioMediaController::class)
+    ->middleware(['auth:sanctum', EnsureMarketingStudioAccount::class, 'throttle:90,1,marketing-media']);
 
 Route::get('marketing-studio/insights', [MarketingStudioController::class, 'insights'])
     ->middleware(['auth:sanctum', EnsureMarketingStudioAccount::class.':staff', 'throttle:30,1,marketing-insights']);

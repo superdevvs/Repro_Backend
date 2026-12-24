@@ -82,6 +82,7 @@ class StudioVideoCatalogController extends Controller
         return response()->json(['data' => $validator->validate(
             $request->input('timeline'),
             array_values(array_filter($mediaIds, 'is_string')),
+            presenterOwner: (int) $request->user()->id,
         )]);
     }
 

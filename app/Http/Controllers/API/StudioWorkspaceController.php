@@ -636,6 +636,15 @@ class StudioWorkspaceController extends StudioController
         if ($record->preset_id === 'video-editor' && $type === 'generate' && ($record->operation['key'] ?? null) !== $key) {
             // Network checks run before the write transaction: effects must suit their photos and
             // custom AI Motion text must pass moderation before anything is charged.
+            foreach ($record->config['timeline']['variants'] ?? [] as $variant) {
+                foreach ($variant['clips'] ?? [] as $clip) {
+                    $host = $clip['effect']['presenter'] ?? null;
+                    if ($host && ($host['mode'] ?? null) === 'portrait') {
+                        abort_unless($record->created_by === (int) $request->user()->id, 403);
+                        \App\Services\StudioVideo\VideoPresenter::validate($host, 'presenter', $record->created_by);
+                    }
+                }
+            }
             app(\App\Services\StudioVideo\VideoScenes::class)->assertEffectsFit($record);
             app(\App\Services\StudioVideo\MotionPromptModeration::class)->assertAllowed($record);
         }
@@ -858,6 +867,7 @@ class StudioWorkspaceController extends StudioController
                     $config['timeline'],
                     $ids,
                     $workspace ? fn (string $id): bool => app(WorkspaceVideoAudio::class)->has($workspace, $id) : [],
+                    presenterOwner: $workspace && (int) $workspace->created_by !== (int) auth()->id() ? null : (int) auth()->id(),
                 )
                 : null;
         } else {

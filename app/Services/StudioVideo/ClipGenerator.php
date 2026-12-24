@@ -94,12 +94,21 @@ class ClipGenerator
         }
         $key = 'frame-'.$side['frame']['key'];
         $model = (string) config('studio_videos.frame_model');
-        $id = $this->once($state, $key, $number, fn () => $this->fal->submitModel($model, [
-            'prompt' => $side['frame']['prompt'],
-            'image_urls' => [$this->fal->uploadImage($this->photo($workspace, $side, $format), 'image/jpeg')],
-            'num_images' => 1,
-            'output_format' => 'jpeg',
-        ]));
+        $id = $this->once($state, $key, $number, function () use ($workspace, $side, $format, $model) {
+            $portrait = $side['frame']['presenter']['assetId'] ?? null;
+            $reference = $portrait ? VideoPresenter::image($workspace->created_by, $portrait) : null;
+            $images = [$this->fal->uploadImage($this->photo($workspace, $side, $format), 'image/jpeg')];
+            if ($reference !== null) {
+                $images[] = $this->fal->uploadImage($reference, 'image/jpeg');
+            }
+
+            return $this->fal->submitModel($model, [
+                'prompt' => $side['frame']['prompt'],
+                'image_urls' => $images,
+                'num_images' => 1,
+                'output_format' => 'jpeg',
+            ]);
+        });
         if (! $this->finished($state, $key, $number, $model, $id)) {
             return false;
         }

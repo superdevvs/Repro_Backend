@@ -145,7 +145,9 @@ class ClipPlanner
             'tail_image_url' => $endUrl,
             'prompt' => $spec['prompt'],
             'duration' => (string) config('studio_videos.clip_seconds', 5),
-            'negative_prompt' => self::NEGATIVE,
+            'negative_prompt' => isset($spec['start']['frame']['presenter'])
+                ? 'blurry, distorted architecture, warped lines, identity drift, duplicate subjects, distorted faces, unnatural limbs, text artifacts, watermark, low quality'
+                : self::NEGATIVE,
         ], fn ($value) => $value !== null);
     }
 
@@ -180,7 +182,18 @@ class ClipPlanner
                 $end = $side($clip);
             }
         } elseif (is_array($effect) && isset($effect['prompt'])) {
-            $prompt = trim((string) $effect['prompt']).' Real estate video, natural light, no people.';
+            $motion = trim((string) $effect['prompt']);
+            if (isset($effect['presenter'])) {
+                $presenter = $effect['presenter'];
+                $direction = VideoPresenter::direction($presenter).' Start this action: '.$motion;
+                $frame = $this->frame($source, $direction, $format, $crop, $start['fit']['key'] ?? null);
+                // A different portrait must never reuse another person's frame or clip.
+                $frame['key'] = hash('sha256', $frame['key'].'|presenter-v1|'.($presenter['assetId'] ?? 'generated'));
+                $start['frame'] = $frame + ['presenter' => $presenter];
+                $prompt = $motion.' Keep the same subject, appearance and clothing as the first frame throughout. Natural movement. Preserve the property, perspective and lighting.';
+            } else {
+                $prompt = $motion.' Real estate video, natural light, no people.';
+            }
         } elseif ($next) {
             $prompt = self::LINK_PROMPT;
         } else {

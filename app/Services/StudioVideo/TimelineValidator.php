@@ -21,6 +21,8 @@ final class TimelineValidator
 
     private array $errors = [];
 
+    private ?int $presenterOwner = null;
+
     /** @var array<string, StudioVideoEffectPreset> */
     private array $effects = [];
 
@@ -31,8 +33,9 @@ final class TimelineValidator
      * @param  list<string>  $mediaIds  media the workspace may use
      * @param  list<string>|Closure(string): bool  $uploadIds  authenticated audio uploads for this workspace
      */
-    public function validate(mixed $timeline, array $mediaIds, array|Closure $uploadIds = []): array
+    public function validate(mixed $timeline, array $mediaIds, array|Closure $uploadIds = [], ?int $presenterOwner = null): array
     {
+        $this->presenterOwner = $presenterOwner;
         $this->errors = [];
         $this->effects = StudioVideoEffectPreset::query()->where('enabled', true)->get()->keyBy('slug')->all();
         $this->tracks = StudioMusicTrack::query()->where('enabled', true)->pluck('slug')->flip()->map(fn () => true)->all();
@@ -129,6 +132,9 @@ final class TimelineValidator
 
             return null;
         }
+        if (isset($effect['presenter']) && isset($effect['preset'])) {
+            $this->fail($p, 'Use a custom camera direction for presenter shots.');
+        }
         if (isset($effect['preset'])) {
             $slug = $effect['preset'];
             if (! is_string($slug) || ! isset($this->effects[$slug])) {
@@ -157,7 +163,12 @@ final class TimelineValidator
             return null;
         }
 
-        return ['prompt' => $prompt];
+        $clean = ['prompt' => $prompt];
+        if (array_key_exists('presenter', $effect)) {
+            $clean['presenter'] = VideoPresenter::validate($effect['presenter'], "$p.presenter", $this->presenterOwner);
+        }
+
+        return $clean;
     }
 
     private function effectInputs(array $effect, array $input, string $p, array $mediaIds, string $mediaId): array
