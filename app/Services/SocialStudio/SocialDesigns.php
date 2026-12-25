@@ -68,8 +68,19 @@ final class SocialDesigns
 
     public function recent(User $user, int $page): array
     {
-        return $this->query($user)->orderByDesc('d.updated_at')->orderByDesc('d.id')->forPage($page, 30)
-            ->get()->map(fn ($row) => $this->present($row))->all();
+        // A revision needs its own approval. Multiple destinations must still yield one design.
+        $post = DB::table('social_posts as p')->select('p.id')
+            ->whereColumn('p.client_id', 'd.client_id')->whereColumn('p.design_id', 'd.id')
+            ->whereColumn('p.version', 'v.version')->limit(1);
+
+        return $this->query($user)->selectSub($post, 'post_id')
+            ->orderByDesc('d.updated_at')->orderByDesc('d.id')->forPage($page, 30)
+            ->get()->map(function ($row) {
+                $design = $this->present($row);
+                $design['isDraft'] = $row->post_id === null && empty($design['document']['automated']);
+
+                return $design;
+            })->all();
     }
 
     public function save(User $user, array $data, ?string $id = null, ?object $rule = null): ?array

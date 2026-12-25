@@ -233,6 +233,27 @@ class SocialStudioTest extends TestCase
         $this->getJson(self::API.'listings')->assertJsonCount(0, 'data.listings');
     }
 
+    public function test_recent_designs_flag_only_current_unapproved_versions_as_drafts(): void
+    {
+        $design = $this->createDesign();
+        $path = self::API.'designs';
+        $this->getJson($path)->assertOk()->assertJsonPath('data.0.isDraft', true);
+        $approval = $this->approval($design);
+        $approval['destinations'][] = $this->approval($design, 'manual', 'facebook')['destinations'][0];
+        $posts = $this->submit($approval)->assertCreated()->assertJsonCount(2, 'data')->json('data');
+        $this->getJson($path)->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.isDraft', false);
+
+        foreach ($posts as $post) {
+            $this->postJson(self::API.'posts/'.$post['id'].'/cancel')->assertOk();
+        }
+        $this->getJson($path)->assertOk()->assertJsonPath('data.0.isDraft', false);
+
+        $design['title'] = 'Revised listing';
+        $this->putJson($path.'/'.$design['id'], $design)->assertOk();
+        $this->getJson($path)->assertOk()->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.version', 2)->assertJsonPath('data.0.isDraft', true);
+    }
+
     public function test_manual_reminder_is_durable_idempotent_and_uses_the_approved_version(): void
     {
         $design = $this->createDesign();
@@ -510,6 +531,7 @@ class SocialStudioTest extends TestCase
         $this->travel(6)->minutes();
         $this->artisan('social-studio:tick')->assertSuccessful();
         $this->getJson(self::API.'designs')->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.document.automated', true)
+            ->assertJsonPath('data.0.isDraft', false)
             ->assertJsonPath('data.0.document.caption', 'Visit 10 Elm Lane in Boston')->assertJsonPath('data.0.document.eyebrow', '');
         $this->putJson($path, ['enabled' => false])->assertOk()->assertJsonPath('data.enabled', false);
         $this->delivery();
