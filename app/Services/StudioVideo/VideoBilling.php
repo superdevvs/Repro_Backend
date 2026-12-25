@@ -15,6 +15,7 @@ use App\Services\ListingStudio\ListingStudioCreditReservationService;
 use App\Services\ListingStudio\ListingStudioCreditService;
 use App\Services\ListingStudio\ListingStudioOrderService;
 use App\Services\ListingStudio\StudioCheckoutService;
+use App\Services\MarketingStudio\MarketingStudioAccess;
 use App\Support\LockedWrite;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -39,7 +40,7 @@ class VideoBilling
     /** The account that pays, or null when the work is free (staff and admins). */
     public function payer(User $user): ?User
     {
-        return $user->role === 'client' ? $user : null;
+        return ($user->role === 'client' || MarketingStudioAccess::rep($user)) ? $user : null;
     }
 
     /** Price and payment choices for the editor's Create video panel. */
@@ -76,10 +77,15 @@ class VideoBilling
             throw new PublicApiException('Choose how to pay for this video.', 'validation_failed', 422);
         }
         $this->assertTransaction();
-        ListingStudioClientAccess::assert($client);
+        if (MarketingStudioAccess::rep($client)) {
+            abort_unless((int) $workspace->created_by === (int) $client->id && $workspace->preset_id === 'video-editor', 403);
+        } else {
+            ListingStudioClientAccess::assert($client);
+        }
         $this->catalog->assertAvailable('video', 'video');
         $live = $this->liveItem($workspace->id, $operationId);
         if ($live) {
+            abort_unless((int) $live->client_id === (int) $client->id, 403);
             return $live->order()->firstOrFail();
         }
         $this->closeOthers($workspace->id, $operationId);

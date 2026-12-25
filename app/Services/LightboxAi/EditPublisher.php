@@ -5,6 +5,7 @@ namespace App\Services\LightboxAi;
 use App\Events\ShootGalleryChanged;
 use App\Jobs\StageLightboxVersion;
 use App\Models\{LightboxAiEdit, ShootFile, ShootFileVersion, User};
+use App\Services\MarketingStudio\MarketingStudioAccess;
 use App\Services\Media\MediaStorage;
 use App\Services\Shoots\MediaVersionPublisher;
 use App\Support\LockedWrite;
@@ -24,6 +25,8 @@ class EditPublisher
 
     private function request(LightboxAiEdit $edit, User $actor, int $expected, bool $undo, bool $confirmed): LightboxAiEdit
     {
+        abort_if(MarketingStudioAccess::rep($actor), 403, 'A rep can save a private edit without changing the gallery.');
+
         return LockedWrite::run(fn () => DB::transaction(function () use ($edit, $actor, $expected, $undo, $confirmed) {
             $edit = LightboxAiEdit::lockForUpdate()->findOrFail($edit->id);
             abort_unless((int) $edit->actor_id === (int) $actor->id, 404);
@@ -76,6 +79,7 @@ class EditPublisher
         if ($edit->status !== 'publishing' || ($edit->phase === 'undoing') !== $undo) return;
         $file = ShootFile::findOrFail($edit->shoot_file_id);
         $actor = User::findOrFail($edit->actor_id);
+        abort_if(MarketingStudioAccess::rep($actor), 403);
         app(EditAccess::class)->members($actor, $file->shoot()->firstOrFail(), $file);
         abort_unless((int) $file->content_version === $expected, 409, 'The gallery version changed during saving.');
         $metadata = ['origin' => 'ai', 'lightbox_edit_id' => $edit->id, 'lightbox_operation' => $undo ? 'undo' : 'publish'];
@@ -129,7 +133,8 @@ class EditPublisher
     {
         $edit = LightboxAiEdit::find($version->metadata['lightbox_edit_id'] ?? null);
         $actor = User::find($version->created_by);
-        if (! $edit || ! $actor || ! $actor->isAccountEligibleForAuthentication() || (int) $edit->actor_id !== (int) $actor->id || (int) $edit->shoot_file_id !== (int) $source->id
+        if (! $edit || ! $actor || ! $actor->isAccountEligibleForAuthentication() || MarketingStudioAccess::rep($actor)
+            || (int) $edit->actor_id !== (int) $actor->id || (int) $edit->shoot_file_id !== (int) $source->id
             || $edit->status !== 'publishing' || (int) $source->content_version !== (int) $version->expected_version) return false;
         try {
             if ($edit->source_kind === 'ordered' && ($version->target_file_id

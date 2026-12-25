@@ -6,6 +6,8 @@ use App\Exceptions\StudioProviderException;
 use App\Jobs\ProcessStudioWorkspace;
 use App\Models\AiReelJob;
 use App\Models\StudioWorkspace;
+use App\Services\MarketingStudio\MarketingStudioAccess;
+use App\Services\SocialStudio\SocialMedia;
 use App\Services\Studio\VirtualStagingOptions;
 use App\Services\Studio\VirtualStagingProcessor;
 use App\Services\Studio\WorkspaceCatalog;
@@ -24,7 +26,7 @@ use Illuminate\Validation\ValidationException;
 
 class StudioWorkspaceController extends StudioController
 {
-    protected const STUDIO_ROLES = ['admin', 'superadmin', 'editing_manager', 'editor', 'client'];
+    protected const STUDIO_ROLES = ['admin', 'superadmin', 'editing_manager', 'editor', 'client', 'salesRep'];
 
     private const PRESETS = WorkspaceCatalog::PRESETS;
 
@@ -39,6 +41,9 @@ class StudioWorkspaceController extends StudioController
             $query->where(fn ($query) => $query->where('team_id', $this->scopeTeamId($request->user()))->orWhereNotNull('shoot_id'));
         } else {
             $this->scopeStudioQuery($query, $request->user());
+            if (MarketingStudioAccess::rep($request->user())) {
+                $query->where('preset_id', 'video-editor');
+            }
         }
 
         $filterRules = [
@@ -55,7 +60,9 @@ class StudioWorkspaceController extends StudioController
         }
         if ($shootId = $filters['shootId'] ?? null) {
             $shoot = \App\Models\Shoot::findOrFail($shootId);
-            abort_unless(app(\App\Services\Shoots\ShootAuthorizationSupport::class)->canAccessShootMedia($shoot, $request->user()), 403);
+            abort_unless(MarketingStudioAccess::rep($request->user())
+                ? app(SocialMedia::class)->repPhotos($request->user(), [$shootId])
+                : app(\App\Services\Shoots\ShootAuthorizationSupport::class)->canAccessShootMedia($shoot, $request->user()), 403);
             // Standalone edits retain their source shoot in the media snapshot.
             // json_each is SQLite's bounded array expansion (also used in production).
             $query->where(fn ($scope) => $scope->where('shoot_id', $shootId)->orWhereRaw(
@@ -85,7 +92,7 @@ class StudioWorkspaceController extends StudioController
         $total = 0;
         $pageIds = [];
         $access = app(\App\Services\Studio\WorkspaceReadAccess::class);
-        (clone $query)->select(['id', 'shoot_id', 'media', 'access_media'])->latest('updated_at')->orderByDesc('id')->chunk(100,
+        (clone $query)->select(['id', 'shoot_id', 'media', 'access_media', 'created_by', 'preset_id'])->latest('updated_at')->orderByDesc('id')->chunk(100,
             function ($records) use ($request, $access, $offset, $perPage, $paged, &$total, &$pageIds): bool {
                 foreach ($access->visibleIds($records, $request->user()) as $id) {
                     if ($total >= $offset && count($pageIds) < $perPage) {
@@ -820,6 +827,9 @@ class StudioWorkspaceController extends StudioController
 
     private function validated(Request $request, ?StudioWorkspace $workspace = null): array
     {
+        if (MarketingStudioAccess::rep($request->user())) {
+            abort_unless($request->input('presetId', $workspace?->preset_id) === 'video-editor', 403);
+        }
         $presence = $workspace ? 'sometimes' : 'required';
         $maxDuration = WorkspaceVideoOptions::maxDuration($request->input('presetId', $workspace?->preset_id));
 

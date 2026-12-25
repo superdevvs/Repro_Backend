@@ -5,8 +5,10 @@ namespace App\Services\Studio;
 use App\Models\Shoot;
 use App\Models\ShootFile;
 use App\Models\User;
+use App\Services\MarketingStudio\MarketingStudioAccess;
 use App\Services\Shoots\ShootAuthorizationSupport;
 use App\Services\Shoots\ShootClientReleaseAccessService;
+use App\Services\SocialStudio\SocialMedia;
 use Illuminate\Support\Facades\DB;
 
 /** Resolve card images through the same authenticated previews as the source picker. */
@@ -24,6 +26,12 @@ final class WorkspaceShootThumbnails
     {
         if ($ids === []) {
             return [];
+        }
+        if (MarketingStudioAccess::rep($user)) {
+            return array_map(
+                fn ($photos) => url('/api/studio/workspaces/sources/files/'.array_key_first($photos).'/preview').'?size=thumbnail',
+                app(SocialMedia::class)->repPhotos($user, $ids)
+            );
         }
 
         $shoots = $this->authorization->scopeAccessibleShootMedia(Shoot::query(), $user)

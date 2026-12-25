@@ -18,7 +18,14 @@ class ImpersonationAccess
         }
 
         $roles = app(RolePermissionService::class)->normalizedUserRoles($actor);
-        if (!$roles->contains('salesRep') || $target->role !== 'client') {
+
+        return $roles->contains('salesRep') && $this->assignedClient($actor, $target);
+    }
+
+    /** Assignment alone is not permission to switch accounts. */
+    public function assignedClient(User $actor, User $target): bool
+    {
+        if ($target->role !== 'client') {
             return false;
         }
 

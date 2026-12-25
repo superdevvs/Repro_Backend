@@ -219,7 +219,7 @@ class LightboxAiEditController extends Controller
     private function actor(Request $request, bool $requireEnabled = false): User
     {
         abort_if($requireEnabled && ! config('lightbox-ai.enabled'), 404);
-        abort_if($request->attributes->get('is_impersonating'), 403, 'Switch back to your account to use AI edits.');
+        abort_if($request->attributes->get('is_impersonating') || $request->hasHeader('X-Impersonate-User-Id'), 403, 'Switch back to your account to use AI edits.');
         return $request->user();
     }
 

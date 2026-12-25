@@ -13,6 +13,7 @@ use App\Services\Scanning\ClamAvClient;
 use App\Services\Shoots\ShootAuthorizationSupport;
 use App\Services\Shoots\ShootClientReleaseAccessService;
 use App\Services\Shoots\ShootFileAccessService;
+use App\Services\Users\ImpersonationAccess;
 use App\Support\LockedWrite;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -52,6 +53,9 @@ final class SocialMedia
                 return $query->whereRaw('1 = 0');
             }
             $this->access->scopeAccessibleShootMedia($query, $user);
+        } elseif (MarketingStudioAccess::rep($user)) {
+            $query->whereIntegerInRaw('client_id', MarketingStudioAccess::repClientIds($user))
+                ->with('client:id,role,secondary_roles,metadata,created_by_id,account_status,locked_at,deleted_at');
         } else {
             $query->where('client_id', $user->id);
         }
@@ -97,7 +101,39 @@ final class SocialMedia
         return ! $file->isClientHidden() && $this->mediaType($file)
             && $this->release->isApprovedFile($shoot, $file)
             && ! $this->release->isFileReleaseLocked($shoot, $file, $user)
-            && $this->access->canDownloadShootMediaFile($shoot, $file, $user);
+            && (MarketingStudioAccess::rep($user)
+                ? $this->access->isClientManageableEditedFile($file) && $file->isClearedForProcessing()
+                    && ! $file->isExtra() && ! in_array(strtolower((string) $file->media_type), ['floorplan', 'iguide'], true)
+                : $this->access->canDownloadShootMediaFile($shoot, $file, $user));
+    }
+
+    /** Recheck current assignments and payment/release for every saved source and worker.
+     * @return array<int, array<int, true>> keyed by shoot id, then verified photo id
+     */
+    public function repPhotos(User $user, array $shootIds, ?array $fileIds = null): array
+    {
+        if (! $shootIds || ! MarketingStudioAccess::rep($user)) {
+            return [];
+        }
+        $allowed = [];
+        $query = $this->eligible($user)->without('client')->whereKey(array_unique($shootIds));
+        // Preview and worker checks need just their requested frames, even on large shoots.
+        if ($fileIds !== null) {
+            $query->with(['files' => fn ($q) => $q->whereKey($fileIds)
+                ->where('workflow_stage', ShootFile::STAGE_VERIFIED)->with('serviceItem')]);
+        }
+        foreach ($query->get() as $shoot) {
+            if (! $this->payableAndReleased($shoot)) {
+                continue;
+            }
+            foreach ($shoot->files as $file) {
+                if ($this->access->isClientHeroEligibleFile($file) && $this->allowed($user, $shoot, $file)) {
+                    $allowed[$shoot->id][$file->id] = true;
+                }
+            }
+        }
+
+        return $allowed;
     }
 
     // Stable authenticated references scoped to account and source version. Authorization is always checked again.
@@ -121,7 +157,12 @@ final class SocialMedia
 
     public function listing(User $user, Shoot $shoot): ?array
     {
-        if ((! MarketingStudioAccess::staff($user) && (int) $shoot->client_id !== (int) $user->id) || ! $this->payableAndReleased($shoot)) {
+        if (! MarketingStudioAccess::staff($user) && (int) $shoot->client_id !== (int) $user->id
+            && (! MarketingStudioAccess::rep($user) || ! $shoot->client?->isAccountEligibleForAuthentication()
+                || ! app(ImpersonationAccess::class)->assignedClient($user, $shoot->client))) {
+            return null;
+        }
+        if (! $this->payableAndReleased($shoot)) {
             return null;
         }
         $assets = [];
@@ -234,6 +275,29 @@ final class SocialMedia
         abort_unless($result && hash_equals($result['id'], $listing), 404);
 
         return $result;
+    }
+
+    /** Social cards include the complete design, so recheck the page before returning it. */
+    public function availableDesigns(User $user, array $designs): array
+    {
+        $listingIds = array_unique(array_filter(array_column($designs, 'listingId')));
+        $shootIds = array_map(fn ($id) => $this->decode($id, 'l')['shoot'], $listingIds);
+        $listings = [];
+        if ($shootIds) {
+            foreach ($this->eligible($user)->whereKey($shootIds)->get() as $shoot) {
+                if ($listing = $this->listing($user, $shoot)) {
+                    $listings[$listing['id']] = array_column($listing['assets'], 'id');
+                }
+            }
+        }
+        $uploads = array_filter(array_merge(...array_column($designs, 'assetIds')), fn ($id) => Str::isUuid($id));
+        $owned = array_keys($this->previewTypes($user, array_unique($uploads)));
+
+        return array_values(array_filter($designs, function ($design) use ($listings, $owned) {
+            $id = $design['listingId'];
+
+            return (! $id || isset($listings[$id])) && ! array_diff($design['assetIds'], $owned, $listings[$id] ?? []);
+        }));
     }
 
     public function upload(User $user, UploadedFile $file): array

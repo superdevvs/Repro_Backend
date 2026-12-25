@@ -13,6 +13,9 @@ use App\Models\User;
 use App\Services\ListingStudio\ListingStudioCreditService;
 use App\Services\ListingStudio\ListingStudioOrderService;
 use App\Services\ListingStudio\ListingStudioPaidFulfillment;
+use App\Services\ListingStudio\StudioCheckoutService;
+use App\Services\ListingStudio\StudioPaymentException;
+use App\Services\ListingStudio\StudioStripeGateway;
 use App\Services\Shoots\WalkthroughPhotoClassifier;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -110,6 +113,52 @@ class StudioVideoBillingTest extends TestCase
         $this->postJson("/api/studio/workspaces/{$id}/cancel")->assertOk();
         $this->assertSame(6000, app(ListingStudioCreditService::class)->summary($subscription)['available_cents']);
         $this->assertSame(0, ListingStudioOrderItem::whereIn('status', ['processing', 'queued'])->count());
+    }
+
+    public function test_reps_approve_and_pay_for_their_own_video_without_spending_photo_or_client_credit(): void
+    {
+        config(['listing-studio.paid_checkout_enabled' => true, 'listing-studio.stripe_enabled' => true,
+            'listing-studio.stripe_account_id' => 'acct_workspace', 'listing-studio.stripe_mode' => 'test']);
+        $rep = User::factory()->create(['role' => 'salesRep', 'account_status' => 'active', 'metadata' => ['team_id' => 100]]);
+        $other = User::factory()->create(['role' => 'client', 'metadata' => ['repId' => $rep->id]]);
+        $subscription = $this->subscription($other, 6000);
+        Sanctum::actingAs($rep);
+        $id = $this->workspace($rep)->id;
+        $path = "/api/studio/workspaces/{$id}";
+        $this->getJson("$path/video-price")->assertOk()->assertJsonPath('data.required', true)
+            ->assertJsonPath('data.credits.availableCents', 0)->assertJsonPath('data.pricing.totalPriceCents', 2500);
+        $request = ['version' => 1, 'requestId' => 'rep'];
+        $this->postJson("$path/generate", $request)->assertUnprocessable();
+        $this->assertDatabaseCount('listing_studio_orders', 0);
+        $this->postJson("$path/generate", $request + ['billing' => ['funding' => 'card', 'expectedCents' => 2500]])
+            ->assertAccepted()->assertJsonPath('data.generation.phase', 'payment');
+        $order = ListingStudioOrder::sole();
+        $this->assertSame([$rep->id, $rep->id, 'pending'], [$order->client_id, $order->actor_id, $order->funding_status]);
+        $this->mock(StudioStripeGateway::class, function ($mock) use ($id, $rep) {
+            $mock->shouldReceive('account')->andReturn(['id' => 'acct_workspace']);
+            $mock->shouldReceive('createCustomer')->once()->andReturnUsing(function ($details) use ($rep) {
+                $this->assertSame($rep->email, $details['email']);
+                return ['id' => 'cus_testingrep', 'livemode' => false];
+            });
+            $mock->shouldReceive('createCheckout')->once()->andReturnUsing(function ($p) use ($id) {
+                $this->assertStringContainsString("workspace={$id}&checkout=returned", $p['success_url']);
+                $this->assertSame(2500, $p['line_items'][0]['price_data']['unit_amount']);
+                return ['id' => 'cs_test_rep', 'mode' => 'payment', 'livemode' => false, 'customer' => 'cus_testingrep',
+                    'metadata' => $p['metadata'], 'client_reference_id' => $p['client_reference_id'], 'status' => 'open',
+                    'payment_status' => 'unpaid', 'currency' => 'usd', 'amount_total' => 2500,
+                    'line_items' => ['has_more' => false, 'data' => [['quantity' => 1, 'amount_total' => 2500]]],
+                    'url' => 'https://checkout.stripe.com/c/pay/cs_test_rep', 'expires_at' => $p['expires_at']];
+            });
+        });
+        $this->postJson("$path/video-checkout", [], ['Idempotency-Key' => (string) Str::uuid()])
+            ->assertOk()->assertJsonPath('data.status', 'open');
+        Queue::assertNotPushed(ProcessStudioVideo::class);
+        $this->assertSame(6000, app(ListingStudioCreditService::class)->summary($subscription)['available_cents']);
+        $this->assertDatabaseCount('lightbox_ai_edits', 0);
+        $order->item->update(['source_kind' => 'shoot_file']);
+        $this->expectException(StudioPaymentException::class);
+        $this->expectExceptionMessage('Use an active client account.');
+        app(StudioCheckoutService::class)->order($rep, $order->id, (string) Str::uuid());
     }
 
     public function test_card_payment_waits_for_stripe_before_any_paid_work_starts(): void

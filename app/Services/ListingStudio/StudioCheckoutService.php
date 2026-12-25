@@ -6,7 +6,9 @@ use App\Models\ListingStudioCheckoutAttempt as Attempt;
 use App\Models\ListingStudioOrder;
 use App\Models\ListingStudioStripeCustomer as Customer;
 use App\Models\ListingStudioSubscription;
+use App\Models\StudioWorkspace;
 use App\Models\User;
+use App\Services\MarketingStudio\MarketingStudioAccess;
 use App\Support\LockedWrite;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -19,7 +21,7 @@ class StudioCheckoutService
     public function order(User $client, string $orderId, string $key): array
     {
         return $this->locked($client->id, function () use ($client, $orderId, $key) {
-            $this->eligible($client);
+            $this->eligible($client, $orderId);
             $order = ListingStudioOrder::where('client_id', $client->id)->findOrFail($orderId);
             if ($order->funding_method !== 'card') {
                 throw new StudioPaymentException('payment_not_required', 'This order uses editing credit.');
@@ -113,7 +115,7 @@ class StudioCheckoutService
         $hash = hash('sha256', json_encode([$kind, $orderId, $plan, $amount, $currency]));
 
         return $this->write(function () use ($client, $key, $kind, $orderId, $plan, $amount, $currency, $account, $live, $hash) {
-            $this->eligible($client);
+            $this->eligible($client, $kind === 'order' ? $orderId : null);
             $billingAttention = app(ListingStudioCreditReservationService::class)->selection($client)['billingAttention'];
             if ($kind === 'order') {
                 // Serialize allocation against cancellation; the earlier HTTP read may be stale.
@@ -268,7 +270,7 @@ class StudioCheckoutService
 
     private function assertBillingCreateAllowed(User $client, Attempt $attempt): void
     {
-        $this->eligible($client);
+        $this->eligible($client, $attempt->kind === 'order' ? $attempt->order_id : null);
         $request = \App\Models\ListingStudioBillingRequest::where('client_id', $client->id)->where('checkout_key', $attempt->idempotency_key)->first();
         if ($request) {
             app(ListingStudioBillingRequestService::class)->assertCheckoutSubmission($client, $request, $attempt);
@@ -441,9 +443,21 @@ class StudioCheckoutService
         }
     }
 
-    private function eligible(User $client): void
+    private function eligible(User $client, ?string $videoOrder = null): void
     {
         $fresh = User::find($client->id);
+        // The rep can pay only for an order they placed for their own video project.
+        // This exception never applies to delegated purchases, photos, subscriptions or the billing portal.
+        if ($fresh && $videoOrder && MarketingStudioAccess::rep($fresh)) {
+            $order = ListingStudioOrder::whereKey($videoOrder)->where('client_id', $fresh->id)
+                ->where('actor_id', $fresh->id)->where('kind', 'video')->where('service', 'video')->first();
+            $workspace = $order?->item()->where('client_id', $fresh->id)->where('kind', 'video')
+                ->where('source_kind', 'video_workspace')->value('source_id');
+            if ($workspace && StudioWorkspace::whereKey($workspace)->where('created_by', $fresh->id)
+                ->where('preset_id', 'video-editor')->exists()) {
+                return;
+            }
+        }
         if (! $fresh || $fresh->role !== 'client' || ! $fresh->isAccountEligibleForAuthentication()) {
             throw new StudioPaymentException('account_ineligible', 'Use an active client account.', 403);
         }

@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\API\Concerns;
 
+use App\Models\User;
+use App\Services\MarketingStudio\MarketingStudioAccess;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -60,7 +62,11 @@ trait AuthorizesStudioRequests
             throw new AuthenticationException('Unauthenticated.');
         }
 
-        if (!in_array($this->userRole($user), static::STUDIO_ROLES, true)) {
+        $enabled = in_array($this->userRole($user), static::STUDIO_ROLES, true);
+        if (in_array('salesRep', static::STUDIO_ROLES, true) && $user instanceof User) {
+            $enabled = MarketingStudioAccess::rep($user) || ($enabled && $this->userRole($user) !== 'salesRep');
+        }
+        if (! $enabled) {
             throw new AuthorizationException('This action is not authorized.');
         }
 

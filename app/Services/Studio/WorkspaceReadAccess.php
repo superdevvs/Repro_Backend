@@ -6,8 +6,10 @@ use App\Models\Shoot;
 use App\Models\ShootFile;
 use App\Models\StudioWorkspace;
 use App\Models\User;
+use App\Services\MarketingStudio\MarketingStudioAccess;
 use App\Services\Shoots\ShootAuthorizationSupport;
 use App\Services\Shoots\ShootClientReleaseAccessService;
+use App\Services\SocialStudio\SocialMedia;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
@@ -33,7 +35,12 @@ class WorkspaceReadAccess
         $shoots = $shoots->keyBy('id');
         $shootAllowed = [];
         $fileAllowed = [];
-        $canShoot = function (int $id) use ($user, $shoots, &$shootAllowed): bool {
+        $repPhotos = MarketingStudioAccess::rep($user)
+            ? app(SocialMedia::class)->repPhotos($user, $shootIds->all()) : null;
+        $canShoot = function (int $id) use ($user, $shoots, $repPhotos, &$shootAllowed): bool {
+            if ($repPhotos !== null) {
+                return isset($repPhotos[$id]);
+            }
             if (! array_key_exists($id, $shootAllowed)) {
                 $shoot = $shoots->get($id);
                 $shootAllowed[$id] = $shoot && $this->authorization->canAccessShootMedia($shoot, $user);
@@ -41,7 +48,10 @@ class WorkspaceReadAccess
 
             return $shootAllowed[$id];
         };
-        $canFile = function (int $id) use ($user, $files, $shoots, &$fileAllowed): bool {
+        $canFile = function (int $id) use ($user, $files, $shoots, $repPhotos, &$fileAllowed): bool {
+            if ($repPhotos !== null) {
+                return isset($repPhotos[$files->get($id)?->shoot_id][$id]);
+            }
             if (! array_key_exists($id, $fileAllowed)) {
                 $file = $files->get($id);
                 $shoot = $file ? $shoots->get($file->shoot_id) : null;
@@ -54,12 +64,18 @@ class WorkspaceReadAccess
             return $fileAllowed[$id];
         };
 
-        return $workspaces->filter(function ($workspace) use ($user, $canShoot, $canFile, $files, $shoots): bool {
+        return $workspaces->filter(function ($workspace) use ($user, $canShoot, $canFile, $files, $shoots, $repPhotos): bool {
+            if ($repPhotos !== null && ($workspace->preset_id !== 'video-editor' || (int) $workspace->created_by !== (int) $user->id)) {
+                return false;
+            }
             if ($workspace->shoot_id && ! $canShoot((int) $workspace->shoot_id)) {
                 return false;
             }
             $hasFile = false;
             foreach ($this->sources($workspace) as $item) {
+                if ($repPhotos !== null && ! empty($item['stackFileIds'])) {
+                    return false;
+                }
                 $shootId = (int) ($item['shootId'] ?? 0);
                 if ($shootId && ! $canShoot($shootId)) {
                     return false;

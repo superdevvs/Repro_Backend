@@ -26,7 +26,10 @@ Route::middleware(['auth:sanctum', EnsureListingStudioClient::class, 'throttle:6
 
 require __DIR__.'/listing-studio-delegated.php';
 
-Route::middleware(['auth:sanctum', 'role:superadmin', 'throttle:60,1'])
+Route::get('marketing-studio/generation-credits', [LightboxGenerationGrantController::class, 'mine'])
+    ->middleware(['auth:sanctum', \App\Http\Middleware\EnsureMarketingStudioAccount::class, 'throttle:60,1']);
+
+Route::middleware(['auth:sanctum', 'role:superadmin,admin', 'throttle:60,1'])
     ->prefix('admin/robbie-settings/listing-studio/credit-accounts')->controller(LightboxGenerationGrantController::class)->group(function () {
         Route::get('/', 'search');
         Route::get('{account}', 'show')->whereNumber('account');

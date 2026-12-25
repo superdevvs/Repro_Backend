@@ -4,7 +4,9 @@ namespace App\Http\Controllers\API;
 
 use App\Models\Shoot;
 use App\Models\ShootFile;
+use App\Services\MarketingStudio\MarketingStudioAccess;
 use App\Services\Shoots\ShootAuthorizationSupport;
+use App\Services\SocialStudio\SocialMedia;
 use App\Services\Studio\WorkspaceMediaService;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Builder;
@@ -13,12 +15,16 @@ use Illuminate\Http\Request;
 
 class StudioWorkspaceSourceController extends StudioSourceController
 {
-    protected const STUDIO_ROLES = ['admin', 'superadmin', 'editing_manager', 'editor', 'client'];
+    protected const STUDIO_ROLES = ['admin', 'superadmin', 'editing_manager', 'editor', 'client', 'salesRep'];
 
     protected const BROWSE_RECENT_SHOOTS = true;
 
     protected function scopeShootQuery(Builder $query, Authenticatable $user): Builder
     {
+        if (MarketingStudioAccess::rep($user)) {
+            return $query->whereIn('shoots.id', app(SocialMedia::class)->eligible($user)->select('shoots.id'));
+        }
+
         return app(ShootAuthorizationSupport::class)->scopeAccessibleShootMedia($query, $user);
     }
 
@@ -28,6 +34,10 @@ class StudioWorkspaceSourceController extends StudioSourceController
         $data = $response->getData(true);
         $thumbnails = app(\App\Services\Studio\WorkspaceShootThumbnails::class)
             ->forShoots(array_column($data['data'], 'id'), $request->user());
+        if (MarketingStudioAccess::rep($request->user())) {
+            $data['data'] = array_values(array_filter($data['data'], fn ($shoot) => isset($thumbnails[$shoot['id']])));
+            $data['meta'][isset($data['meta']['returned_count']) ? 'returned_count' : 'total'] = count($data['data']);
+        }
         foreach ($data['data'] as &$shoot) {
             $shoot['thumbnailUrl'] = $thumbnails[$shoot['id']] ?? null;
         }
@@ -70,6 +80,9 @@ class StudioWorkspaceSourceController extends StudioSourceController
         $data = $request->validate(['destination' => ['required', 'string', 'max:40'], 'recordType' => ['required', 'in:shoot'], 'recordId' => ['required', 'string', 'regex:/^[1-9][0-9]*$/']]);
         $authorizedShoot = $this->scopeShootQuery(Shoot::query(), $request->user())->whereKey($data['recordId'])->first();
         abort_if($authorizedShoot === null, 404, 'Shoot not found.');
+        if (MarketingStudioAccess::rep($request->user())) {
+            abort_unless(app(SocialMedia::class)->repPhotos($request->user(), [$authorizedShoot->id]), 404);
+        }
         $shoot = $this->presentShoot($authorizedShoot);
 
         return response()->json(['success' => true, 'data' => ['destination' => $data['destination'], 'record' => ['recordType' => 'shoot', 'id' => (string) $shoot['id'], 'name' => $shoot['label'], 'address' => $shoot['address'], 'updatedAt' => $shoot['updatedAt']]]]);
@@ -109,9 +122,18 @@ class StudioWorkspaceSourceController extends StudioSourceController
         $response = parent::shootMedia($request, $shoot);
         $data = $response->getData(true);
         $authorization = app(ShootAuthorizationSupport::class);
+        $allowed = null;
+        if (MarketingStudioAccess::rep($request->user())) {
+            $allowed = app(SocialMedia::class)->repPhotos($request->user(), [$shoot])[(int) $shoot] ?? [];
+            abort_unless($allowed, 404);
+            $data['meta']['shoot']['thumbnailUrl'] = url('/api/studio/workspaces/sources/files/'.array_key_first($allowed).'/preview').'?size=thumbnail';
+        }
         $files = ShootFile::with(['shoot', 'serviceItem.service', 'serviceItem.shoot', 'serviceItem.photographer', 'serviceItem.unit'])->whereIn('id', array_column($data['data'], 'id'))->get()->keyBy('id');
-        $data['data'] = array_values(array_filter($data['data'], function ($item) use ($files, $request, $authorization): bool {
+        $data['data'] = array_values(array_filter($data['data'], function ($item) use ($files, $request, $authorization, $allowed): bool {
             $file = $files->get($item['id']);
+            if ($allowed !== null) {
+                return $file && isset($allowed[$file->id]);
+            }
 
             return $file && $authorization->canInteractWithShootMediaFile($file->shoot, $file, $request->user())
                 && ! app(\App\Services\Shoots\ShootClientReleaseAccessService::class)->isFileReleaseLocked($file->shoot, $file, $request->user());

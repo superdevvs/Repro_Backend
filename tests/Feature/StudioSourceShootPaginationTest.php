@@ -156,11 +156,11 @@ class StudioSourceShootPaginationTest extends TestCase
         }
     }
 
-    public function test_source_browsing_does_not_enable_new_roles(): void
+    public function test_source_browsing_restricts_reps_to_their_released_listings(): void
     {
-        foreach (['photographer', 'salesRep'] as $role) {
-            $this->actor($role);
-            $this->getJson(self::URL.'?page=1&per_page=20')->assertForbidden();
-        }
+        $this->actor('photographer');
+        $this->getJson(self::URL.'?page=1&per_page=20')->assertForbidden();
+        $this->actor('salesRep');
+        $this->getJson(self::URL.'?page=1&per_page=20')->assertOk()->assertJsonPath('data', []);
     }
 }

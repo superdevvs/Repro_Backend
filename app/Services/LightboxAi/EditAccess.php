@@ -3,7 +3,10 @@
 namespace App\Services\LightboxAi;
 
 use App\Models\{LightboxAiEdit, Shoot, ShootFile, ShootFileVersion, User};
+use App\Services\MarketingStudio\MarketingStudioAccess;
+use App\Services\MediaEnhance\EnhancementSource;
 use App\Services\Shoots\{MediaEnhancementAccess, MediaEnhancementStack, ShootDownloadAssetClassifier};
+use App\Services\SocialStudio\SocialMedia;
 use Illuminate\Support\Collection;
 
 class EditAccess
@@ -25,12 +28,16 @@ class EditAccess
     {
         abort_unless((int) $file->shoot_id === (int) $shoot->id, 404);
         $file->setRelation('shoot', $shoot);
-        if ($this->ordered->isReviewSource($shoot, $file)) {
+        if (MarketingStudioAccess::rep($actor)) {
+            $allowed = app(SocialMedia::class)->repPhotos($actor, [$shoot->id], [$file->id]);
+            abort_unless(isset($allowed[$shoot->id][$file->id]) && EnhancementSource::originalKeys($file), 403);
+        } elseif ($this->ordered->isReviewSource($shoot, $file)) {
             abort_unless($this->ordered->orders($actor, $shoot, $file), 403);
             abort_if(array_diff($hint, [$file->id]), 422);
             return [collect([$file]), 'ordered'];
+        } else {
+            abort_unless($this->access->canReadSource($actor, $shoot, $file), 403);
         }
-        abort_unless($this->access->canReadSource($actor, $shoot, $file), 403);
 
         if ($file->workflow_stage === ShootFile::STAGE_VERIFIED) {
             abort_unless($this->classifier->isImage($file) && ! $this->classifier->isFloorplan($file)

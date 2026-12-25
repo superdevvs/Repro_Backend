@@ -286,6 +286,13 @@ final class StudioProjects
     {
         $row = $this->query($client, $version)->where('p.id', $project)->addSelect('v.document')->first();
         abort_unless($row, 404);
+        if (MarketingStudioAccess::rep($client)) {
+            if ($row->format === 'social') {
+                $this->social->get($client, $project, $row->social_version);
+            } else {
+                $this->media->authorize($client, $row->format, $row->document);
+            }
+        }
 
         return $this->summary($row, $row->format) + ['document' => json_decode($row->document, false, 64, JSON_THROW_ON_ERROR)];
     }

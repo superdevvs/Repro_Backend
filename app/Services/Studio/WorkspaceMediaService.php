@@ -5,9 +5,11 @@ namespace App\Services\Studio;
 use App\Models\ShootFile;
 use App\Models\StudioWorkspace;
 use App\Models\User;
+use App\Services\MarketingStudio\MarketingStudioAccess;
 use App\Services\RawThumbnailService;
 use App\Services\Shoots\ShootAuthorizationSupport;
 use App\Services\Shoots\ShootFileAccessService;
+use App\Services\SocialStudio\SocialMedia;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
@@ -48,12 +50,19 @@ class WorkspaceMediaService
     public function authorize(array $media, User $user, int $teamId): array
     {
         StudioClientAccess::authorize($user);
-        if (! in_array($user->role, ['admin', 'superadmin', 'editing_manager', 'editor', 'client'], true)) {
+        $rep = MarketingStudioAccess::rep($user);
+        if (! $rep && ! in_array($user->role, ['admin', 'superadmin', 'editing_manager', 'editor', 'client'], true)) {
             throw new AuthorizationException('This user no longer has Studio editing access.');
+        }
+        if ($rep) {
+            $fileIds = array_column($media, 'fileId');
+            $shootIds = ShootFile::whereKey($fileIds)->distinct()->pluck('shoot_id')->all();
+            $allowedPhotos = app(SocialMedia::class)->repPhotos($user, $shootIds, $fileIds);
         }
         $result = [];
         foreach ($media as $item) {
             if (! empty($item['stackFileIds'])) {
+                abort_if($rep, 403);
                 $hdr = app(WorkspaceHdrService::class);
                 $merged = $hdr->describe($item['stackFileIds'], $user, $teamId);
                 if (! $hdr->matchesSource($item, $merged) || (! empty($item['shootId']) && (int) $item['shootId'] !== $merged['shootId']) || $hdr->status($merged)['status'] !== 'ready') {
@@ -65,7 +74,7 @@ class WorkspaceMediaService
             } elseif (! empty($item['fileId'])) {
                 $file = ShootFile::with('shoot')->findOrFail($item['fileId']);
                 $shoot = $file->shoot;
-                if (! $this->authorization->canInteractWithShootMediaFile($shoot, $file, $user)
+                if (($rep ? ! isset($allowedPhotos[$file->shoot_id][$file->id]) : ! $this->authorization->canInteractWithShootMediaFile($shoot, $file, $user))
                     || ($user->role === 'client' && (! $this->authorization->canDownloadShootMediaFile($shoot, $file, $user)
                         || app(\App\Services\Shoots\ShootClientReleaseAccessService::class)->isFileReleaseLocked($shoot, $file, $user)))) {
                     throw new AuthorizationException('This source is outside your Studio access.');

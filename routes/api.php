@@ -1149,7 +1149,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/', [\App\Http\Controllers\API\StudioProviderSettingsController::class, 'show']);
         Route::put('/', [\App\Http\Controllers\API\StudioProviderSettingsController::class, 'update']);
     });
-    Route::prefix('studio/workspaces')->middleware(['role:admin,superadmin,editing_manager,editor,client', \App\Http\Middleware\EnsureStudioClientAccess::class])->group(function () {
+    Route::prefix('studio/workspaces')->middleware(['role:admin,superadmin,editing_manager,editor,client,salesRep', \App\Http\Middleware\EnsureStudioClientAccess::class])->group(function () {
         $controller = \App\Http\Controllers\API\StudioWorkspaceController::class;
         $sources = \App\Http\Controllers\API\StudioWorkspaceSourceController::class;
         Route::get('/capabilities', [\App\Http\Controllers\API\StudioProviderSettingsController::class, 'capabilities']);
@@ -1193,7 +1193,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // Listing Studio videos follow the same audience rules as Studio workspaces.
     Route::prefix('studio/videos')
-        ->middleware(['role:admin,superadmin,editing_manager,editor,client', \App\Http\Middleware\EnsureStudioClientAccess::class])
+        ->middleware(['role:admin,superadmin,editing_manager,editor,client,salesRep', \App\Http\Middleware\EnsureStudioClientAccess::class])
         ->group(function () {
             Route::get('/catalog', [\App\Http\Controllers\API\StudioVideoCatalogController::class, 'index']);
             Route::get('/music/{slug}/preview', [\App\Http\Controllers\API\StudioVideoCatalogController::class, 'previewMusic'])->name('studio.videos.music-preview');

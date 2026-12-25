@@ -49,7 +49,12 @@ final class SocialDesigns
         $row = $this->query($user, $version)->where('d.id', $id)->first();
         abort_unless($row, 404);
 
-        return $this->present($row);
+        $design = $this->present($row);
+        if (MarketingStudioAccess::rep($user)) {
+            $this->media->sources($user, $design['listingId'], $design['assetIds']);
+        }
+
+        return $design;
     }
 
     private function query(User $user, ?int $version = null)
@@ -73,7 +78,7 @@ final class SocialDesigns
             ->whereColumn('p.client_id', 'd.client_id')->whereColumn('p.design_id', 'd.id')
             ->whereColumn('p.version', 'v.version')->limit(1);
 
-        return $this->query($user)->selectSub($post, 'post_id')
+        $designs = $this->query($user)->selectSub($post, 'post_id')
             ->orderByDesc('d.updated_at')->orderByDesc('d.id')->forPage($page, 30)
             ->get()->map(function ($row) {
                 $design = $this->present($row);
@@ -81,6 +86,8 @@ final class SocialDesigns
 
                 return $design;
             })->all();
+
+        return MarketingStudioAccess::rep($user) ? $this->media->availableDesigns($user, $designs) : $designs;
     }
 
     public function save(User $user, array $data, ?string $id = null, ?object $rule = null): ?array
