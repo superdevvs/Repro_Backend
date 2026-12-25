@@ -155,10 +155,53 @@ class SmsInboxPolicy
         if (! $message->thread_id || ! in_array($kind = $this->kind($message), ['incoming', 'manual'], true)) {
             return;
         }
-        LockedWrite::run(fn () => DB::table('message_threads')->where('id', $message->thread_id)->where('channel', 'SMS')->update([
-            'sms_inbox_active' => true,
-            'sms_needs_reply' => $kind === 'incoming',
-        ]), 'sms.inbox.record');
+        // A failed staff text belongs in the inbox, but does not answer a question.
+        $updates = ['sms_inbox_active' => true];
+        if ($kind === 'incoming' || ! $this->failedSend($message->status)) {
+            $updates['sms_needs_reply'] = $kind === 'incoming';
+        }
+        LockedWrite::run(fn () => DB::table('message_threads')->where('id', $message->thread_id)->where('channel', 'SMS')
+            ->update($updates), 'sms.inbox.record');
+    }
+
+    private function failedSend(?string $status): bool
+    {
+        return in_array($status, ['FAILED', 'CANCELLED', 'BLOCKED'], true);
+    }
+
+    public function deliveryChanged(Message $message): void
+    {
+        // Ordinary queued -> sent -> delivered updates require no extra queries.
+        if (! $message->thread_id || $this->failedSend($message->getRawOriginal('status')) === $this->failedSend($message->status)
+            || $this->kind($message) !== 'manual') {
+            return;
+        }
+
+        // A late failure may have been superseded by a retry or a newer question.
+        // Only reconsider this conversation. Never change unread receipts or its line.
+        LockedWrite::run(fn () => DB::transaction(function () use ($message) {
+            $thread = DB::table('message_threads')->where('id', $message->thread_id)->where('channel', 'SMS');
+            $current = (clone $thread)->lockForUpdate()->value('sms_needs_reply');
+            if ($current === null) {
+                return;
+            }
+            $next = $this->latestReplyState(Message::query()->where('thread_id', $message->thread_id)) ?? false;
+            if ((bool) $current !== $next) {
+                $thread->update(['sms_needs_reply' => $next]);
+            }
+        }), 'sms.inbox.delivery');
+    }
+
+    private function latestReplyState(Builder $messages): ?bool
+    {
+        foreach ($this->visibleMessages($messages)->orderByDesc('created_at')->orderByDesc('id')->cursor() as $candidate) {
+            $kind = $this->kind($candidate);
+            if ($kind === 'incoming' || ($kind === 'manual' && ! $this->failedSend($candidate->status))) {
+                return $kind === 'incoming';
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -171,17 +214,11 @@ class SmsInboxPolicy
         if (! $message->thread_id || ! $message->created_at || ! in_array($this->kind($message), ['incoming', 'manual'], true)) {
             return;
         }
-        $latestKind = null;
-        foreach (Message::query()->where('thread_id', $message->thread_id)->where('channel', 'SMS')
-            ->where('created_at', '>', $message->created_at)->orderByDesc('created_at')->orderByDesc('id')->cursor() as $newer) {
-            if (in_array($kind = $this->kind($newer), ['incoming', 'manual'], true)) {
-                $latestKind = $kind;
-                break;
-            }
-        }
-        if ($latestKind !== null) {
+        $needsReply = $this->latestReplyState(Message::query()->where('thread_id', $message->thread_id)
+            ->where('created_at', '>', $message->created_at));
+        if ($needsReply !== null) {
             LockedWrite::run(fn () => DB::table('message_threads')->where('id', $message->thread_id)->where('channel', 'SMS')
-                ->update(['sms_needs_reply' => $latestKind === 'incoming']), 'sms.inbox.record');
+                ->update(['sms_needs_reply' => $needsReply]), 'sms.inbox.record');
         }
     }
 
@@ -404,6 +441,10 @@ class SmsInboxPolicy
             foreach ($messages as $message) {
                 $kind = $this->kind($message);
                 if (! in_array($kind, ['incoming', 'manual'], true)) {
+                    continue;
+                }
+                if ($kind === 'manual' && $this->failedSend($message->status)) {
+                    $states[$message->thread_id] ??= ['key' => '', 'needs_reply' => false];
                     continue;
                 }
                 $key = ($message->created_at?->format('Y-m-d H:i:s.u') ?? '').str_pad((string) $message->id, 20, '0', STR_PAD_LEFT);

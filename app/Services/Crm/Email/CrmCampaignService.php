@@ -322,9 +322,11 @@ class CrmCampaignService
 
     private function approvedTemplate(int $id): CrmEmailTemplate
     {
-        $template = CrmEmailTemplate::query()->whereKey($id)->whereNotNull('approved_version_id')->where('status', '!=', 'retired')->first();
-        if (! $template) {
-            throw ValidationException::withMessages(['template_id' => 'Start from an approved template.']);
+        $template = CrmEmailTemplate::query()->whereKey($id)
+            ->where('kind', 'campaign')->where('status', '!=', 'retired')->first();
+        $version = $template?->approvedVersion;
+        if (! $template || $version?->status !== 'approved' || (int) $version->template_id !== $id) {
+            throw ValidationException::withMessages(['template_id' => 'Start from an approved campaign template.']);
         }
 
         return $template;

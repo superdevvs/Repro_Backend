@@ -14,6 +14,11 @@ class Message extends Model
     protected static function booted(): void
     {
         static::created(fn (Message $message) => app(\App\Services\Messaging\SmsInboxPolicy::class)->record($message));
+        static::updated(function (Message $message): void {
+            if ($message->channel === 'SMS' && $message->direction === 'OUTBOUND' && $message->wasChanged('status')) {
+                app(\App\Services\Messaging\SmsInboxPolicy::class)->deliveryChanged($message);
+            }
+        });
     }
 
     protected $fillable = [

@@ -185,6 +185,47 @@ class CrmMarketingTest extends CrmTestCase
         $this->assertSame(3, \App\Models\Crm\CrmNotice::query()->where('user_id', $rep->id)->where('type', 'drip_stopped')->count());
     }
 
+    public function test_campaign_creation_rejects_other_template_kinds_and_unapproved_or_retired_templates(): void
+    {
+        $admin = $this->admin();
+        $templates = app(CrmTemplateService::class);
+        $draft = $templates->create('Draft', 'campaign', ['subject' => 'Draft', 'body_html' => '<p>Draft</p>'], $admin);
+        $retired = $this->template('Retired', 'campaign');
+        $templates->retire($retired, $admin);
+        $invalid = [$draft, $retired];
+        foreach (['drip', 'one_off', 'recruiting'] as $kind) {
+            $invalid[] = $this->template($kind, $kind);
+        }
+
+        $this->actAs($this->rep());
+        foreach ($invalid as $template) {
+            $this->postJson('/api/crm/campaigns', ['name' => 'Invite', 'template_id' => $template->id])
+                ->assertUnprocessable()->assertJsonValidationErrors('template_id');
+        }
+        $this->assertDatabaseCount('crm_campaigns', 0);
+    }
+
+    public function test_campaign_uses_only_its_own_approved_version_even_when_a_newer_draft_exists(): void
+    {
+        $admin = $this->admin();
+        $template = $this->template('Approved', 'campaign', '<p>Approved body</p>');
+        $approvedId = $template->approved_version_id;
+        $draft = app(CrmTemplateService::class)->saveVersion($template, ['subject' => 'Draft', 'body_html' => '<p>Draft body</p>'], $admin);
+        $other = $this->template('Other', 'campaign');
+        $this->actAs($this->rep());
+        $input = ['name' => 'Invite', 'template_id' => $template->id];
+        $this->postJson('/api/crm/campaigns', $input)->assertCreated();
+
+        foreach ([$draft->id, $other->approved_version_id] as $invalidId) {
+            $template->forceFill(['approved_version_id' => $invalidId])->save();
+            $this->postJson('/api/crm/campaigns', $input)->assertUnprocessable()->assertJsonValidationErrors('template_id');
+        }
+        $campaign = CrmCampaign::query()->sole();
+        $this->assertSame($approvedId, $campaign->template_version_id);
+        $this->assertSame('Approved', $campaign->subject);
+        $this->assertSame('<p>Approved body</p>', $campaign->body_html);
+    }
+
     public function test_campaign_approval_flow_and_edit_after_approval_returns_to_review(): void
     {
         $this->fakeAcceptedCrmMail();
