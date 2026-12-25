@@ -4,6 +4,7 @@ namespace App\Services\LightboxAi;
 
 use App\Jobs\ProcessLightboxAiEdit;
 use App\Models\{LightboxAiEdit, Shoot, ShootFile, User};
+use App\Services\Shoots\DeliveryPlanService;
 use App\Services\Studio\StudioProviderSettings;
 use App\Support\LockedWrite;
 use Illuminate\Support\Facades\DB;
@@ -15,7 +16,7 @@ class EditRequests
 
     public function source(User $actor, Shoot $shoot, ShootFile $file, array $input): array
     {
-        $members = $this->access->members($actor, $shoot, $file, array_map('intval', $input['stack_file_ids'] ?? []));
+        [$members, $kind] = $this->access->resolve($actor, $shoot, $file, array_map('intval', $input['stack_file_ids'] ?? []));
         $canonical = $members->first();
         $signature = $this->access->snapshot($members)['signature'];
         $parent = null;
@@ -28,14 +29,14 @@ class EditRequests
             $this->access->assertCurrent($parent);
         }
 
-        return [$members, $canonical, $signature, $parent];
+        return [$members, $canonical, $signature, $parent, $kind];
     }
 
     public function catalog(User $actor, Shoot $shoot, ShootFile $file, array $input): array
     {
-        [$members, $canonical, $signature, $parent] = $this->source($actor, $shoot, $file, $input);
+        [$members, $canonical, $signature, $parent, $kind] = $this->source($actor, $shoot, $file, $input);
         $scene = $this->scenes->catalog($actor, $shoot, $canonical, $members, $signature, $parent);
-        $ordered = $this->access->kind($canonical) === 'ordered';
+        $ordered = $kind === 'ordered';
         $booked = [];
         $period = $ordered ? ['plan' => 'ordered'] : $this->allowance->period($actor);
         if ($ordered) {
@@ -57,7 +58,6 @@ class EditRequests
         $enabled = collect($tools)->where('enabled', true)->pluck('id')->all();
         $scene['suggestions'] = array_slice(array_values(array_intersect($scene['tools'], $enabled)), 0, 2);
         $version = (int) ($canonical->content_version ?? 1);
-        $kind = $this->access->kind($canonical);
         [$width, $height] = app(EditPublisher::class)->dimensions($canonical);
         $jobs = LightboxAiEdit::where('actor_id', $actor->id)->where('shoot_id', $shoot->id)
             ->where('shoot_file_id', $canonical->id)->where('source_kind', $kind)
@@ -88,7 +88,7 @@ class EditRequests
 
     public function start(User $actor, Shoot $shoot, ShootFile $file, array $input): LightboxAiEdit
     {
-        [$members, $canonical, $signature, $parent] = $this->source($actor, $shoot, $file, $input);
+        [$members, $canonical, $signature, $parent, $kind] = $this->source($actor, $shoot, $file, $input);
         $tool = $input['tool'];
         $definition = config('lightbox-ai.tools')[$tool];
         $options = $this->tools->options($tool, $input['settings'] ?? []);
@@ -99,7 +99,7 @@ class EditRequests
         $identityForRecipe = static fn (string $recipe): string => hash('sha256', json_encode([
             $actor->id, $shoot->id, $canonical->id, $signature, $parent?->id, $tool, $recipe, $options,
         ], JSON_THROW_ON_ERROR));
-        if ($this->access->kind($canonical) === 'ordered') {
+        if ($kind === 'ordered') {
             $base = $identityForRecipe;
             $identityForRecipe = static fn (string $recipe): string => hash('sha256', 'ordered:'.$base($recipe));
         }
@@ -124,9 +124,11 @@ class EditRequests
             $options['source_scene'] = $scene['scene'];
             $identity = hash('sha256', json_encode([$identity, $scene['scene']], JSON_THROW_ON_ERROR));
         }
-        return LockedWrite::run(fn () => DB::transaction(function () use ($actor, $shoot, $file, $input, $signature, $parent,
+        return LockedWrite::run(fn () => DB::transaction(function () use ($actor, $shoot, $file, $input, $signature, $parent, $kind,
             $tool, $definition, $options, $version, $variation, $identity, $key, $fingerprintForRecipe, $scene) {
             $this->reserveWriter();
+            // A release can change the billing and destination without changing the JPEG.
+            if ($file->workflow_stage === ShootFile::STAGE_VERIFIED) app(DeliveryPlanService::class)->forgetReleasedFiles($shoot);
             $actor = User::whereKey($actor->id)->lockForUpdate()->firstOrFail();
             abort_unless($actor->isAccountEligibleForAuthentication(), 403);
             if ($known = $this->requested($actor, $key, $fingerprintForRecipe)) {
@@ -134,9 +136,9 @@ class EditRequests
                 return $known;
             }
             // Recheck every exposure and the selected private parent after serializing the reservation.
-            [$members, $canonical, $current] = $this->source($actor, $shoot->newQuery()->findOrFail($shoot->id),
+            [$members, $canonical, $current, , $currentKind] = $this->source($actor, $shoot->newQuery()->findOrFail($shoot->id),
                 $file->newQuery()->findOrFail($file->id), $input);
-            abort_unless($current === $signature, 409, 'The source has changed.');
+            abort_unless($current === $signature && $currentKind === $kind, 409, 'The source has changed.');
             $existing = $variation ? null : LightboxAiEdit::where('identity_key', $identity)
                 ->whereIn('status', [...LightboxAiEdit::ACTIVE, 'ready', 'publishing', 'published'])
                 ->where(fn ($q) => $q->where('status', '!=', 'ready')->orWhereNull('expires_at')->orWhere('expires_at', '>', now()))
@@ -152,7 +154,7 @@ class EditRequests
                     409, 'A previous request for this edit is still being checked.');
                 abort_unless($this->tools->available($tool, $definition, $this->providers->stored(), $scene['scene']), 503, 'This edit is currently unavailable.');
                 abort_unless(in_array($tool, $scene['tools'] ?? [], true), 422, 'This edit is unavailable for this scene.');
-                if ($this->access->kind($canonical) === 'ordered') {
+                if ($kind === 'ordered') {
                     $bucket = app(OrderedEdits::class)->reserve($actor, $shoot->fresh(), $canonical, $tool);
                 } else {
                     $period = $this->allowance->period($actor);
@@ -167,7 +169,7 @@ class EditRequests
                 if ($treatment) $lineage[] = str_replace('_', '-', $treatment);
                 $existing = LightboxAiEdit::create([
                     'actor_id' => $actor->id, 'quota_owner_id' => $actor->id, 'shoot_id' => $shoot->id,
-                    'shoot_file_id' => $canonical->id, 'source_kind' => $this->access->kind($canonical),
+                    'shoot_file_id' => $canonical->id, 'source_kind' => $kind,
                     'source_version' => $version, 'source_signature' => $signature, 'source_ids' => $members->pluck('id')->all(),
                     'parent_id' => $parent?->id, 'tool' => $tool, 'options' => $options,
                     'lineage' => array_values(array_unique([...$lineage, $tool])), 'recipe_version' => $definition['recipe_version'],

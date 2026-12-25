@@ -2,12 +2,12 @@
 
 namespace Tests\Feature;
 
-use App\Jobs\{DetectLightboxScene, ProcessLightboxAiEdit, RenderHolidayVideo};
-use App\Models\{LightboxAiEdit, ListingStudioSubscription, Shoot, ShootFile, StudioHolidayVideo, User};
+use App\Jobs\{DetectLightboxScene, FinalizeShootJob, ProcessLightboxAiEdit, RenderHolidayVideo};
+use App\Models\{LightboxAiEdit, ListingStudioSubscription, Service, Shoot, ShootFile, StudioHolidayVideo, User};
 use App\Services\LightboxAi\{EditAllowance, EditAreaMasks, EditFiles, EditGeneration, EditRecipes, EditSources, RenderEdit, SkyMask};
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\{Http, Queue, Storage};
+use Illuminate\Support\Facades\{Http, Mail, Notification, Queue, Storage};
 use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
@@ -85,6 +85,11 @@ class LightboxAiEditApiTest extends TestCase
         $this->postJson($this->url(), $input)->assertForbidden();
         $this->getJson($this->url().'/'.$edit->id)->assertForbidden();
         $twilight->update(['editor_id' => $editor->id]);
+        $this->publishOrderedReview($edit, $twilight->id);
+    }
+
+    private function publishOrderedReview(LightboxAiEdit $edit, int $serviceId): ShootFile
+    {
         $edit->update(['status' => 'ready', 'result_path' => 'draft.jpg', 'preview_path' => 'draft.jpg']);
         $image = imagecreatetruecolor(500, 400);
         ob_start();
@@ -94,7 +99,7 @@ class LightboxAiEditApiTest extends TestCase
         $this->getJson($this->url().'/'.$edit->id.'/download')->assertForbidden();
         $this->getJson($this->url().'/'.$edit->id.'/video')->assertForbidden();
         $publisher = app(\App\Services\LightboxAi\EditPublisher::class);
-        $publisher->publish($edit, $editor, false, 1);
+        $this->postJson($this->url().'/'.$edit->id.'/publish', ['expected_version' => 1])->assertAccepted();
         $publisher->stage($edit->fresh(), 1, false);
         $version = \App\Models\ShootFileVersion::findOrFail($edit->fresh()->version_id);
         $this->assertNull($version->target_file_id);
@@ -103,11 +108,97 @@ class LightboxAiEditApiTest extends TestCase
         $published = app(\App\Services\Shoots\MediaVersionPublisher::class)->publish($version);
         $copy = ShootFile::findOrFail($published->published_file_id);
         $this->assertSame('completed', $copy->workflow_stage);
-        $this->assertSame($twilight->id, $copy->shoot_service_id);
+        $this->assertSame($serviceId, $copy->shoot_service_id);
+        $this->assertSame($this->file->id, $copy->source_file_id);
         $this->assertSame($edit->id, $copy->metadata['ordered_studio_edit_id']);
         $this->assertNull($copy->verified_at);
         $this->assertSame(1, $this->file->fresh()->content_version);
         $this->assertDatabaseCount('shoot_delivery_receipts', 0);
+        return $copy;
+    }
+
+    private function prepareVerifiedFotelloPhoto(): array
+    {
+        Http::preventStrayRequests();
+        Mail::fake();
+        Notification::fake();
+        Storage::fake('public');
+        $editor = User::factory()->create(['role' => 'editor', 'secondary_roles' => []]);
+        $this->shoot->update(['workflow_status' => 'ready', 'status' => 'ready', 'editor_id' => $editor->id,
+            'scheduled_at' => now()->subDay(), 'scheduled_date' => now()->subDay()->toDateString(), 'timezone' => 'UTC']);
+        $add = function (string $name) use ($editor) {
+            $service = Service::factory()->create(['name' => $name, 'upload_intake_type' => 'photo', 'requires_editing' => true,
+                'included_components' => [['name' => 'Photos', 'upload_intake_type' => 'photo', 'uses_hdr_brackets' => false]]]);
+            return $this->shoot->serviceItems()->create(['service_id' => $service->id, 'editor_id' => $editor->id,
+                'quantity' => 1, 'price' => 50, 'is_deliverable' => true, 'workflow_status' => 'ready',
+                'delivery_status' => 'ready', 'scheduled_at' => now()->subDay()]);
+        };
+        $photos = $add('HDR Photos');
+        $twilight = $add('Digital Twilight/Dusk');
+        // Grouped full-shoot outputs are verified in Edited before a client release exists.
+        $this->file->update(['shoot_service_id' => $photos->id, 'media_type' => 'photo', 'mime_type' => 'image/jpeg',
+            'workflow_stage' => 'verified', 'verified_at' => now(), 'is_ai_edited' => true, 'required_for_editing' => false,
+            'ai_editing_metadata' => ['provider' => 'fotello', 'source_file_ids' => [101, 102, 103, 104, 105], 'requires_review' => false]]);
+        return [$editor, $twilight];
+    }
+
+    public static function orderedStaffRoles(): array
+    {
+        return ['assigned editor' => ['editor'], 'admin' => ['admin'], 'super admin' => ['superadmin']];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('orderedStaffRoles')]
+    public function test_staff_can_save_a_verified_fotello_photo_as_a_private_order_before_delivery(string $role): void
+    {
+        [$editor, $twilight] = $this->prepareVerifiedFotelloPhoto();
+        $actor = $role === 'editor' ? $editor : User::factory()->create(['role' => $role, 'secondary_roles' => []]);
+        $allowance = app(EditAllowance::class);
+        $period = $allowance->period($this->client);
+        $credits = $allowance->balances($this->client, $period);
+        foreach ([$this->client, User::factory()->create(['role' => 'editor', 'secondary_roles' => []])] as $denied) {
+            Sanctum::actingAs($denied);
+            $this->getJson($this->url())->assertForbidden();
+            $this->postJson($this->url(), $this->request(['tool' => 'twilight']))->assertForbidden();
+        }
+        Sanctum::actingAs($actor);
+        $this->correct();
+        $this->getJson($this->url())->assertOk()->assertJsonPath('data.source.kind', 'ordered')
+            ->assertJsonPath('data.destination', 'review')->assertJsonCount(1, 'data.tools')
+            ->assertJsonPath('data.tools.0.id', 'twilight')->assertJsonPath('data.tools.0.remaining', 1);
+        $this->postJson($this->url(), $this->request())->assertConflict();
+        $this->postJson($this->url(), $this->request(['tool' => 'twilight']))->assertAccepted();
+        $edit = LightboxAiEdit::sole();
+        $this->assertSame('ordered-'.$twilight->id, $edit->quota_bucket);
+        $this->assertSame($actor->id, $edit->quota_owner_id);
+        $this->assertSame([$this->file->id], $edit->source_ids);
+        $copy = $this->publishOrderedReview($edit, $twilight->id);
+        $this->assertSame($credits, $allowance->balances($this->client, $period));
+        $this->assertSame('verified', $this->file->fresh()->workflow_stage);
+        $this->assertSame($this->file->path, $this->file->fresh()->path);
+        Sanctum::actingAs($this->client);
+        $this->getJson('/api/shoots/'.$this->shoot->id.'/files/'.$copy->id.'/preview')->assertForbidden();
+    }
+
+    public function test_partial_release_keeps_only_the_unreleased_verified_photo_in_ordered_mode(): void
+    {
+        [$editor] = $this->prepareVerifiedFotelloPhoto();
+        $other = $this->file(['shoot_service_id' => $this->file->shoot_service_id, 'filename' => 'Neighbor.jpg',
+            'path' => 'test/neighbor.jpg', 'mime_type' => 'image/jpeg', 'verified_at' => now()]);
+        Sanctum::actingAs(User::factory()->create(['role' => 'admin']));
+        $url = '/api/shoots/'.$this->shoot->id.'/media-release';
+        $revision = $this->getJson($url)->assertOk()->json('data.revision');
+        $this->postJson($url, ['action' => 'release', 'file_ids' => [$other->id], 'revision' => $revision,
+            'confirmed' => true, 'reason' => 'Reviewed this photo only', 'idempotency_key' => (string) Str::uuid()])->assertAccepted();
+        Queue::pushed(FinalizeShootJob::class)->sole()->handle(app(\App\Services\ShootActivityLogger::class));
+        $this->assertDatabaseCount('shoot_delivery_receipts', 1);
+        $this->getJson($this->url($other))->assertOk()->assertJsonPath('data.source.kind', 'delivered')
+            ->assertJsonPath('data.destination', 'gallery');
+        $this->getJson($this->url())->assertOk()->assertJsonPath('data.destination', 'review');
+        Sanctum::actingAs($editor);
+        $this->getJson($this->url())->assertOk()->assertJsonPath('data.source.kind', 'ordered');
+        $this->getJson($this->url($other))->assertForbidden();
+        Sanctum::actingAs($this->client);
+        $this->getJson($this->url())->assertForbidden();
     }
 
     public function test_staff_can_fulfil_both_products_in_one_twilight_and_grass_booking(): void

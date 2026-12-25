@@ -4,18 +4,31 @@ namespace App\Services\LightboxAi;
 
 use App\Models\{LightboxAiEdit, Shoot, ShootFile, ShootService, User};
 use App\Services\MediaEnhance\EnhancementSource;
-use App\Services\Shoots\{ShootAuthorizationSupport, ShootDownloadAssetClassifier, ShootEditingAssignmentService};
+use App\Services\Shoots\{ShootAuthorizationSupport, ShootClientReleaseAccessService, ShootDownloadAssetClassifier, ShootEditingAssignmentService};
 
 /** Fulfil an existing order without opening the client's Studio or spending their allowance. */
 final class OrderedEdits
 {
-    public function __construct(private ShootAuthorizationSupport $access, private ShootDownloadAssetClassifier $types) {}
+    public function __construct(
+        private ShootAuthorizationSupport $access,
+        private ShootDownloadAssetClassifier $types,
+        private ShootClientReleaseAccessService $release,
+    ) {}
+
+    public function isReviewSource(Shoot $shoot, ShootFile $file): bool
+    {
+        if ($file->workflow_stage === ShootFile::STAGE_COMPLETED) return true;
+        // Fotello verifies finished HDRs automatically. Check release of this photo,
+        // since a different component on the same shoot may already be delivered.
+        return $file->workflow_stage === ShootFile::STAGE_VERIFIED
+            && (! $this->release->isApprovedFile($shoot, $file) || ! $this->access->isShootDeliveredForClientAccess($shoot));
+    }
 
     public function orders(User $actor, Shoot $shoot, ShootFile $file, bool $lock = false): array
     {
         abort_unless(in_array($actor->role, ['editor', 'admin', 'superadmin', 'super_admin', 'editing_manager'], true)
             && $actor->isAccountEligibleForAuthentication() && (int) $file->shoot_id === (int) $shoot->id
-            && $file->workflow_stage === ShootFile::STAGE_COMPLETED && ! $file->is_hidden && ! $file->isClientHidden()
+            && $this->isReviewSource($shoot, $file) && ! $file->is_hidden && ! $file->isClientHidden()
             && ! $file->isBlockedFromDelivery() && ! $file->isExtra() && ! $file->isIguideOfflinePackage()
             && ! in_array($file->media_type, ['raw', 'additional', 'reference'], true) && ! data_get($file->metadata, 'reference_only')
             && $this->types->isImage($file) && ! $this->types->isFloorplan($file) && ! $this->types->isVideo($file)

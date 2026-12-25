@@ -3,7 +3,7 @@
 namespace App\Services\LightboxAi;
 
 use App\Models\{LightboxAiEdit, Shoot, ShootFile, ShootFileVersion, User};
-use App\Services\Shoots\{MediaEnhancementAccess, MediaEnhancementStack, ShootAuthorizationSupport, ShootClientReleaseAccessService, ShootDownloadAssetClassifier};
+use App\Services\Shoots\{MediaEnhancementAccess, MediaEnhancementStack, ShootDownloadAssetClassifier};
 use Illuminate\Support\Collection;
 
 class EditAccess
@@ -11,34 +11,32 @@ class EditAccess
     public function __construct(
         private MediaEnhancementAccess $access,
         private MediaEnhancementStack $stacks,
-        private ShootClientReleaseAccessService $release,
-        private ShootAuthorizationSupport $authorization,
+        private OrderedEdits $ordered,
         private ShootDownloadAssetClassifier $classifier,
     ) {}
 
-    public function kind(ShootFile $file): string
+    public function members(User $actor, Shoot $shoot, ShootFile $file, array $hint = []): Collection
     {
-        if ($file->workflow_stage === ShootFile::STAGE_COMPLETED) return 'ordered';
-        return $file->workflow_stage === ShootFile::STAGE_VERIFIED ? 'delivered' : 'raw';
+        return $this->resolve($actor, $shoot, $file, $hint)[0];
     }
 
-    public function members(User $actor, Shoot $shoot, ShootFile $file, array $hint = []): Collection
+    /** @return array{Collection, 'ordered'|'delivered'|'raw'} */
+    public function resolve(User $actor, Shoot $shoot, ShootFile $file, array $hint = []): array
     {
         abort_unless((int) $file->shoot_id === (int) $shoot->id, 404);
         $file->setRelation('shoot', $shoot);
-        if ($this->kind($file) === 'ordered') {
-            abort_unless(app(OrderedEdits::class)->orders($actor, $shoot, $file), 403);
+        if ($this->ordered->isReviewSource($shoot, $file)) {
+            abort_unless($this->ordered->orders($actor, $shoot, $file), 403);
             abort_if(array_diff($hint, [$file->id]), 422);
-            return collect([$file]);
+            return [collect([$file]), 'ordered'];
         }
         abort_unless($this->access->canReadSource($actor, $shoot, $file), 403);
 
-        if ($this->kind($file) === 'delivered') {
+        if ($file->workflow_stage === ShootFile::STAGE_VERIFIED) {
             abort_unless($this->classifier->isImage($file) && ! $this->classifier->isFloorplan($file)
-                && ! $this->classifier->isVideo($file) && $this->release->isApprovedFile($shoot, $file)
-                && $this->authorization->isShootDeliveredForClientAccess($shoot), 403);
+                && ! $this->classifier->isVideo($file), 403);
             abort_if(array_diff($hint, [$file->id]), 422, 'The selected files do not belong to this photo.');
-            return collect([$file]);
+            return [collect([$file]), 'delivered'];
         }
 
         abort_unless(in_array($actor->role, ['admin', 'superadmin', 'editing_manager'], true)
@@ -46,7 +44,7 @@ class EditAccess
         $members = $this->stacks->members($actor, $shoot, $file, $hint);
         abort_unless($members && $members->isNotEmpty(), 403, 'These exposures are no longer available together.');
 
-        return $members;
+        return [$members, 'raw'];
     }
 
     public function snapshot(Collection $members): array
@@ -59,11 +57,11 @@ class EditAccess
     {
         abort_unless($edit->actor_id === (int) $actor->id && $edit->shoot_id === (int) $shoot->id
             && in_array((int) $file->id, $edit->source_ids, true), 404);
-        $members = $this->members($actor, $shoot, $file);
+        [$members, $kind] = $this->resolve($actor, $shoot, $file);
         abort_unless($edit->source_ids === $members->pluck('id')->values()->all()
-            && $edit->source_kind === $this->kind($members->first()), 409, 'The source exposures have changed.');
+            && $edit->source_kind === $kind, 409, 'The source exposures have changed.');
 
-        if ($edit->source_kind === 'ordered') app(OrderedEdits::class)->orderFor($edit, $actor, $shoot, $file);
+        if ($edit->source_kind === 'ordered') $this->ordered->orderFor($edit, $actor, $shoot, $file);
         return $members;
     }
 
