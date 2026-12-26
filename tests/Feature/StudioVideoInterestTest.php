@@ -8,13 +8,17 @@ use App\Models\StudioVideoInterest as Interest;
 use App\Models\User;
 use App\Services\Crm\Email\CrmSuppression;
 use App\Services\MarketingStudio\VideoInterestOffer;
+use App\Services\Messaging\ClientNotificationDeliveryWindow;
 use App\Services\Messaging\MessagingService;
+use App\Services\Messaging\OutboundDeliveryGuard;
+use App\Services\Messaging\Providers\FakeEmailProvider;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Queue;
 use Laravel\Sanctum\Sanctum;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 final class StudioVideoInterestTest extends TestCase
@@ -206,6 +210,67 @@ final class StudioVideoInterestTest extends TestCase
         $job->handle(app(VideoInterestOffer::class));
         $this->actor('admin');
         $this->getJson(self::URL.'/insights')->assertJsonPath('byStatus.sent', 1)->assertJsonPath('byStatus.queued', 0);
+    }
+
+    public static function deferredOfferCases(): array
+    {
+        return [
+            'still eligible' => ['eligible'],
+            'delivery paused' => ['email_enabled'],
+            'bonus grants paused' => ['bonus_grants_ready'],
+            'annual billing paused' => ['annual_billing_ready'],
+            'account locked' => ['locked'],
+            'address changed' => ['changed'],
+            'address bounced' => ['bounced'],
+            'address unsubscribed' => ['suppressed'],
+            'consent removed' => ['removed'],
+            'different recipient on message' => ['other'],
+            'additional recipient on message' => ['copy'],
+        ];
+    }
+
+    #[DataProvider('deferredOfferCases')]
+    public function test_stored_offer_rechecks_consent_and_delivery_gates_before_dispatch(string $state): void
+    {
+        $this->ready();
+        OutboundDeliveryGuard::allowFakeProviderPipelineForTesting();
+        FakeEmailProvider::reset();
+        // Email normally goes immediately. Force a single deferral through the real message store.
+        $this->partialMock(ClientNotificationDeliveryWindow::class)->shouldReceive('nextAllowedAt')
+            ->andReturn(now()->addMinute()->toImmutable(), null);
+        $user = $this->actor();
+        $this->postJson(self::URL, self::SIGNUP)->assertCreated();
+        $job = Queue::pushed(SendStudioVideoOffer::class)->sole();
+        $job->handle(app(VideoInterestOffer::class));
+        $interest = Interest::sole();
+        $message = Message::findOrFail($interest->message_id);
+        $this->assertSame('SCHEDULED', $message->status);
+        $this->assertEmpty(FakeEmailProvider::sent());
+
+        match ($state) {
+            'eligible' => null,
+            'locked' => $user->update(['locked_at' => now()]),
+            'changed' => $user->update(['email' => 'different@example.org']),
+            'bounced' => $user->update(['email_status' => 'bounced']),
+            'suppressed' => app(CrmSuppression::class)->suppress($user->email, 'unsubscribe', 'test'),
+            'removed' => $interest->delete(),
+            'other' => $message->update(['to_address' => 'other@example.org']),
+            'copy' => $message->update(['bcc_addresses_json' => ['other@example.org']]),
+            default => config(['studio_videos.launch_offer.'.$state => false]),
+        };
+
+        $this->travel(2)->minutes();
+        $mail = app(MessagingService::class);
+        $mail->dispatchScheduledMessage($message);
+        $mail->dispatchScheduledMessage($message);
+        $job->handle(app(VideoInterestOffer::class));
+        $eligible = $state === 'eligible';
+        $this->assertSame($eligible ? 'SENT' : 'CANCELLED', $message->refresh()->status);
+        $this->assertCount($eligible ? 1 : 0, FakeEmailProvider::sent());
+        if ($state !== 'removed' && $state !== 'locked') {
+            $this->getJson(self::URL)->assertJsonPath('emailStatus', $eligible ? 'sent' : 'skipped');
+        }
+        Http::assertNothingSent();
     }
 
     public function test_uncertain_submission_is_never_replayed_on_a_retry_or_backfill(): void
