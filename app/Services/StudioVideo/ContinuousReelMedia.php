@@ -9,7 +9,6 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use RuntimeException;
 
@@ -29,14 +28,14 @@ final class ContinuousReelMedia
             $this->download($url, $dir.'/source.mp4');
             $this->finish($dir);
             $state->assertActive();
-            $disk = Storage::disk(config('studio_videos.disk'));
+            $disk = ContinuousReelFiles::disk();
             $path = ClipPlanner::clipPath($workspace, $fingerprint);
             $poster = ClipPlanner::framePath($workspace, $fingerprint);
             $staging = $path.'.'.Str::uuid().'.tmp';
             try {
                 // The clip is also the render. Publish its cache key only after every check passes.
-                if (! $disk->put($poster, File::get($dir.'/poster.jpg'))
-                    || ! $disk->put($staging, fopen($dir.'/master.mp4', 'rb'))
+                if (! $disk->put($poster, File::get($dir.'/poster.jpg'), 'private')
+                    || ! $disk->put($staging, fopen($dir.'/master.mp4', 'rb'), 'private')
                     || ! $disk->move($staging, $path)) {
                     throw new RuntimeException('Could not save the finished Reel.');
                 }
@@ -114,7 +113,7 @@ final class ContinuousReelMedia
         $fingerprint = array_key_first(ContinuousReel::plan($workspace));
         $clip = ClipPlanner::clipPath($workspace, $fingerprint);
         $poster = ClipPlanner::framePath($workspace, $fingerprint);
-        $disk = Storage::disk(config('studio_videos.disk'));
+        $disk = ContinuousReelFiles::disk();
         if (! $disk->exists($clip) || ! $disk->exists($poster)) {
             throw new StudioProviderException('The master Reel is unavailable. Retry to resume the existing order.');
         }

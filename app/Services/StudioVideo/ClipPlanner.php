@@ -4,6 +4,7 @@ namespace App\Services\StudioVideo;
 
 use App\Models\StudioVideoEffectPreset;
 use App\Models\StudioWorkspace;
+use Illuminate\Support\Facades\Storage;
 
 /**
  * Works out which timeline clips need an AI clip (an effect, AI Motion or a link to the next photo)
@@ -130,13 +131,32 @@ class ClipPlanner
         return $map;
     }
 
+    /** Quotes, checkout and signed links must agree about reuse without creating directories. */
+    public static function hasClip(StudioWorkspace $workspace, string $fingerprint): bool
+    {
+        $path = self::clipPath($workspace, $fingerprint);
+        if (isset($workspace->config['timeline']['continuousReel'])) {
+            return ContinuousReelFiles::exists($path);
+        }
+
+        return Storage::disk(config('studio_videos.disk', 'studio_videos'))->exists($path);
+    }
+
     public static function clipPath(StudioWorkspace $workspace, string $fingerprint): string
     {
+        if (isset($workspace->config['timeline']['continuousReel'])) {
+            return ContinuousReelFiles::PREFIX."{$workspace->id}/{$fingerprint}.mp4";
+        }
+
         return "clips/{$workspace->id}/{$fingerprint}.mp4";
     }
 
     public static function framePath(StudioWorkspace $workspace, string $key): string
     {
+        if (isset($workspace->config['timeline']['continuousReel'])) {
+            return ContinuousReelFiles::PREFIX."{$workspace->id}/{$key}.jpg";
+        }
+
         return "frames/{$workspace->id}/{$key}.jpg";
     }
 

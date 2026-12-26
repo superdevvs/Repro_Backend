@@ -11,7 +11,6 @@ use App\Services\Studio\WorkspaceMediaService;
 use App\Services\Studio\WorkspaceProviderState;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
@@ -39,7 +38,7 @@ final class ContinuousReelGenerator
         }
 
         try {
-            $disk = Storage::disk(config('studio_videos.disk'));
+            $disk = ContinuousReelFiles::disk();
             if ($disk->exists(ClipPlanner::clipPath($workspace, $fingerprint))
                 && $disk->exists(ClipPlanner::framePath($workspace, $fingerprint))) {
                 $this->authorize($workspace);
@@ -55,6 +54,7 @@ final class ContinuousReelGenerator
                 }
                 $this->authorize($workspace);
                 $state->assertSubmissionAllowed();
+                ContinuousReelFiles::prepare($workspace);
                 $references = $this->references($workspace, $spec);
                 $state->assertSubmissionAllowed();
                 $receipt = (string) Str::uuid();
@@ -99,9 +99,11 @@ final class ContinuousReelGenerator
     private function authorize(StudioWorkspace $workspace): void
     {
         try {
+            $owner = User::findOrFail($workspace->created_by);
+            if (! $owner->isAccountEligibleForAuthentication()) {
+                throw new AuthorizationException;
+            }
             $this->media->authorizeWorkspace($workspace);
-            $owner = isset($workspace->config['timeline']['continuousReel']['floorplanMediaId'])
-                ? User::findOrFail($workspace->created_by) : null;
             ContinuousReel::assertSources($workspace->config['timeline'], $workspace->media, $owner);
         } catch (AuthorizationException|ValidationException|ModelNotFoundException|HttpExceptionInterface) {
             throw new StudioProviderException('The Reel photos are no longer available to this account. Review the selection and access.');

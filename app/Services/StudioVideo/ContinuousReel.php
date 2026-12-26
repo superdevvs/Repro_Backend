@@ -2,10 +2,10 @@
 
 namespace App\Services\StudioVideo;
 
+use App\Models\ShootFile;
 use App\Models\StudioWorkspace;
 use App\Models\User;
 use App\Services\SocialStudio\SocialMedia;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\Process\ExecutableFinder;
 
@@ -19,22 +19,39 @@ final class ContinuousReel
 
     public const SECONDS = 30;
 
-    public const PLAN_TEMPLATES = [1105, 1109, 1110, 1111, 1112, 1114, 1115, 1116, 1117];
+    public const PLAN_TEMPLATES = [
+        1105, 1109, 1110, 1111, 1112, 1114, 1115, 1116, 1117,
+        1130, 1131, 1133, 1135, 1136, 1139, 1140, 1142, 1145, 1147,
+    ];
 
     public static function known(int $id): bool
     {
-        return ($id >= 1001 && $id <= 1088) || ($id >= 1099 && $id <= 1125);
+        // The editor maps legacy recipe IDs 0–11 to 1089–1098 and 1199–1200.
+        // Only these stable API IDs belong in a saved order or provider receipt.
+        return $id >= 1001 && $id <= 1200;
     }
 
     public static function available(): bool
     {
-        $finder = new ExecutableFinder;
-
         return config('studio_videos.enabled') && config('studio_videos.generation_enabled')
             && config('studio_videos.continuous_reels') && filled(config('services.fal.key'))
             && filled(config('services.openai.api_key')) && extension_loaded('gd')
-            && $finder->find(config('studio.ffmpeg_path', 'ffmpeg'))
-            && $finder->find(config('studio.ffprobe_path', 'ffprobe'));
+            && self::executable(config('studio.ffmpeg_path', 'ffmpeg'))
+            && self::executable(config('studio.ffprobe_path', 'ffprobe'))
+            && ContinuousReelFiles::ready();
+    }
+
+    private static function executable(?string $name): bool
+    {
+        if (! $name) {
+            return false;
+        }
+
+        // ExecutableFinder only searches PATH for bare commands. Production pins
+        // both media binaries by absolute path outside the default shell PATH.
+        return strpbrk($name, '/\\') === false
+            ? (new ExecutableFinder)->find($name) !== null
+            : is_file($name) && is_executable($name);
     }
 
     /** Validate against the already normalized editor clips. Never accept provider payloads or media URLs. */
@@ -116,10 +133,14 @@ final class ContinuousReel
         if (count($groups) !== 1) {
             self::reject('Use photos from one shoot or upload a complete set for the same home.');
         }
+        $files = array_column($media, 'fileId');
+        if ($files && ShootFile::whereKey($files)->whereIn('media_type', ['floorplan', 'iguide'])->exists()) {
+            self::reject('Choose property photos for the camera path. Add the floorplan separately as spatial guidance.');
+        }
         if (isset($timeline['continuousReel']['floorplanMediaId'])) {
             $shootId = (int) array_key_first($groups);
             $fileId = (int) substr($timeline['continuousReel']['floorplanMediaId'], 5);
-            if (! $shootId || ! $viewer || in_array($fileId, array_column($media, 'fileId'), true)
+            if (! $shootId || ! $viewer || in_array($fileId, $files, true)
                 || ! isset(app(SocialMedia::class)->reelFloorplans($viewer, $shootId)[$fileId])) {
                 self::reject('Choose a verified floorplan and photos from the same released shoot.');
             }
@@ -131,7 +152,7 @@ final class ContinuousReel
     {
         $key = array_key_first(self::plan($workspace));
 
-        return ['fingerprint' => $key, 'reuse' => Storage::disk(config('studio_videos.disk'))->exists(ClipPlanner::clipPath($workspace, $key))];
+        return ['fingerprint' => $key, 'reuse' => ClipPlanner::hasClip($workspace, $key)];
     }
 
     /** One spec means one priced AI clip, one receipt and a single signed 30s source. */

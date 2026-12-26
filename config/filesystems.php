@@ -201,6 +201,21 @@ return [
             'report' => false,
         ],
 
+        // Only the continuous Reel worker owns these master files. Do not widen
+        // the ACL on the legacy videos tree or relocate existing deliveries.
+        'studio_reels' => [
+            'driver' => 'local',
+            'root' => storage_path('app/private/studio/reel-masters'),
+            'visibility' => 'private',
+            'directory_visibility' => 'private',
+            'permissions' => [
+                'file' => ['public' => 0660, 'private' => 0660],
+                'dir' => ['public' => 02770, 'private' => 02770],
+            ],
+            'serve' => false,
+            'throw' => true,
+        ],
+
         // Listing Studio videos: generated clips (reused across edits) and finished renders.
         'studio_videos' => [
             'driver' => 'local',

@@ -5,8 +5,13 @@ namespace App\Http\Controllers\API;
 use App\Http\Controllers\Controller;
 use App\Models\StudioVideoRender;
 use App\Models\StudioWorkspace;
+use App\Models\User;
+use App\Services\MarketingStudio\MarketingStudioAccess;
 use App\Services\Media\LocalMediaDelivery;
+use App\Services\Studio\StudioClientAccess;
+use App\Services\Studio\WorkspaceReadAccess;
 use App\Services\StudioVideo\ClipPlanner;
+use App\Services\StudioVideo\ContinuousReelFiles;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
@@ -26,7 +31,7 @@ class StudioVideoFileController extends Controller
         $path = $kind === 'poster' ? $record->poster_path : $record->output_path;
         $name = $kind === 'poster' ? 'poster.jpg' : 'listing-video-'.($record->variant + 1).($record->branding === 'branded' ? '-branded' : '').'.mp4';
 
-        return $this->serve($delivery, $path, $name, $kind === 'poster' ? 'image/jpeg' : 'video/mp4', $request->boolean('download'));
+        return $this->serve($delivery, $workspace, $path, $name, $kind === 'poster' ? 'image/jpeg' : 'video/mp4', $request->boolean('download'));
     }
 
     public function clip(string $workspace, string $fingerprint, LocalMediaDelivery $delivery): Response
@@ -34,17 +39,16 @@ class StudioVideoFileController extends Controller
         abort_unless(preg_match('/^[a-f0-9]{64}$/', $fingerprint) === 1, 404);
         $record = StudioWorkspace::query()->findOrFail($workspace);
 
-        return $this->serve($delivery, ClipPlanner::clipPath($record, $fingerprint), 'clip.mp4', 'video/mp4', false);
+        return $this->serve($delivery, $workspace, ClipPlanner::clipPath($record, $fingerprint), 'clip.mp4', 'video/mp4', false);
     }
 
     /** Signed links for a workspace's renders and generated clips, for the workspace response. */
     public static function links(StudioWorkspace $workspace, ClipPlanner $planner): array
     {
         $expires = now()->addHours(self::LINK_HOURS);
-        $disk = Storage::disk(config('studio_videos.disk', 'studio_videos'));
         $clips = [];
         foreach ($planner->clipFingerprints($workspace) as $clipId => $fingerprint) {
-            if ($disk->exists(ClipPlanner::clipPath($workspace, $fingerprint))) {
+            if (ClipPlanner::hasClip($workspace, $fingerprint)) {
                 $clips[$clipId] = URL::temporarySignedRoute('studio.videos.clip-file', $expires, ['workspace' => $workspace->id, 'fingerprint' => $fingerprint]);
             }
         }
@@ -64,11 +68,22 @@ class StudioVideoFileController extends Controller
         return ['clips' => $clips, 'renders' => $renders];
     }
 
-    private function serve(LocalMediaDelivery $delivery, ?string $path, string $name, string $type, bool $download): Response
+    private function serve(LocalMediaDelivery $delivery, string $workspace, ?string $path, string $name, string $type, bool $download): Response
     {
-        $disk = Storage::disk(config('studio_videos.disk', 'studio_videos'));
+        $reel = $path && str_starts_with($path, ContinuousReelFiles::PREFIX);
+        if ($reel) {
+            // A previously signed link must stop working when a rep loses the
+            // listing or a photo/plan is withdrawn, even within its six hours.
+            abort_unless(str_starts_with($path, ContinuousReelFiles::PREFIX.$workspace.'/') && ContinuousReelFiles::exists($path), 404);
+            $project = StudioWorkspace::findOrFail($workspace);
+            $owner = User::findOrFail($project->created_by);
+            abort_unless($owner->isAccountEligibleForAuthentication() && ! StudioClientAccess::isPaused($owner)
+                && (in_array($owner->role, ['admin', 'superadmin', 'editing_manager', 'editor', 'client'], true) || MarketingStudioAccess::rep($owner)), 404);
+            app(WorkspaceReadAccess::class)->authorize($project, $owner);
+        }
+        $disk = Storage::disk($reel ? 'studio_reels' : config('studio_videos.disk', 'studio_videos'));
         abort_unless($path && $disk->exists($path), 404);
-        $headers = ['Content-Type' => $type, 'Cache-Control' => 'private, max-age=3600'];
+        $headers = ['Content-Type' => $type, 'Cache-Control' => $reel ? 'private, no-store' : 'private, max-age=3600'];
         if (! $download) {
             $headers['Content-Disposition'] = 'inline; filename="'.$name.'"';
         }

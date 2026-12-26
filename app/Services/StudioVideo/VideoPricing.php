@@ -22,12 +22,13 @@ class VideoPricing
     {
         $config = config('listing-studio.video_pricing', []);
         $versions = collect($workspace->config['timeline']['variants'] ?? [])->filter(fn ($variant) => ! empty($variant['clips']))->count();
-        $disk = Storage::disk(config('studio_videos.disk', 'studio_videos'));
+        $continuous = isset($workspace->config['timeline']['continuousReel']);
         $new = $reused = 0;
         foreach (array_keys($this->planner->plan($workspace)) as $fingerprint) {
-            $disk->exists(ClipPlanner::clipPath($workspace, $fingerprint)) ? $reused++ : $new++;
+            ClipPlanner::hasClip($workspace, $fingerprint) ? $reused++ : $new++;
         }
-        $extended = count(array_filter($this->planner->fitKeys($workspace), fn (string $key) => ! $disk->exists(ClipPlanner::framePath($workspace, $key))));
+        $extended = $continuous ? 0 : count(array_filter($this->planner->fitKeys($workspace),
+            fn (string $key) => ! Storage::disk(config('studio_videos.disk', 'studio_videos'))->exists(ClipPlanner::framePath($workspace, $key))));
         $lines = [];
         $line = function (string $label, int $quantity, int $unit) use (&$lines): void {
             if ($quantity > 0) {
@@ -36,7 +37,6 @@ class VideoPricing
         };
         $line((string) ($config['name'] ?? 'Listing video'), min(1, $versions), (int) ($config['base_cents'] ?? 0));
         $line('Extra version', max(0, $versions - 1), (int) ($config['extra_version_cents'] ?? 0));
-        $continuous = isset($workspace->config['timeline']['continuousReel']);
         $line($continuous ? 'Continuous Reel (30 seconds)' : 'AI clip', $new, (int) ($config['ai_clip_cents'] ?? 0));
         if (($extendedCents = (int) ($config['extended_photo_cents'] ?? 0)) > 0) {
             $line('Extended photo', $extended, $extendedCents);

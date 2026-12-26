@@ -23,13 +23,13 @@ class ClipGenerator
     /** @return array{done: bool, total: int, submitted: int, completed: int} */
     public function advance(StudioWorkspace $workspace, WorkspaceProviderState $state): array
     {
-        $disk = Storage::disk(config('studio_videos.disk', 'studio_videos'));
         $specs = $this->planner->plan($workspace);
         if (isset($workspace->config['timeline']['continuousReel'])) {
             $done = app(ContinuousReelGenerator::class)->advance($workspace, $state, reset($specs));
 
             return ['done' => $done, 'total' => 1, 'submitted' => 1, 'completed' => (int) $done];
         }
+        $disk = Storage::disk(config('studio_videos.disk', 'studio_videos'));
         $total = count($specs);
         $submitted = $completed = 0;
         $number = 0;

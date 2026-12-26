@@ -9,9 +9,11 @@ use App\Models\User;
 use App\Services\StudioVideo\ClipPlanner;
 use App\Services\StudioVideo\ContinuousReel;
 use App\Services\StudioVideo\TimelineValidator;
+use App\Services\StudioVideo\VideoPricing;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 /** Accepts the frontend's continuous.test.tsx timeline export. No media or provider calls. */
@@ -27,6 +29,7 @@ class ContinuousReelContractTest extends TestCase
         }
         Http::preventStrayRequests();
         Queue::fake();
+        config(['filesystems.disks.studio_reels.root' => Storage::fake('studio_reels')->path('')]);
         $user = User::factory()->create(['role' => 'client', 'account_status' => 'active']);
         $shoot = Shoot::factory()->create([
             'client_id' => $user->id, 'status' => 'completed', 'workflow_status' => 'delivered',
@@ -39,12 +42,19 @@ class ContinuousReelContractTest extends TestCase
             'media_type' => 'floorplan', 'uploaded_by' => $user->id, 'workflow_stage' => ShootFile::STAGE_VERIFIED,
             'scan_status' => 'clean', 'is_hidden' => false,
         ]));
+        // A verified shoot fixture schedules an unrelated archive. Isolate the
+        // ordering phase so any job dispatched by the compiler fails this check.
+        Queue::fake();
         $orders = json_decode(file_get_contents($file), true, flags: JSON_THROW_ON_ERROR);
-        $this->assertCount(116, $orders);
+        $this->assertCount(201, $orders);
+        $this->assertCount(19, ContinuousReel::PLAN_TEMPLATES);
         $ids = $pool = [];
         foreach ($orders as $input) {
             $id = $input['continuousReel']['templateId'];
             $ids[] = $id;
+            if (($id >= 1089 && $id <= 1098) || $id >= 1126) {
+                $this->assertCount(6, $input['continuousReel']['beats'], "Six scenes for {$id}");
+            }
             $expectedPlan = in_array($id, ContinuousReel::PLAN_TEMPLATES, true);
             $this->assertSame($expectedPlan, isset($input['continuousReel']['floorplanMediaId']), "Plan required for {$id}");
             if ($expectedPlan) {
@@ -58,6 +68,10 @@ class ContinuousReelContractTest extends TestCase
             $workspace = new StudioWorkspace(['config' => ['timeline' => $timeline], 'media' => $media]);
             $specs = app(ClipPlanner::class)->plan($workspace);
             $this->assertCount(1, $specs);
+            $pricing = app(VideoPricing::class)->quote($workspace);
+            $this->assertSame(1, $pricing['aiClips'], "One paid master for {$id}");
+            $this->assertSame(1, $pricing['versions']);
+            $this->assertSame(0, $pricing['extendedPhotos']);
             $spec = reset($specs);
             if ($id === 1005) {
                 $pool[] = $spec['prompt'];
@@ -73,8 +87,9 @@ class ContinuousReelContractTest extends TestCase
                 $this->assertStringContainsString($clip['effect']['prompt'], $spec['prompt']);
             }
         }
-        $this->assertEqualsCanonicalizing([...range(1001, 1088), 1005, ...range(1099, 1125)], $ids);
+        $this->assertEqualsCanonicalizing([...range(1001, 1200), 1005], $ids);
         $this->assertCount(2, array_unique($pool));
+        Queue::assertNothingPushed();
         Http::assertNothingSent();
     }
 }
