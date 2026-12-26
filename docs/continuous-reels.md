@@ -32,9 +32,13 @@ The default validates the whole stage without writing. Installation rechecks the
 
 Use `continuousReel.direction` for up to 500 characters of plain visual guidance. The planner includes this text and the approved shot lines in the moderated request. Customer photos and any verified plan take precedence over sample materials, colors and amenities.
 
-Templates 1105, 1109, 1110, 1111, 1112, 1114, 1115, 1116 and 1117 require a real shoot. Fetch the current reader's eligible image plans from `GET /api/studio/videos/reel-floorplans/{shootId}`. Pass the chosen `file:{fileId}` as `continuousReel.floorplanMediaId`, outside `media` and `mediaIds`. The server requires a cleared, verified, visible image on that same released shoot. It adds the plan after the photos as spatial guidance. It does not composite a moving map onto the result. The map overlays in the 1111 and 1114 samples were finished separately.
+Templates 1105, 1109, 1110, 1111, 1112, 1114, 1115, 1116 and 1117 require a real shoot. Fetch the current reader's eligible image plans from `GET /api/studio/videos/reel-floorplans/{shootId}`. Pass the chosen `file:{fileId}` as `continuousReel.floorplanMediaId`, outside `media` and `mediaIds`. The server requires a cleared, verified, visible image on that same released shoot. It adds the plan after the photos as spatial guidance.
 
-For the cross-repository check, use the same absolute output filename in both checkouts or mount the export into the offline backend QA container. The test creates a local released plan fixture and submits no paid work.
+For 1111 and 1114, `GET /api/studio/videos/reel-floorplans/{shootId}/{fileId}` returns an authenticated PNG with no original pixels or metadata. Long intersecting wall lines are redrawn at the original aspect ratio. Curves, angled walls and small details may be omitted. An unclear plan returns 422 and the clean video can still be used.
+
+After reviewing the diagram, the user can mark one position per beat. Save `recipe.floorplan` with `shootId`, `fileId`, `reviewed: true` and a `points` list of normalized `{x, y}` values between 0 and 1. The editor overlays these markers on playback and export. The server checks the plan against the same master on every shot and rechecks current file access. The private source stays clean, with no new fal call for position edits.
+
+For the cross-repository check, use the same absolute output filename in both checkouts or mount the export into the offline backend QA container. The test creates a local released plan fixture and submits no paid work. It expects 116 orders covering 115 unique IDs, including both Pool Rules stories.
 
 ```sh
 # Frontend

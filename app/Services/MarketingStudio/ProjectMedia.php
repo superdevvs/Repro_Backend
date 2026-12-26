@@ -75,12 +75,27 @@ final class ProjectMedia
         Validator::make($data, [
             'listing' => 'sometimes|nullable|string|max:64',
             'recipe.shots' => 'sometimes|array|list|max:12',
+            'recipe.floorplan' => 'sometimes|nullable|array:shootId,fileId,reviewed,points',
+            'recipe.floorplan.shootId' => 'required_with:recipe.floorplan|integer|min:1',
+            'recipe.floorplan.fileId' => 'required_with:recipe.floorplan|integer|min:1',
+            'recipe.floorplan.reviewed' => 'required_with:recipe.floorplan|boolean',
+            'recipe.floorplan.points' => 'required_with:recipe.floorplan|array|list|min:1|max:12',
+            'recipe.floorplan.points.*' => 'array:x,y',
+            'recipe.floorplan.points.*.x' => 'required|numeric|between:0,1',
+            'recipe.floorplan.points.*.y' => 'required|numeric|between:0,1',
             'recipe.shots.*.source' => 'sometimes|array:id,kind,workspace,name,duration',
             'recipe.shots.*.source.kind' => 'required_with:recipe.shots.*.source|in:social,generated',
             'recipe.shots.*.source.id' => 'required_with:recipe.shots.*.source|string|max:128',
             'recipe.shots.*.source.workspace' => 'required_if:recipe.shots.*.source.kind,generated|uuid',
         ])->validate();
-        $sources = collect(array_column($data['recipe']['shots'] ?? [], 'source'));
+        $shots = $data['recipe']['shots'] ?? [];
+        $sources = collect(array_column($shots, 'source'));
+        $map = $data['recipe']['floorplan'] ?? null;
+        if ($map !== null && (($map['reviewed'] ?? null) !== true || count($map['points'] ?? []) !== count($shots)
+            || $sources->count() !== count($shots) || $sources->where('kind', 'generated')->count() !== count($shots)
+            || $sources->pluck('workspace')->unique()->count() !== 1 || $sources->pluck('id')->unique()->count() !== 1)) {
+            throw new PublicApiException('Review the floorplan and mark one point per scene of the same Reel.', 'invalid_document');
+        }
         if (! empty($data['listing'])) {
             $this->media->findListing($client, $data['listing']);
         }
@@ -90,6 +105,16 @@ final class ProjectMedia
                 ->where('created_by', $client->id)->where('team_id', $client->team_id ?? $client->metadata['team_id'] ?? $client->id)
                 ->where('preset_id', 'video-editor')->where('status', 'completed')->findOrFail($workspace);
             app(WorkspaceReadAccess::class)->authorize($record, $client);
+            if ($map !== null) {
+                $timeline = $record->config['timeline'];
+                $story = $timeline['continuousReel'] ?? [];
+                $first = collect($record->media)->firstWhere('id', $timeline['variants'][0]['clips'][0]['mediaId']);
+                if (! in_array($story['templateId'] ?? null, [1111, 1114], true)
+                    || ($story['floorplanMediaId'] ?? null) !== 'file:'.$map['fileId']
+                    || ($first['shootId'] ?? null) !== $map['shootId']) {
+                    throw new PublicApiException('This diagram does not match the approved tour.', 'invalid_document');
+                }
+            }
             $keys = array_keys(app(ClipPlanner::class)->clipFingerprints($record));
             abort_if(array_diff($clips->pluck('id')->all(), $keys), 404);
         }

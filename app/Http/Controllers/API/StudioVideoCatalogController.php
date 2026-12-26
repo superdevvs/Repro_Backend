@@ -67,6 +67,22 @@ class StudioVideoCatalogController extends Controller
         return response()->json(['data' => array_values($media->reelFloorplans($request->user(), $shootId))]);
     }
 
+    public function floorplanDiagram(Request $request, int $shootId, int $fileId, \App\Services\SocialStudio\SocialMedia $media): \Illuminate\Http\Response
+    {
+        $this->ensureEnabled();
+        abort_unless(isset($media->reelFloorplans($request->user(), $shootId)[$fileId]), 404);
+        try {
+            $bytes = app(\App\Services\Studio\WorkspaceMediaService::class)->bytes(['fileId' => $fileId, 'kind' => 'image']);
+        } catch (\RuntimeException) {
+            abort(422, 'The floorplan could not be read. Select another plan or continue without a map.');
+        }
+        $png = app(\App\Services\StudioVideo\ReelFloorplanDiagram::class)->draw($bytes);
+
+        return response($png, 200, [
+            'Content-Type' => 'image/png', 'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
     public function previewReel(int $templateId, string $hash): BinaryFileResponse
     {
         $this->ensureEnabled();

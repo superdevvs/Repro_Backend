@@ -1196,6 +1196,8 @@ Route::middleware('auth:sanctum')->group(function () {
         ->middleware(['role:admin,superadmin,editing_manager,editor,client,salesRep', \App\Http\Middleware\EnsureStudioClientAccess::class])
         ->group(function () {
             Route::get('/catalog', [\App\Http\Controllers\API\StudioVideoCatalogController::class, 'index']);
+            Route::get('/reel-floorplans/{shootId}/{fileId}', [\App\Http\Controllers\API\StudioVideoCatalogController::class, 'floorplanDiagram'])
+                ->whereNumber(['shootId', 'fileId'])->middleware('throttle:30,1');
             Route::get('/reel-floorplans/{shootId}', [\App\Http\Controllers\API\StudioVideoCatalogController::class, 'floorplans'])
                 ->whereNumber('shootId')->middleware('throttle:60,1');
             Route::get('/reel-previews/{templateId}/{hash}', [\App\Http\Controllers\API\StudioVideoCatalogController::class, 'previewReel'])

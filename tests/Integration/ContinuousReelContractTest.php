@@ -40,8 +40,8 @@ class ContinuousReelContractTest extends TestCase
             'scan_status' => 'clean', 'is_hidden' => false,
         ]));
         $orders = json_decode(file_get_contents($file), true, flags: JSON_THROW_ON_ERROR);
-        $this->assertCount(115, $orders);
-        $ids = [];
+        $this->assertCount(116, $orders);
+        $ids = $pool = [];
         foreach ($orders as $input) {
             $id = $input['continuousReel']['templateId'];
             $ids[] = $id;
@@ -49,7 +49,6 @@ class ContinuousReelContractTest extends TestCase
             $this->assertSame($expectedPlan, isset($input['continuousReel']['floorplanMediaId']), "Plan required for {$id}");
             if ($expectedPlan) {
                 $this->assertSame('file:99', $input['continuousReel']['floorplanMediaId']);
-
             }
             $photos = array_values(array_unique(array_column($input['variants'][0]['clips'], 'mediaId')));
             $media = array_map(fn ($ref, $i) => ['id' => $ref, 'fileId' => $i + 100, 'shootId' => $shoot->id], $photos, array_keys($photos));
@@ -60,6 +59,10 @@ class ContinuousReelContractTest extends TestCase
             $specs = app(ClipPlanner::class)->plan($workspace);
             $this->assertCount(1, $specs);
             $spec = reset($specs);
+            if ($id === 1005) {
+                $pool[] = $spec['prompt'];
+                $this->assertStringContainsString('one friendly living pet crocodile', $spec['prompt']);
+            }
             $this->assertSame(ContinuousReel::MODEL, $spec['model']);
             $this->assertSame($photos, $spec['references']);
             $this->assertSame($expectedPlan ? $plan->id : null, $spec['floorplan']);
@@ -70,7 +73,8 @@ class ContinuousReelContractTest extends TestCase
                 $this->assertStringContainsString($clip['effect']['prompt'], $spec['prompt']);
             }
         }
-        $this->assertEqualsCanonicalizing([...range(1001, 1088), ...range(1099, 1125)], $ids);
+        $this->assertEqualsCanonicalizing([...range(1001, 1088), 1005, ...range(1099, 1125)], $ids);
+        $this->assertCount(2, array_unique($pool));
         Http::assertNothingSent();
     }
 }

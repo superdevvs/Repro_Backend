@@ -173,7 +173,7 @@ class SourceFrame
     }
 
     /** Phones store sideways photos with a rotation note; apply it so the cut matches what people see. */
-    private static function upright(\GdImage $image, string $bytes): \GdImage
+    public static function upright(\GdImage $image, string $bytes): \GdImage
     {
         if (! function_exists('exif_read_data') || ! str_starts_with($bytes, "\xFF\xD8")) {
             return $image;

@@ -309,6 +309,24 @@ class ContinuousReelTest extends TestCase
         ContinuousReel::assertSources($eight, [['id' => 'm1', 'shootId' => 4], ['id' => 'm2', 'shootId' => 5], ['id' => 'm3', 'shootId' => 4]]);
     }
 
+    private function labeledPlan(): string
+    {
+        $image = imagecreatetruecolor(704, 450);
+        imagefill($image, 0, 0, 0xFFFFFF);
+        imagesetthickness($image, 5);
+        imagerectangle($image, 45, 30, 655, 380, 0x101010);
+        imageline($image, 330, 30, 330, 380, 0x101010);
+        imageline($image, 45, 210, 655, 210, 0x101010);
+        imagestring($image, 5, 100, 100, 'Private room label', 0);
+        imagestring($image, 5, 140, 406, 'NOT FOR DISPLAY', 0);
+        imageline($image, 100, 430, 300, 430, 0);
+        ob_start();
+        imagejpeg($image, null, 95);
+        imagedestroy($image);
+
+        return ob_get_clean();
+    }
+
     public function test_architecture_uses_only_a_released_matching_shoot_plan_and_keeps_it_out_of_the_photo_track(): void
     {
         $user = $this->tester();
@@ -319,7 +337,7 @@ class ContinuousReelTest extends TestCase
         $files = [];
         foreach ([1 => 'photo', 2 => 'photo', 3 => 'photo', 4 => 'floorplan', 5 => 'floorplan'] as $i => $type) {
             $path = "reels/room{$i}.jpg";
-            $jpeg = $this->jpeg(700 + $i, 450);
+            $jpeg = $i === 4 ? $this->labeledPlan() : $this->jpeg(700 + $i, 450);
             Storage::disk('public')->put($path, $jpeg);
             $files[$i] = ShootFile::create([
                 'shoot_id' => $shoot->id, 'filename' => basename($path), 'stored_filename' => basename($path),
@@ -330,9 +348,21 @@ class ContinuousReelTest extends TestCase
         }
         $url = "/api/studio/videos/reel-floorplans/{$shoot->id}";
         $this->getJson($url)->assertOk()->assertExactJson(['data' => [['fileId' => $files[4]->id, 'name' => 'room4.jpg']]]);
+        $diagramUrl = $url.'/'.$files[4]->id;
+        $image = imagecreatefromstring($this->get($diagramUrl)->assertOk()->assertHeader('Content-Type', 'image/png')->getContent());
+        $this->assertSame([704, 450], [imagesx($image), imagesy($image)]);
+        $this->assertSame(0x182D42, imagecolorat($image, 330, 100));
+        foreach ([[80, 90, 220, 60], [50, 400, 500, 50]] as [$x, $y, $width, $height]) {
+            $region = imagecrop($image, compact('x', 'y', 'width', 'height'));
+            $this->assertSame(0xFFFFFF, imagecolorat($region, 0, 0));
+            imagetruecolortopalette($region, false, 256);
+            $this->assertSame(1, imagecolorstotal($region));
+        }
+        $this->getJson($url.'/'.$files[2]->id)->assertNotFound();
         config(['studio.client_access_enabled' => true]);
         Sanctum::actingAs(User::factory()->create(['role' => 'client', 'account_status' => 'active']));
         $this->getJson($url)->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson($diagramUrl)->assertNotFound();
         Sanctum::actingAs($user);
         $timeline = $this->timeline(1111);
         $timeline['continuousReel']['direction'] = 'Guide the viewer with the same gentle host.';
@@ -350,11 +380,33 @@ class ContinuousReelTest extends TestCase
         $this->runJob($id);
         $workspace = StudioWorkspace::findOrFail($id);
         $this->assertSame('completed', $workspace->status, $workspace->error ?? '');
+        $this->getJson("/api/studio/workspaces/{$id}")->assertOk()
+            ->assertJsonPath('data.media.0.shootId', $shoot->id)
+            ->assertJsonPath('data.config.timeline.continuousReel.floorplanMediaId', 'file:'.$files[4]->id);
+        $sources = array_fill(0, 6, ['source' => ['kind' => 'generated', 'workspace' => $id, 'id' => 'take0', 'duration' => 30]]);
+        $doc = ['recipe' => ['shots' => $sources, 'floorplan' => [
+            'reviewed' => true, 'fileId' => $files[4]->id, 'shootId' => $shoot->id,
+            'points' => array_fill(0, 6, ['x' => 0.25, 'y' => 0.5]),
+        ]]];
+        $this->assertNull(app(ProjectMedia::class)->authorize($user, 'reel', json_encode($doc)));
+        foreach (['reviewed' => false, 'points.2.x' => 1.01, 'points' => [], 'fileId' => $files[3]->id, 'shootId' => -1] as $path => $value) {
+            $invalid = $doc;
+            data_set($invalid, 'recipe.floorplan.'.$path, $value);
+            try {
+                app(ProjectMedia::class)->authorize($user, 'reel', json_encode($invalid));
+                $this->fail("Invalid map {$path} accepted");
+            } catch (ValidationException|\App\Exceptions\PublicApiException) {
+                $this->addToAssertionCount(1);
+            }
+        }
         $this->assertSame([703, 701, 702, 704], array_map(fn ($jpeg) => getimagesizefromstring($jpeg)[0], $this->uploads));
         $this->assertStringContainsString('Use @Image4 only for spatial guidance', $this->submits[0]['prompt']);
         $this->assertStringContainsString('Guide the viewer with the same gentle host.', $this->submits[0]['prompt']);
+        Storage::disk('public')->put('reels/room4.jpg', $this->jpeg(704, 450));
+        $this->getJson($diagramUrl)->assertUnprocessable();
         $files[4]->forceFill(['is_hidden' => true])->save();
         $this->getJson($url)->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson($diagramUrl)->assertNotFound();
         $this->getJson("/api/studio/workspaces/{$id}")->assertStatus(403);
     }
 
