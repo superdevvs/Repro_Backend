@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Exceptions\PublicApiException;
 use App\Jobs\ProcessStudioVideo;
 use App\Models\ListingStudioOrder;
 use App\Models\ListingStudioSubscription;
@@ -31,6 +32,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Laravel\Sanctum\Sanctum;
 use PHPUnit\Framework\Attributes\TestWith;
+use Symfony\Component\Process\ExecutableFinder;
 use Tests\Feature\Concerns\StudioVideoFixtures;
 use Tests\TestCase;
 
@@ -415,7 +417,7 @@ class ContinuousReelTest extends TestCase
             try {
                 app(ProjectMedia::class)->authorize($user, 'reel', json_encode($invalid));
                 $this->fail("Invalid map {$path} accepted");
-            } catch (ValidationException|\App\Exceptions\PublicApiException) {
+            } catch (ValidationException|PublicApiException) {
                 $this->addToAssertionCount(1);
             }
         }
@@ -623,7 +625,7 @@ class ContinuousReelTest extends TestCase
         config(['studio.client_access_enabled' => true]);
         $draft = $this->draft($client, 1200);
         $url = "/api/studio/workspaces/{$draft->id}";
-        $finder = new \Symfony\Component\Process\ExecutableFinder;
+        $finder = new ExecutableFinder;
         config(['studio.ffmpeg_path' => $finder->find('ffmpeg'), 'studio.ffprobe_path' => $finder->find('ffprobe')]);
         $this->getJson($catalog)->assertOk()->assertJsonPath('data.creation.continuousReel', true);
         $request = ['version' => 1, 'requestId' => 'blocked', 'billing' => ['funding' => 'card', 'expectedCents' => 2200]];
