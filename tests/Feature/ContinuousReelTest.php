@@ -1,0 +1,418 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Jobs\ProcessStudioVideo;
+use App\Models\ListingStudioOrder;
+use App\Models\ListingStudioSubscription;
+use App\Models\Shoot;
+use App\Models\ShootFile;
+use App\Models\StudioWorkspace;
+use App\Models\User;
+use App\Services\ListingStudio\ListingStudioCreditService;
+use App\Services\ListingStudio\ListingStudioOrderService;
+use App\Services\MarketingStudio\ProjectMedia;
+use App\Services\Studio\WorkspaceProviderState;
+use App\Services\StudioVideo\ClipPlanner;
+use App\Services\StudioVideo\ContinuousReel;
+use App\Services\StudioVideo\TimelineValidator;
+use App\Services\StudioVideo\VideoPricing;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request as HttpRequest;
+use Illuminate\Process\PendingProcess;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Process;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
+use Laravel\Sanctum\Sanctum;
+use Tests\Feature\Concerns\StudioVideoFixtures;
+use Tests\TestCase;
+
+class ContinuousReelTest extends TestCase
+{
+    use RefreshDatabase, StudioVideoFixtures;
+
+    private bool $cut = false;
+
+    private bool $missingAudio = false;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->setUpStudioVideos();
+        Storage::fake('studio_receipts');
+        config([
+            'services.openai.api_key' => 'moderate-only', 'studio_videos.continuous_reels' => true,
+            'studio_videos.render.script' => null, 'studio_videos.reel_previews' => $this->root.'/previews',
+            'listing-studio.video_pricing' => ['base_cents' => 1900, 'ai_clip_cents' => 300, 'extended_photo_cents' => 100],
+        ]);
+    }
+
+    protected function fakeRenderer(): void
+    {
+        Process::fake(function (PendingProcess $process) {
+            $cmd = $process->command;
+            if ($cmd[0] === config('studio.ffprobe_path')) {
+                $streams = [['codec_type' => 'video', 'width' => 720, 'height' => 1280, 'duration' => '30', 'codec_name' => 'h264']];
+                if (! $this->missingAudio) {
+                    $streams[] = ['codec_type' => 'audio', 'duration' => '30'];
+                }
+
+                return Process::result(json_encode(['streams' => $streams]));
+            }
+            $this->assertSame(config('studio.ffmpeg_path'), $cmd[0]);
+            if (in_array('-frames:v', $cmd, true)) {
+                File::put(end($cmd), 'poster');
+
+                return Process::result();
+            }
+            $dir = dirname($cmd[array_search('-i', $cmd, true) + 1]);
+            $this->assertSame('fake-media-bytes', File::get($dir.'/source.mp4'));
+            File::put($dir.'/master.mp4', 'master');
+
+            return Process::result(str_repeat("lavfi.scene_score=0.02\n", 719).'lavfi.scene_score='.($this->cut ? '0.96' : '0.12'));
+        });
+    }
+
+    private function timeline(int $id = 1005, bool $long = false): array
+    {
+        $clips = $beats = [];
+        $lengths = $long ? [3.25, 4.5, 3.25, 4, 4, 4, 4, 3] : [4.25, 3.75, 4, 6, 6, 6];
+        foreach ($lengths as $i => $seconds) {
+            $beats[] = ['seconds' => $seconds, 'caption' => 'Overlay '.($i + 1)];
+            $clips[] = [
+                'id' => 'take'.$i, 'mediaId' => 'm'.[3, 1, 1, 2, 2, 2, 3, 1][$i], 'duration' => $seconds,
+                'effect' => ['prompt' => "Walk toward opening {$i}.", 'presenter' => ['mode' => 'character', 'character' => 5]],
+            ];
+        }
+
+        return [
+            'version' => 2, 'format' => 'portrait', 'branding' => 'unbranded', 'resolution' => '720p', 'framing' => 'fill',
+            'continuousReel' => ['title' => 'Pool Rules', 'templateId' => $id, 'beats' => $beats],
+            'variants' => [['name' => 'Reel takes', 'clips' => $clips, 'text' => [], 'audio' => null, 'transitions' => []]],
+        ];
+    }
+
+    private function draft(User $user): StudioWorkspace
+    {
+        $media = [];
+        foreach ([1, 2, 3] as $i) {
+            $ref = "studio/uploads/100/{$user->id}/photo-{$i}.jpg";
+            Storage::disk('public')->put($ref, $this->jpeg(600 + $i, 400));
+            $media[] = ['id' => 'm'.$i, 'mediaRef' => $ref];
+        }
+        $timeline = $this->postJson('/api/studio/videos/timeline/validate', ['timeline' => $this->timeline(), 'mediaIds' => array_column($media, 'id')])
+            ->assertOk()->assertJsonPath('data.continuousReel.templateId', 1005)->json('data');
+        $response = $this->postJson('/api/studio/workspaces', [
+            'name' => 'Takes · Pool Rules', 'presetId' => 'video-editor', 'media' => $media,
+            'config' => ['ratio' => '9:16', 'duration' => 30, 'timeline' => $timeline],
+        ])->assertCreated()->assertJsonPath('data.config.timeline.continuousReel.beats.0.seconds', 4.25);
+
+        return StudioWorkspace::findOrFail($response->json('data.id'));
+    }
+
+    private function tester(): User
+    {
+        $user = User::factory()->create(['role' => 'superadmin', 'metadata' => ['team_id' => 100]]);
+        Sanctum::actingAs($user);
+
+        return $user;
+    }
+
+    public function test_one_paid_submission_is_polled_once_and_the_master_is_served_to_each_editable_scene(): void
+    {
+        $user = $this->tester();
+        $this->getJson('/api/studio/videos/catalog')->assertOk()->assertJsonPath('data.creation.continuousReel', true)
+            ->assertJsonPath('data.creation.enabled', false);
+        $workspace = $this->draft($user);
+        $pricing = app(VideoPricing::class)->quote($workspace);
+        $this->assertSame(1, $pricing['aiClips']);
+        $this->assertSame(0, $pricing['extendedPhotos']);
+        $this->assertSame(2200, $pricing['totalPriceCents']);
+        $run = "/api/studio/workspaces/{$workspace->id}/generate";
+        $order = ['version' => 1, 'requestId' => 'approved-take'];
+        $this->postJson($run, $order)->assertAccepted();
+        $this->postJson($run, $order)->assertAccepted();
+        Queue::assertPushed(ProcessStudioVideo::class, 1);
+        $job = new ProcessStudioVideo($workspace->id, $workspace->refresh()->operation['id']);
+        app()->call([$job, 'handle']);
+        $this->assertCount(1, $this->submits);
+        $this->assertSame([603, 601, 602], array_map(fn ($jpeg) => getimagesizefromstring($jpeg)[0], $this->uploads));
+        $request = $this->submits[0];
+        $this->assertSame('720p', $request['resolution']);
+        $this->assertSame('9:16', $request['aspect_ratio']);
+        $this->assertSame(30, $request['duration']);
+        $this->assertCount(3, $request['reference_image_urls']);
+        $this->assertStringContainsString('one friendly living pet crocodile', $request['prompt']);
+        $this->assertStringContainsString('4.25–8s @Image2 Walk toward opening 1.', $request['prompt']);
+        $this->assertStringContainsString('8–12s @Image2 Walk toward opening 2.', $request['prompt']);
+        $this->assertStringNotContainsString('Overlay', $request['prompt']);
+        Http::assertSent(fn (HttpRequest $r) => str_ends_with($r->url(), '/v1/moderations') && $r['input'] === $request['prompt']);
+        Http::assertSent(fn (HttpRequest $r) => $r->url() === 'https://queue.fal.run/'.ContinuousReel::MODEL);
+        $this->assertSame('generating', $workspace->refresh()->status);
+        $this->getJson("/api/studio/workspaces/{$workspace->id}")->assertOk()->assertJsonPath('data.generation.total', 1);
+        $this->runJob($workspace->id);
+        $this->assertSame('completed', $workspace->refresh()->status, $workspace->error ?? '');
+        Http::assertSent(fn (HttpRequest $r) => $r->url() === 'https://queue.fal.run/meta/muse-video-2/requests/req-1/status');
+        $response = $this->getJson("/api/studio/workspaces/{$workspace->id}")->assertOk()->assertJsonPath('data.outputs.0.durationSeconds', 30)
+            ->assertJsonCount(1, 'data.videoFiles.clips')->assertJsonCount(1, 'data.videoFiles.renders');
+        $this->assertStringNotContainsString('req-1', $response->getContent());
+        $files = $response->json('data.videoFiles');
+        $this->get($files['clips']['take0'])->assertOk()->assertHeader('Content-Type', 'video/mp4');
+        $this->get(array_values($files['renders'])[0]['posterUrl'])->assertOk();
+        $this->get($files['clips']['take0'].'x')->assertForbidden();
+
+        $sources = array_map(fn ($beat) => ['source' => ['kind' => 'generated', 'workspace' => $workspace->id, 'id' => 'take0', 'duration' => 30],
+            'clipVolume' => 1, 'trim' => $beat * 5], range(0, 5));
+        $this->assertNull(app(ProjectMedia::class)->authorize($user, 'reel', json_encode(['recipe' => ['shots' => $sources]])));
+        $timeline = $workspace->config['timeline'];
+        $timeline['continuousReel']['beats'][0]['caption'] = 'Changed in editor';
+        $this->patchJson("/api/studio/workspaces/{$workspace->id}", ['version' => $workspace->version, 'config' => ['timeline' => $timeline]])->assertOk();
+        $revised = app(VideoPricing::class)->quote($workspace->refresh());
+        $this->assertSame(1, $revised['reusedClips']);
+        $this->assertSame(0, $revised['aiClips']);
+        $this->assertCount(1, $this->submits);
+    }
+
+    public function test_listing_studio_charges_once_for_the_whole_master_and_releases_failed_orders(): void
+    {
+        $this->travelTo(now()->setDate(2027, 1, 2));
+        config(['studio.client_access_enabled' => true, 'listing-studio.paid_enabled' => true, 'listing-studio.paid_services.video' => true]);
+        $client = User::factory()->create(['role' => 'client', 'account_status' => 'active', 'metadata' => ['team_id' => 100]]);
+        Sanctum::actingAs($client);
+        $subscription = ListingStudioSubscription::create([
+            'stripe_account_id' => config('listing-studio.stripe_account_id'), 'livemode' => true,
+            'stripe_subscription_id' => 'sub_movie', 'stripe_customer_id' => 'cus_movie', 'client_id' => $client->id,
+            'plan_code' => 'starter', 'plan_name' => 'Starter', 'status' => 'active', 'sync_status' => 'synced', 'currency' => 'usd',
+            'current_period_start' => now()->startOfMonth(), 'current_period_end' => now()->addMonth()->startOfMonth(),
+        ]);
+        DB::table('listing_studio_credit_entries')->insert([
+            'subscription_id' => $subscription->id, 'stripe_invoice_id' => 'in_movie', 'source_type' => 'invoice',
+            'source_key' => 'in_movie', 'plan_code' => 'starter', 'amount_cents' => 5000, 'currency' => 'usd',
+            'period_start' => $subscription->current_period_start, 'expires_at' => $subscription->current_period_end,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        foreach ([false, true] as $reject) {
+            $this->cut = $reject;
+            $workspace = $this->draft($client);
+            $url = "/api/studio/workspaces/{$workspace->id}";
+            $this->getJson($url.'/video-price')->assertOk()->assertJsonPath('data.available', true)->assertJsonPath('data.pricing.aiClips', 1)
+                ->assertJsonPath('data.pricing.totalPriceCents', 2200);
+            $order = ['version' => 1, 'requestId' => 'one-master', 'billing' => ['funding' => 'credits', 'expectedCents' => 2200]];
+            $this->postJson($url.'/generate', $order)->assertAccepted();
+            $this->postJson($url.'/generate', $order)->assertAccepted();
+            $this->runJob($workspace->id);
+            $this->assertSame($reject ? 'failed' : 'completed', $workspace->refresh()->status);
+            $this->assertSame(2800, app(ListingStudioCreditService::class)->summary($subscription)['available_cents']);
+        }
+        $this->assertCount(2, $this->submits);
+        $this->assertDatabaseCount('listing_studio_orders', 2);
+    }
+
+    public function test_card_history_can_resume_only_the_correct_enabled_render_path(): void
+    {
+        $this->travelTo(now()->setDate(2027, 1, 2));
+        config([
+            'studio.client_access_enabled' => true, 'listing-studio.paid_enabled' => true, 'listing-studio.paid_services.video' => true,
+            'listing-studio.paid_checkout_enabled' => true, 'listing-studio.stripe_enabled' => true,
+        ]);
+        $client = User::factory()->create(['role' => 'client', 'account_status' => 'active', 'metadata' => ['team_id' => 100]]);
+        Sanctum::actingAs($client);
+        $workspace = $this->draft($client);
+        $this->postJson("/api/studio/workspaces/{$workspace->id}/generate", [
+            'version' => 1, 'requestId' => 'single-card', 'billing' => ['funding' => 'card', 'expectedCents' => 2200],
+        ])->assertAccepted()->assertJsonPath('data.generation.phase', 'payment');
+        $order = ListingStudioOrder::firstOrFail();
+        $this->assertTrue($order->item->options['continuousReel']);
+        $this->assertTrue(app(ListingStudioOrderService::class)->present($order)['actions']['canCheckout']);
+        config(['studio_videos.continuous_reels' => false]);
+        $this->assertFalse(app(ListingStudioOrderService::class)->present($order)['actions']['canCheckout']);
+        Queue::assertNotPushed(ProcessStudioVideo::class);
+        $this->assertEmpty($this->submits);
+    }
+
+    public function test_a_missing_receipt_blocks_resubmission_and_a_late_receipt_resumes_the_accepted_take(): void
+    {
+        $workspace = $this->draft($this->tester());
+        $url = "/api/studio/workspaces/{$workspace->id}/generate";
+        $order = ['requestId' => 'original', 'version' => 1];
+        $this->postJson($url, $order)->assertAccepted();
+        $state = new WorkspaceProviderState($workspace, $workspace->refresh()->operation['id']);
+        $key = 'muse-'.array_key_first(ContinuousReel::plan($workspace));
+        $state->put($key, ['submitting' => true, 'receiptId' => 'delayed']);
+        $this->runJob($workspace->id);
+        $this->assertSame('failed', $workspace->refresh()->status);
+        $this->assertStringContainsString('not confirmed', $workspace->error);
+        $this->postJson($url, ['requestId' => 'new', 'version' => $workspace->version])->assertConflict();
+        $state->saveReceipt($key, 'delayed', ['id' => 'resume-1', 'model' => ContinuousReel::MODEL]);
+        $this->postJson($url, $order)->assertAccepted();
+        $this->runJob($workspace->id);
+        $this->assertSame('completed', $workspace->refresh()->status, $workspace->error ?? '');
+        $this->assertEmpty($this->submits);
+        $this->assertEmpty($this->uploads);
+        Http::assertSent(fn (HttpRequest $r) => str_ends_with($r->url(), '/requests/resume-1/status'));
+    }
+
+    public function test_missing_cached_take_after_checkout_cannot_silently_order_a_replacement(): void
+    {
+        $workspace = $this->draft($this->tester());
+        $disk = Storage::disk(config('studio_videos.disk'));
+        $path = ClipPlanner::clipPath($workspace, array_key_first(ContinuousReel::plan($workspace)));
+        $disk->put($path, 'cached-take');
+        $this->assertSame(0, app(VideoPricing::class)->quote($workspace)['aiClips']);
+        $this->postJson("/api/studio/workspaces/{$workspace->id}/generate", ['requestId' => 'cached', 'version' => 1])->assertAccepted();
+        $disk->delete($path);
+        $this->runJob($workspace->id);
+        $this->assertSame('failed', $workspace->refresh()->status);
+        $this->assertStringContainsString('saved take is missing', $workspace->error);
+        $this->assertEmpty($this->submits);
+    }
+
+    public function test_bad_takes_never_surface_as_paid_reusable_video(): void
+    {
+        foreach (['cut', 'missingAudio'] as $issue) {
+            $this->{$issue} = true;
+            $workspace = $this->draft($this->tester());
+            $this->postJson("/api/studio/workspaces/{$workspace->id}/generate", ['version' => 1, 'requestId' => 'qa-'.$issue])->assertAccepted();
+            $this->runJob($workspace->id);
+            $this->assertSame('failed', $workspace->refresh()->status);
+            $this->assertStringContainsString($issue === 'cut' ? 'camera cut' : 'audio', $workspace->error);
+            $this->assertSame(0, app(VideoPricing::class)->quote($workspace)['reusedClips']);
+            $this->assertEmpty($workspace->outputs);
+            $this->{$issue} = false;
+        }
+        $this->assertCount(2, $this->submits);
+    }
+
+    public function test_rejects_invalid_plans_and_cross_property_references(): void
+    {
+        $this->tester();
+        $media = ['m1', 'm2', 'm3'];
+        foreach ([
+            'continuousReel.templateId' => 1091, 'continuousReel.beats.2.seconds' => 2,
+            'continuousReel.beats.1.caption' => str_repeat('a', 121), 'resolution' => '4K',
+            'variants.0.clips.2.effect.presenter.character' => 3,
+            'variants.0.clips.0.effect.prompt' => 'Use @Image99 now.',
+            'continuousReel.direction' => 'Use @image42 instead.', 'continuousReel.floorplanMediaId' => 'file:99',
+            'variants.0.clips.0.mediaId' => 'other-home', 'variants.0.clips.1.linkedToNext' => true,
+        ] as $key => $value) {
+            $timeline = $this->timeline();
+            data_set($timeline, $key, $value);
+            $this->postJson('/api/studio/videos/timeline/validate', ['timeline' => $timeline, 'mediaIds' => $media])->assertStatus(422);
+        }
+        $eight = app(TimelineValidator::class)->validate($this->timeline(1125, true), $media);
+        $this->assertCount(8, $eight['continuousReel']['beats']);
+        $this->expectException(ValidationException::class);
+        ContinuousReel::assertSources($eight, [['id' => 'm1', 'shootId' => 4], ['id' => 'm2', 'shootId' => 5], ['id' => 'm3', 'shootId' => 4]]);
+    }
+
+    public function test_architecture_uses_only_a_released_matching_shoot_plan_and_keeps_it_out_of_the_photo_track(): void
+    {
+        $user = $this->tester();
+        $shoot = Shoot::factory()->create([
+            'client_id' => User::factory()->create(['role' => 'client'])->id, 'status' => 'completed', 'workflow_status' => 'delivered',
+            'admin_verified_at' => now(), 'completed_at' => now(), 'total_quote' => 0, 'payment_status' => 'paid',
+        ]);
+        $files = [];
+        foreach ([1 => 'photo', 2 => 'photo', 3 => 'photo', 4 => 'floorplan', 5 => 'floorplan'] as $i => $type) {
+            $path = "reels/room{$i}.jpg";
+            $jpeg = $this->jpeg(700 + $i, 450);
+            Storage::disk('public')->put($path, $jpeg);
+            $files[$i] = ShootFile::create([
+                'shoot_id' => $shoot->id, 'filename' => basename($path), 'stored_filename' => basename($path),
+                'path' => $path, 'file_type' => 'image/jpeg', 'mime_type' => 'image/jpeg', 'file_size' => strlen($jpeg),
+                'media_type' => $type, 'uploaded_by' => $user->id, 'workflow_stage' => ShootFile::STAGE_VERIFIED,
+                'scan_status' => 'clean', 'is_hidden' => $i === 5,
+            ]);
+        }
+        $url = "/api/studio/videos/reel-floorplans/{$shoot->id}";
+        $this->getJson($url)->assertOk()->assertExactJson(['data' => [['fileId' => $files[4]->id, 'name' => 'room4.jpg']]]);
+        config(['studio.client_access_enabled' => true]);
+        Sanctum::actingAs(User::factory()->create(['role' => 'client', 'account_status' => 'active']));
+        $this->getJson($url)->assertOk()->assertJsonCount(0, 'data');
+        Sanctum::actingAs($user);
+        $timeline = $this->timeline(1111);
+        $timeline['continuousReel']['direction'] = 'Guide the viewer with the same gentle host.';
+        $media = array_map(fn ($i) => ['id' => 'm'.$i, 'fileId' => $files[$i]->id, 'shootId' => $shoot->id], [1, 2, 3]);
+        $create = fn ($plan) => $this->postJson('/api/studio/workspaces', [
+            'name' => 'Plan tour', 'presetId' => 'video-editor', 'media' => $media,
+            'config' => ['ratio' => '9:16', 'duration' => 30, 'timeline' => $plan],
+        ]);
+        $create($timeline)->assertUnprocessable();
+        $timeline['continuousReel']['floorplanMediaId'] = 'file:'.$files[5]->id;
+        $create($timeline)->assertUnprocessable();
+        $timeline['continuousReel']['floorplanMediaId'] = 'file:'.$files[4]->id;
+        $id = $create($timeline)->assertCreated()->assertJsonCount(3, 'data.media')->json('data.id');
+        $this->postJson("/api/studio/workspaces/{$id}/generate", ['requestId' => 'map', 'version' => 1])->assertAccepted();
+        $this->runJob($id);
+        $workspace = StudioWorkspace::findOrFail($id);
+        $this->assertSame('completed', $workspace->status, $workspace->error ?? '');
+        $this->assertSame([703, 701, 702, 704], array_map(fn ($jpeg) => getimagesizefromstring($jpeg)[0], $this->uploads));
+        $this->assertStringContainsString('Use @Image4 only for spatial guidance', $this->submits[0]['prompt']);
+        $this->assertStringContainsString('Guide the viewer with the same gentle host.', $this->submits[0]['prompt']);
+        $files[4]->forceFill(['is_hidden' => true])->save();
+        $this->getJson($url)->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson("/api/studio/workspaces/{$id}")->assertStatus(403);
+    }
+
+    public function test_flags_revoke_access_before_charging_and_recheck_the_photos_before_fal(): void
+    {
+        $workspace = $this->draft($this->tester());
+        $url = "/api/studio/workspaces/{$workspace->id}/generate";
+        $payload = ['requestId' => 'my-order', 'version' => 1];
+        config(['studio_videos.continuous_reels' => false]);
+        $this->postJson($url, $payload)->assertStatus(503);
+        config(['studio_videos.continuous_reels' => true]);
+        $this->postJson($url, ['version' => 3, 'requestId' => 'stale'])->assertConflict();
+        $this->postJson($url, $payload)->assertAccepted();
+        Storage::disk('public')->delete($workspace->media[0]['mediaRef']);
+        $this->runJob($workspace->id);
+        $this->assertSame('failed', $workspace->refresh()->status);
+        $this->assertEmpty($this->submits);
+        $this->assertEmpty($this->uploads);
+    }
+
+    public function test_showcase_assets_require_studio_access_and_match_the_template_and_digest(): void
+    {
+        $bytes = 'demo';
+        $hash = hash('sha256', $bytes);
+        $url = "/api/studio/videos/reel-previews/1005/{$hash}";
+        $source = $this->root.'/stage';
+        $manifest = $source.'/manifest.json';
+        $dir = config('studio_videos.reel_previews').'/1005';
+        $file = '/1005/'.$hash.'.mp4';
+        $entry = ['home' => 'Palm House', 'sha256' => $hash, 'bytes' => strlen($bytes)];
+        File::ensureDirectoryExists($source.'/1005');
+        File::put($manifest, json_encode(['1005' => [$entry]]));
+        File::put($source.$file, 'xxxx');
+        $command = 'studio:reel-previews';
+        $args = ['manifest' => $manifest];
+        $install = $args + ['--install' => true];
+        if (function_exists('posix_getgid')) {
+            $install['--group'] = posix_getgid();
+        }
+        $this->artisan($command, $install)->assertFailed();
+        $this->assertDirectoryDoesNotExist($dir);
+        File::put($source.$file, $bytes);
+        $this->artisan($command, $args)->assertSuccessful();
+        $this->assertDirectoryDoesNotExist($dir);
+        $this->artisan($command, $install)->expectsOutput('Installed 1 previews. Reused 0.')->assertSuccessful();
+        $this->artisan($command, $install)->expectsOutput('Installed 0 previews. Reused 1.')->assertSuccessful();
+        $this->artisan($command, $args + ['--installed' => true])->assertSuccessful();
+        $this->assertSame($bytes, File::get($dir.'/'.$hash.'.mp4'));
+        File::put($manifest, json_encode(['1005' => [['bytes' => 8] + $entry]]));
+        $this->artisan($command, $args + ['--installed' => true])->assertFailed();
+        File::put($manifest, json_encode(['../1005' => [$entry]]));
+        $this->artisan($command, $install)->assertFailed();
+        $this->getJson($url)->assertUnauthorized();
+        $this->tester();
+        $this->get($url)->assertOk()->assertHeader('Content-Type', 'video/mp4');
+        Sanctum::actingAs(User::factory()->create(['role' => 'salesRep', 'account_status' => 'active']));
+        $this->get($url)->assertOk()->assertHeader('Content-Type', 'video/mp4');
+        $this->get(str_replace('1005', '1004', $url))->assertNotFound();
+        $this->get($url.'x')->assertNotFound();
+    }
+}

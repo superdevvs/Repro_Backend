@@ -19,11 +19,17 @@ class MotionPromptModeration
     public function assertAllowed(StudioWorkspace $workspace): void
     {
         $prompts = [];
-        foreach ($workspace->config['timeline']['variants'] ?? [] as $v => $variant) {
-            foreach (array_values($variant['clips'] ?? []) as $c => $clip) {
-                $prompt = trim((string) ($clip['effect']['prompt'] ?? ''));
-                if ($prompt !== '') {
-                    $prompts[$prompt] ??= 'clip '.($c + 1).(count($workspace->config['timeline']['variants']) > 1 ? ' in Video '.($v + 1) : '');
+        if (isset($workspace->config['timeline']['continuousReel'])) {
+            // Moderate the exact context fal will see, including host, plan and user direction, in one call.
+            $take = array_values(ContinuousReel::plan($workspace))[0];
+            $prompts[$take['prompt']] = 'the Reel';
+        } else {
+            foreach ($workspace->config['timeline']['variants'] ?? [] as $v => $variant) {
+                foreach (array_values($variant['clips'] ?? []) as $c => $clip) {
+                    $prompt = trim((string) ($clip['effect']['prompt'] ?? ''));
+                    if ($prompt !== '') {
+                        $prompts[$prompt] ??= 'clip '.($c + 1).(count($workspace->config['timeline']['variants']) > 1 ? ' in Video '.($v + 1) : '');
+                    }
                 }
             }
         }

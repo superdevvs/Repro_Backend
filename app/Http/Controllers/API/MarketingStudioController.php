@@ -72,7 +72,7 @@ final class MarketingStudioController extends Controller
             'version' => 'sometimes|integer|min:0|max:2147483646',
             'format' => 'required|'.self::FORMAT,
             'brief' => 'required|string|max:2000',
-            'context' => 'sometimes|array:assets,format,address,details,price,title,description,ink,copy,edition,singlePage,pageCount,outline,direction,listing,current,hook,closing,score,seconds',
+            'context' => 'sometimes|array:assets,format,address,details,price,title,description,ink,copy,edition,singlePage,pageCount,outline,direction,listing,current,hook,closing,score,seconds,continuousReel',
         ]);
         $data['request_id'] ??= (string) Str::uuid();
         $data['context'] ??= [];
@@ -89,6 +89,7 @@ final class MarketingStudioController extends Controller
             'edition' => 'sometimes|in:presentation,book',
             'singlePage' => 'sometimes|boolean',
             'pageCount' => 'sometimes|integer|min:1|max:20',
+            'continuousReel' => 'sometimes|boolean',
         ])->validate();
         $context = json_encode($data['context'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         $input = $context.' '.$data['brief'];

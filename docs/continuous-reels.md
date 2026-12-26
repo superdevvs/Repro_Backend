@@ -1,0 +1,51 @@
+# Continuous Reel generation in Marketing Studio
+
+## Release checks
+
+- The catalog advertises `data.creation.continuousReel` independently of the Remotion renderer. Existing Studio access, video beta restrictions, assignment checks and Listing Studio checkout still apply. This path needs both `STUDIO_VIDEOS_ENABLED` and `STUDIO_VIDEOS_GENERATION_ENABLED`. Set `STUDIO_CONTINUOUS_REELS_ENABLED=false` to stop new continuous orders. Existing queue receipts can finish.
+- PHP and the Studio queue worker need the existing fal and OpenAI moderation credentials, GD, FFmpeg and FFprobe. Check `STUDIO_FFMPEG_PATH` and `STUDIO_FFPROBE_PATH` in both processes. FFmpeg must support H.264 decoding, AAC, loudnorm, freezedetect, scene scores and JPEG. Provide free temporary space under `storage/app/private/studio/reel-work`. Use the existing shared private `studio_videos` and `studio_receipts` disks. Refresh the config cache and the Studio workers with the coordinated release. There is no migration.
+- Install the matching frontend's approved MP4 preview files at `storage/app/private/studio/reel-previews/{templateId}/{sha256}.mp4`. Verify each digest against the release manifest and grant the web process read access. Only Studio readers can request `GET /api/studio/videos/reel-previews/{templateId}/{sha256}`. Preview files are examples only. They never become location or actor inputs to a customer's order.
+
+## Preview installation
+
+Use a trusted copy of the matching frontend bundle in a private staging directory. Each entry in `manifest.json` has a positive byte count, its lowercase SHA-256 digest and a display name. A template can have several films. The corresponding asset must exist at `{templateId}/{sha256}.mp4` next to the manifest. Compare the staged manifest with the reviewed release before installing.
+
+Run from the backend release as an operator with write access to private Studio storage and membership in the web group. Ensure the web process can traverse the private Studio parent directory. Run the final read check under the web reader account with a copy of the matching manifest it can read.
+
+```sh
+php artisan studio:reel-previews /private/stage/manifest.json
+php artisan studio:reel-previews /private/stage/manifest.json --install --group=www-data
+php artisan studio:reel-previews /private/stage/manifest.json --installed
+```
+
+The default validates the whole stage without writing. Installation rechecks the stage, verifies temporary copies and renames each on the same filesystem with mode 0660. Existing matching files are reused. Mismatches stop installation and earlier releases remain in place. Recheck the installed count and byte total before activating the matching frontend. To roll back, restore the previous frontend manifest and assets. Test a known preview as an authorized Studio user and check an unauthenticated request returns 401. The command does not change billing, access rules or user projects.
+
+## Order contract
+
+1. Robbie's existing plan endpoint accepts `context.continuousReel=true` for a 30-second photo Reel. It proposes six five-second editable beats inside one moving shot. The proposal does not submit media to fal.
+2. Use the ordinary timeline validation and workspace flow. Set `timeline.continuousReel` to `{templateId, title, beats: [{seconds, caption}, …]}`. Supported IDs are 1001–1088 and 1099–1125. Choose portrait, 720p and unbranded, one variant named `Reel takes`, six or eight photo clips, 30 seconds in total. Set each clip's `duration` to its beat length and `effect.prompt` to the approved shot direction. Use the same optional `effect.presenter` throughout. The server constructs image tags. Do not bake titles, effects, music or transitions into the take.
+3. Supply authorized photos of one shoot or a set of the user's own uploads. Reuse a media ID for multiple views of the same photo. The compiler sends each whole photo once, ordered by first appearance. An optional, consented portrait goes first and is referenced for identity only. A preset host uses text direction. No public customer URLs are accepted.
+4. Quote and approve through the saved workspace's existing video checkout. One new master counts as one AI clip plus the configured base fee. Reusing a master after a caption change incurs zero new AI clips. Pricing for the user comes from Listing Studio. Provider cost is separate. Send the reviewed version and a stable request ID. Payment confirmation, when required, precedes dispatch.
+5. Poll the workspace as usual. The Studio worker submits one `meta/muse-video-2/reference-to-video` job and requeues status checks. On completion, bind all editable scene trims to the same private 30-second source at `videoFiles.clips[firstClipId]`. A portrait poster and an unbranded master are also available through the render entry.
+
+## Tour-specific inputs and offline contract test
+
+Use `continuousReel.direction` for up to 500 characters of plain visual guidance. The planner includes this text and the approved shot lines in the moderated request. Customer photos and any verified plan take precedence over sample materials, colors and amenities.
+
+Templates 1105, 1109, 1110, 1111, 1112, 1114, 1115, 1116 and 1117 require a real shoot. Fetch the current reader's eligible image plans from `GET /api/studio/videos/reel-floorplans/{shootId}`. Pass the chosen `file:{fileId}` as `continuousReel.floorplanMediaId`, outside `media` and `mediaIds`. The server requires a cleared, verified, visible image on that same released shoot. It adds the plan after the photos as spatial guidance. It does not composite a moving map onto the result. The map overlays in the 1111 and 1114 samples were finished separately.
+
+For the cross-repository check, use the same absolute output filename in both checkouts or mount the export into the offline backend QA container. The test creates a local released plan fixture and submits no paid work.
+
+```sh
+# Frontend
+STUDIO_TEST_CONTINUOUS_ORDERS=/tmp/orders.json npx vitest run src/features/marketing-studio/reels/continuous.test.tsx
+
+# Backend test environment
+STUDIO_TEST_CONTINUOUS_ORDERS=/tmp/orders.json php vendor/bin/phpunit tests/Integration/ContinuousReelContractTest.php tests/Feature/ContinuousReelTest.php
+```
+
+## Recovery and quality
+
+The worker records a submission marker, then writes a separate receipt before updating SQLite. Retry with the original request ID to resume an accepted job. If the acceptance response is lost, reconcile the provider request before resubmitting. A pending marker without a receipt stops automatic submission. There is no automatic paid repair, model fallback or training job.
+
+The worker checks the vertical H.264 stream, duration and audio, decodes frames, checks abrupt scene changes and extended freezes, normalizes ambient audio and publishes the file only on success. Failed takes follow the existing release or refund flow. The checks detect technical defects and some cuts. Review for identity, anatomy, property fidelity and subtle artifacts before sharing. An intentionally dramatic flash can also trigger review.

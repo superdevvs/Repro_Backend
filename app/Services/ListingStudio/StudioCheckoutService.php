@@ -34,7 +34,7 @@ class StudioCheckoutService
                     'order' => app(ListingStudioOrderService::class)->present($order), 'nextAction' => ['type' => $next]];
             }
             $this->enabled();
-            if (! app(ListingStudioCatalogService::class)->available($order->kind, $order->service)) {
+            if (! app(ListingStudioCatalogService::class)->orderAvailable($order)) {
                 throw new StudioPaymentException('service_unavailable', 'This editing service is temporarily unavailable.', 503);
             }
             if ($order->funding_status !== 'pending') {

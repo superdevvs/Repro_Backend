@@ -44,6 +44,9 @@ class ClipPlanner
         if (! is_array($timeline)) {
             return [];
         }
+        if (isset($timeline['continuousReel'])) {
+            return ContinuousReel::plan($workspace);
+        }
         $media = collect($workspace->media ?? [])->keyBy('id');
         $presets = StudioVideoEffectPreset::query()->get()->keyBy('slug');
         $format = isset(SourceFrame::ASPECT[$timeline['format'] ?? null]) ? $timeline['format'] : 'landscape';
@@ -76,7 +79,7 @@ class ClipPlanner
     public function stills(StudioWorkspace $workspace): array
     {
         $timeline = $workspace->config['timeline'] ?? null;
-        if (! is_array($timeline) || ($timeline['format'] ?? null) !== 'portrait' || ($timeline['framing'] ?? 'full') !== 'full') {
+        if (! is_array($timeline) || isset($timeline['continuousReel']) || ($timeline['format'] ?? null) !== 'portrait' || ($timeline['framing'] ?? 'full') !== 'full') {
             return [];
         }
         $media = collect($workspace->media ?? [])->keyBy('id')->all();

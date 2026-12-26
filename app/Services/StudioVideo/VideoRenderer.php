@@ -42,6 +42,9 @@ class VideoRenderer
     /** @return array{outputPath: string, posterPath: string, width: int, height: int, durationSeconds: float} */
     public function render(StudioWorkspace $workspace, StudioVideoRender $render): array
     {
+        if (isset($workspace->config['timeline']['continuousReel'])) {
+            return ContinuousReelMedia::render($workspace);
+        }
         if (! self::configured()) {
             throw new StudioProviderException('Video rendering is not set up on this server yet. Your draft and generated clips are saved.');
         }

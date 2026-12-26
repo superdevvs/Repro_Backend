@@ -36,7 +36,8 @@ class VideoPricing
         };
         $line((string) ($config['name'] ?? 'Listing video'), min(1, $versions), (int) ($config['base_cents'] ?? 0));
         $line('Extra version', max(0, $versions - 1), (int) ($config['extra_version_cents'] ?? 0));
-        $line('AI clip', $new, (int) ($config['ai_clip_cents'] ?? 0));
+        $continuous = isset($workspace->config['timeline']['continuousReel']);
+        $line($continuous ? 'Continuous Reel (30 seconds)' : 'AI clip', $new, (int) ($config['ai_clip_cents'] ?? 0));
         if (($extendedCents = (int) ($config['extended_photo_cents'] ?? 0)) > 0) {
             $line('Extended photo', $extended, $extendedCents);
         }

@@ -656,7 +656,8 @@ class StudioWorkspaceController extends StudioController
             app(\App\Services\StudioVideo\MotionPromptModeration::class)->assertAllowed($record);
         }
         $dispatch = false;
-        $reserve = function () use ($request, $record, $type, $payload, $key, $originalTargets, $originalSources, &$dispatch): StudioWorkspace {
+        $reviewedVersion = $record->version;
+        $reserve = function () use ($request, $record, $type, $payload, $key, $originalTargets, $originalSources, $reviewedVersion, &$dispatch): StudioWorkspace {
             $dispatch = false;
             $record = StudioWorkspace::lockForUpdate()->findOrFail($record->id);
             $old = $record->operation ?? [];
@@ -722,7 +723,21 @@ class StudioWorkspaceController extends StudioController
                 if (! config('studio_videos.generation_enabled') || $type !== 'generate') {
                     throw ValidationException::withMessages(['workspace' => 'Creating the video from the editor is not switched on yet. Your draft is saved.']);
                 }
-                abort_unless(\App\Services\StudioVideo\VideoRenderer::configured(), 503, 'Video rendering is not set up on this server yet. Your draft is saved.');
+                if (isset($record->config['timeline']['continuousReel'])) {
+                    abort_unless(\App\Services\StudioVideo\ContinuousReel::available(), 503, 'Continuous Reel generation is unavailable. Your draft is saved.');
+                    // Only the version actually reviewed and moderated may start a new purchase.
+                    abort_unless(($same && $record->status === 'failed') || ($record->version === $request->integer('version')
+                        && $record->version === $reviewedVersion), 409, 'The Reel changed. Review the updated plan before ordering.');
+                    \App\Services\StudioVideo\ContinuousReel::assertSources($record->config['timeline'], $record->media, $request->user());
+                    if (! $same && $record->status === 'failed') {
+                        $pending = collect($old['providerState'] ?? [])->contains(
+                            fn ($state, $name) => str_starts_with($name, 'muse-') && ! empty($state['submitting'])
+                        );
+                        abort_if($pending, 409, 'The last Reel is unconfirmed. Resume the existing request to check its receipt.');
+                    }
+                } else {
+                    abort_unless(\App\Services\StudioVideo\VideoRenderer::configured(), 503, 'Video rendering is not set up on this server yet. Your draft is saved.');
+                }
                 $variants = $record->config['timeline']['variants'] ?? [];
                 if (! collect($variants)->contains(fn ($variant) => ! empty($variant['clips']))) {
                     throw ValidationException::withMessages(['workspace' => 'Add photos to the timeline before creating the video.']);
@@ -750,6 +765,9 @@ class StudioWorkspaceController extends StudioController
             }
             $resuming = $same && $record->status === 'failed';
             $operation = $resuming ? $old : ['id' => (string) Str::uuid(), 'key' => $key, 'type' => $type, 'payload' => $payload, 'completed' => [], 'requests' => []];
+            if (isset($record->config['timeline']['continuousReel'])) {
+                $operation['continuous'] = \App\Services\StudioVideo\ContinuousReel::reservation($record);
+            }
             if (! $resuming && $record->isRobbieWorkspace()) {
                 $operation['startedAt'] = now()->toIso8601String();
                 $operation['requestedBy'] = (int) $request->user()->id;
@@ -880,6 +898,11 @@ class StudioWorkspaceController extends StudioController
                     presenterOwner: $workspace && (int) $workspace->created_by !== (int) auth()->id() ? null : (int) auth()->id(),
                 )
                 : null;
+            if (isset($config['timeline']['continuousReel'])) {
+                \App\Services\StudioVideo\ContinuousReel::assertSources($config['timeline'], $media, auth()->user());
+                $config['ratio'] = '9:16';
+                $config['duration'] = \App\Services\StudioVideo\ContinuousReel::SECONDS;
+            }
         } else {
             unset($config['timeline']);
         }

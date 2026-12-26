@@ -65,6 +65,10 @@ final class TimelineValidator
             throw ValidationException::withMessages($this->errors);
         }
 
+        if (array_key_exists('continuousReel', $timeline)) {
+            $out['continuousReel'] = ContinuousReel::validate($timeline['continuousReel'], $out);
+        }
+
         return $out;
     }
 

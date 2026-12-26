@@ -59,6 +59,17 @@ final class RepStudioAccessTest extends TestCase
         ])->fresh();
     }
 
+    public function test_floorplan_guidance_follows_assignments_without_turning_plans_into_photos(): void
+    {
+        $file = $this->delivery($this->client);
+        $file->forceFill(['media_type' => 'floorplan'])->save();
+        $uri = "/api/studio/videos/reel-floorplans/{$file->shoot_id}";
+        $this->getJson($uri)->assertOk()->assertJsonPath('data.0.fileId', $file->id);
+        $this->assertSame([], app(SocialMedia::class)->repPhotos($this->rep, [$file->shoot_id], [$file->id]));
+        $this->client->forceFill(['metadata' => []])->save();
+        $this->getJson($uri)->assertOk()->assertJsonCount(0, 'data');
+    }
+
     private function edits(ShootFile $file): string
     {
         return "/api/shoots/{$file->shoot_id}/files/{$file->id}/ai-edits";

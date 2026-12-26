@@ -64,7 +64,9 @@ class WorkspaceReadAccess
             return $fileAllowed[$id];
         };
 
-        return $workspaces->filter(function ($workspace) use ($user, $canShoot, $canFile, $files, $shoots, $repPhotos): bool {
+        $plans = [];
+
+        return $workspaces->filter(function ($workspace) use ($user, $canShoot, $canFile, $files, $shoots, $repPhotos, &$plans): bool {
             if ($repPhotos !== null && ($workspace->preset_id !== 'video-editor' || (int) $workspace->created_by !== (int) $user->id)) {
                 return false;
             }
@@ -79,6 +81,14 @@ class WorkspaceReadAccess
                 $shootId = (int) ($item['shootId'] ?? 0);
                 if ($shootId && ! $canShoot($shootId)) {
                     return false;
+                }
+                if (isset($item['floorplanFileId'])) {
+                    $plans[$shootId] ??= app(SocialMedia::class)->reelFloorplans($user, $shootId);
+                    if (! isset($plans[$shootId][$item['floorplanFileId']])) {
+                        return false;
+                    }
+
+                    continue;
                 }
                 $itemFileIds = array_filter([$item['fileId'] ?? null, ...($item['stackFileIds'] ?? [])]);
                 foreach ($itemFileIds as $id) {
@@ -112,7 +122,7 @@ class WorkspaceReadAccess
         $snapshots = [];
         foreach ($this->sources($workspace) as $item) {
             $source = [];
-            foreach (['shootId', 'fileId'] as $key) {
+            foreach (['shootId', 'fileId', 'floorplanFileId'] as $key) {
                 if (! empty($item[$key])) {
                     $source[$key] = (int) $item[$key];
                 }
@@ -137,6 +147,15 @@ class WorkspaceReadAccess
 
     private function sources(StudioWorkspace $workspace): array
     {
-        return [...($workspace->access_media ?? []), ...($workspace->media ?? [])];
+        $sources = [...($workspace->access_media ?? []), ...($workspace->media ?? [])];
+        $timeline = $workspace->config['timeline'] ?? [];
+        if ($plan = $timeline['continuousReel']['floorplanMediaId'] ?? null) {
+            // A floorplan conditions the take but is never an editable frame. Retain its separate
+            // permission check for earlier renders even when a draft later changes its route.
+            $first = collect($workspace->media)->firstWhere('id', $timeline['variants'][0]['clips'][0]['mediaId']);
+            $sources[] = ['shootId' => $first['shootId'] ?? null, 'floorplanFileId' => (int) substr($plan, 5)];
+        }
+
+        return $sources;
     }
 }

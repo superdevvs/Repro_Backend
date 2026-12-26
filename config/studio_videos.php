@@ -26,6 +26,10 @@ return [
     // Output files (private) and the Remotion renderer: frontend scripts/studio-video/render.mjs with
     // the bundle from `npm run studio-video:bundle`, deployed together so preview and render match.
     'disk' => 'studio_videos',
+
+    // Additional kill switch for single-take Reel orders. Existing access and checkout gates still apply.
+    'continuous_reels' => (bool) env('STUDIO_CONTINUOUS_REELS_ENABLED', true),
+    'reel_previews' => storage_path('app/private/studio/reel-previews'),
     'render' => [
         'node' => env('STUDIO_VIDEOS_NODE', 'node'),
         'script' => env('STUDIO_VIDEOS_RENDER_SCRIPT'),

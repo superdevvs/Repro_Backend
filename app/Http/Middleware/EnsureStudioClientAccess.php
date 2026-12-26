@@ -16,7 +16,7 @@ class EnsureStudioClientAccess
 {
     private const REP_VIDEO_ACTIONS = [
         StudioProviderSettingsController::class => ['capabilities'],
-        StudioVideoCatalogController::class => ['index', 'previewMusic', 'validateTimeline'],
+        StudioVideoCatalogController::class => ['index', 'previewMusic', 'previewReel', 'floorplans', 'validateTimeline'],
         StudioWorkspaceSourceController::class => ['searchShoots', 'shootMedia', 'filePreview', 'upload', 'uploadPreview', 'resolve'],
         StudioWorkspaceController::class => [
             'index', 'store', 'show', 'update', 'download', 'cancel', 'generate',

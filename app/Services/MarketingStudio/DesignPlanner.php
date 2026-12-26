@@ -46,7 +46,17 @@ final class DesignPlanner
             'book' => 'Plan 4–20 pages as facing spreads, including a cover and closing page. Alternate generous editorial photography with detail and gallery layouts. Use notes for spread intent and print safety.',
         };
         $pageCount = null;
-        if ($reel && isset($data['context']['seconds'])) {
+        $continuous = $reel && ($data['context']['continuousReel'] ?? false) && (int) ($data['context']['seconds'] ?? 0) === 30;
+        if ($continuous) {
+            $seconds = 30;
+            $pageCount = 6;
+            $fields['transition'] = ['cut'];
+            $instructions = <<<'TOUR'
+Plan one uninterrupted vertical 9:16 property tour in exactly six editable five-second beats. The shot entries are timing markers within one camera move. Set transition to cut to disable transitions. Never stage a cut, dissolve, montage or jump.
+Open with a visual question in the first two seconds. Give the camera a physical route through the supplied property, from the entrance if supplied, using as many connected spaces as possible. End with the visual answer in a stable wide reveal. Carry forward any supplied hook and closing line.
+Use the photo labels as spatial evidence. Keep architecture, objects, light and character identity stable. Let a moving subject have realistic weight and contact with the floor. In each motion field describe one visible action, camera travel and where the next beat picks up. Do not include image tags, titles or timing instructions. Write very short editable captions and a specific natural location sound per beat. No music or spoken dialogue.
+TOUR;
+        } elseif ($reel && isset($data['context']['seconds'])) {
             $seconds = (int) $data['context']['seconds'];
             $minShots = max(3, (int) ceil($seconds / 5));
             $maxShots = min(12, (int) floor($seconds / 1.5));
@@ -79,7 +89,7 @@ TEXT;
         ], [], false, [
             'model' => $model, 'usage_feature' => 'studio_design', 'private_media' => true,
             'timeout' => 75, 'max_tokens' => 5200, 'reasoning_effort' => 'low',
-            'response_format' => $this->schema($section, $fields),
+            'response_format' => $this->schema($section, $fields, $continuous),
         ]);
         $choice = $response['choices'][0] ?? null;
         if (($choice['finish_reason'] ?? null) !== 'stop' || ! empty($choice['message']['refusal'])) {
@@ -98,7 +108,7 @@ TEXT;
         return $meter + ['rate_version' => $version, 'plan' => json_encode($normalized, JSON_THROW_ON_ERROR)];
     }
 
-    private function schema(string $section, array $fields): array
+    private function schema(string $section, array $fields, bool $continuous): array
     {
         $object = static fn (array $properties) => [
             'type' => 'object', 'properties' => $properties, 'required' => array_keys($properties), 'additionalProperties' => false,
@@ -108,14 +118,14 @@ TEXT;
             $item[$key] = is_array($rule) ? ['type' => 'string', 'enum' => $rule] : ['type' => 'string', 'description' => "Maximum $rule characters."];
         }
         if ($section === 'shots') {
-            $item['duration'] = ['type' => 'number'];
+            $item['duration'] = $continuous ? ['type' => 'number', 'enum' => [5]] : ['type' => 'number'];
         }
 
         return ['type' => 'json_schema', 'json_schema' => [
             'name' => 'editable_studio_design', 'strict' => true,
             'schema' => $object([
                 'title' => ['type' => 'string'], 'summary' => ['type' => 'string'], 'accent' => ['type' => 'string'],
-                $section => ['type' => 'array', 'items' => $object($item)],
+                $section => ['type' => 'array', 'items' => $object($item)] + ($continuous ? ['minItems' => 6, 'maxItems' => 6] : []),
             ]),
         ]];
     }

@@ -59,7 +59,7 @@ class VideoBilling
             : (! $subscription ? 'no_active_subscription' : ($available < $cost ? 'insufficient_credits' : null));
         $card = ! $selection['billingAttention'] && $this->catalog->checkoutAvailable();
 
-        return ['required' => true, 'available' => $this->catalog->available('video', 'video'), 'pricing' => $pricing,
+        return ['required' => true, 'available' => $this->catalog->videoAvailable(isset($workspace->config['timeline']['continuousReel'])), 'pricing' => $pricing,
             'credits' => ['available' => $reason === null, 'availableCents' => $available,
                 'shortfallCents' => max(0, $cost - $available), 'reason' => $reason],
             'card' => ['available' => $card, 'reason' => $card ? null : ($selection['billingAttention'] ? 'billing_attention' : 'checkout_unavailable')]];
@@ -82,7 +82,9 @@ class VideoBilling
         } else {
             ListingStudioClientAccess::assert($client);
         }
-        $this->catalog->assertAvailable('video', 'video');
+        if (! $this->catalog->videoAvailable(isset($workspace->config['timeline']['continuousReel']))) {
+            throw new PublicApiException('This video service is temporarily unavailable.', 'service_unavailable', 503);
+        }
         $live = $this->liveItem($workspace->id, $operationId);
         if ($live) {
             abort_unless((int) $live->client_id === (int) $client->id, 403);
@@ -109,6 +111,9 @@ class VideoBilling
         $snapshot = ['kind' => 'video_workspace', 'id' => $workspace->id, 'clientId' => $client->id, 'operationId' => $operationId,
             'timelineSha256' => hash('sha256', json_encode($workspace->config['timeline'] ?? null, JSON_THROW_ON_ERROR))];
         $options = ['operationId' => $operationId];
+        if (isset($workspace->config['timeline']['continuousReel'])) {
+            $options['continuousReel'] = true;
+        }
         $quote = ListingStudioQuote::create(['client_id' => $client->id, 'actor_id' => $client->id, 'kind' => 'video', 'service' => 'video',
             'source_kind' => 'video_workspace', 'source_id' => $workspace->id, 'source_snapshot' => $snapshot, 'options' => $options,
             'instructions' => null, 'pricing_snapshot' => $pricing, 'subscription_id' => $subscription?->id,

@@ -80,6 +80,39 @@ final class SocialMedia
         return ! $shoot->payments->count() || round((float) $shoot->total_quote - $shoot->calculateCanonicalTotalPaid(), 2) <= 0;
     }
 
+    /**
+     * Layout guidance only. Keep floorplans out of the editable-photo and rep hero pools.
+     * As for photos, ownership or current assignment, payment and file release are all required.
+     *
+     * @return array<int, array{fileId: int, name: string}>
+     */
+    public function reelFloorplans(User $user, int $shootId): array
+    {
+        $shoot = $this->eligible($user)->with(['files' => fn ($q) => $q->where('media_type', 'floorplan')
+            ->where('workflow_stage', ShootFile::STAGE_VERIFIED)->with('serviceItem')->orderBy('sort_order')->orderBy('id')])
+            ->find($shootId);
+        if (! $shoot || ! $this->payableAndReleased($shoot)) {
+            return [];
+        }
+        $rep = MarketingStudioAccess::rep($user);
+        $plans = [];
+        foreach ($shoot->files as $file) {
+            $file->setRelation('shoot', $shoot);
+            $raster = ['image/jpeg', 'image/png', 'image/webp'];
+            if ($file->isClientHidden() || $file->is_hidden || ! $file->isClearedForProcessing() || $file->isExtra()
+                || ($file->mime_type && ! in_array(strtolower($file->mime_type), $raster, true))
+                || ! in_array($this->mediaType($file), $raster, true)
+                || ! $this->access->isImageMediaFile($file) || ! $this->release->isApprovedFile($shoot, $file)
+                || $this->release->isFileReleaseLocked($shoot, $file, $user)
+                || (! $rep && ! $this->access->canDownloadShootMediaFile($shoot, $file, $user))) {
+                continue;
+            }
+            $plans[$file->id] = ['fileId' => $file->id, 'name' => (string) $file->filename];
+        }
+
+        return $plans;
+    }
+
     private function mediaType(ShootFile $file): ?string
     {
         $mime = strtolower((string) ($file->mime_type ?: $file->file_type));

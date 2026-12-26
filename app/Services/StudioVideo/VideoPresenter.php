@@ -17,7 +17,7 @@ final class VideoPresenter
         69 => 'Medieval king',
         3 => 'Golden retriever',
         4 => 'Tabby cat',
-        5 => 'Alligator',
+        5 => 'Gus, a calm living olive-grey pet crocodile',
         6 => 'Santa',
         7 => 'Zeus',
         8 => 'Italian chef',
@@ -133,6 +133,42 @@ final class VideoPresenter
         }
 
         return SourceFrame::whole(Storage::disk('social_studio')->get("{$owner}/{$id}"));
+    }
+
+    /** Muse receives a portrait only by consent. Sample homes, sample actors and cover art never travel with an order. */
+    public static function continuousDirection(array $presenter): string
+    {
+        $subject = match ($presenter['mode']) {
+            'portrait' => 'One adult presenter. Use @Image1 for identity only. Match hair, skin, facial proportions and age. Ignore the portrait background.',
+            'character' => match ($presenter['character']) {
+                3 => 'Milo, one honey-gold retriever in a dark teal collar. Moving fur, alert ears, grounded paws.',
+                4 => 'One curious ginger tabby with fine whiskers, amber eyes and a single gently curling striped tail.',
+                5 => 'Gus, one friendly living pet crocodile. Weathered matte olive-grey scutes, pale textured lower jaw, blinking amber eyes, breathing flanks and one tapered tail. Real weight, four planted feet, mouth relaxed, no accessories or artificial gloss. In water the tail propels him with a side-to-side wave, leaving a V-shaped wake.',
+                7 => 'One silver-haired, bearded Zeus. Hold the original dark sky and outfit until the finger snap. Only after the snap may lightning travel through his hand and illuminate the scene.',
+                49 => 'One real penguin with close black and white feathers, balanced weight and alternating webbed feet.',
+                50 => 'One adult giraffe outside the building. Distinct patch pattern, fine lashes and believable scale relative to the balcony.',
+                51 => 'One slow-moving sloth with coarse fur and curved claws securely gripping its support.',
+                52 => 'Gerald, one small muddy pink piglet with a damp snout, soft bristles and four short legs.',
+                53 => 'One grey kangaroo with proportionate hind feet, balance through her long tail and natural spring to each landing.',
+                54 => 'One black-and-white magpie with iridescent plumage and a delicate beak.',
+                55 => 'Exactly two real sea otters. Their wet coats part in the water. Keep each distinct from the other.',
+                56 => 'One tawny owl with round amber eyes, layered feathers and small alert head turns.',
+                57 => 'One living pink flamingo with fine individual feathers, distinct from any inflatable rings. Keep its two long legs anatomically coherent.',
+                58 => 'A single flying squirrel with soft grey fur. Its gliding membrane extends between forelegs and hind legs only in flight.',
+                59 => 'One weathered sea king with a grey beard and a brass trident. Preserve his clothing and expression.',
+                60 => 'One Medusa with small live green snakes as hair. Keep each attached, distinct and moving subtly.',
+                61 => 'One palm-sized dragon with textured matte scales, one tail and finely veined folded wings.',
+                62 => 'One mermaid with naturally wet hair and one iridescent fish tail moving fluidly in water.',
+                65 => 'Exactly two miniature adult gardeners with translucent wings, convincing weight and human proportions.',
+                68 => 'One copper phoenix with real layered feathers and warm golden edges. Feathers bend independently in the breeze.',
+                default => self::CAST[$presenter['character']].'. Natural physical presence, consistent costume, realistic skin and hair.',
+            },
+            default => "{$presenter['age']} {$presenter['mode']} real estate presenter, {$presenter['hair']} hair, {$presenter['skin']} skin tone. Natural skin texture, relaxed expression.",
+        };
+        $wardrobe = $presenter['wardrobe'] === 'As pictured' ? '' : " {$presenter['wardrobe']} wardrobe for human presenters.";
+        $framing = $presenter['mode'] === 'character' ? '' : " Prefer {$presenter['framing']} compositions when facing the host.";
+
+        return "{$subject}{$wardrobe}{$framing} {$presenter['delivery']} demeanor. Keep identity, scale and contact shadows. No duplicates or bystanders.";
     }
 
     public static function direction(array $presenter): string

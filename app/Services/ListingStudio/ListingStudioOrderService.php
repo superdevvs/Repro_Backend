@@ -377,7 +377,7 @@ class ListingStudioOrderService
                 'revisionFulfillment' => $task ? ['status' => $task->status, 'deliveredAt' => $task->delivered_at?->toIso8601String()] : null],
             'actions' => ['canCheckout' => $order->funding_method === 'card' && $order->funding_status === 'pending'
                 && $item->status === 'awaiting_funding' && ! $checkoutPending && $this->catalog->checkoutAvailable()
-                && $this->catalog->available($order->kind, $order->service)
+                && $this->catalog->orderAvailable($order)
                 && ! $this->credits->selection($order->client)['billingAttention'],
                 'canDownload' => $completed, 'canRequestRevision' => $completed && $this->catalog->available('human_revision', $item->service),
                 'canCancel' => $this->canCancelUnpaid($order)]];

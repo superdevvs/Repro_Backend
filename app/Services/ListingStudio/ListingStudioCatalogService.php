@@ -3,6 +3,7 @@
 namespace App\Services\ListingStudio;
 
 use App\Exceptions\PublicApiException;
+use App\Models\ListingStudioOrder;
 use App\Services\Studio\HolidayWeather;
 use App\Services\Studio\VirtualStagingOptions;
 
@@ -77,12 +78,29 @@ class ListingStudioCatalogService
             && HolidayWeather::availableUntil() !== null;
     }
 
+    public function orderAvailable(ListingStudioOrder $order): bool
+    {
+        if ($order->kind === 'video' && $order->service === 'video') {
+            return $this->videoAvailable((bool) ($order->item?->options['continuousReel'] ?? false));
+        }
+
+        return $this->available($order->kind, $order->service);
+    }
+
+    public function videoAvailable(bool $continuous): bool
+    {
+        return (bool) config('listing-studio.paid_enabled', false)
+            && (bool) config('listing-studio.paid_services.video', false)
+            && (bool) config('studio_videos.generation_enabled', false)
+            && ($continuous
+                ? \App\Services\StudioVideo\ContinuousReel::available()
+                : \App\Services\StudioVideo\VideoRenderer::configured());
+    }
+
     public function available(string $kind, string $service): bool
     {
         if ($kind === 'video' || $service === 'video') {
-            return $kind === 'video' && $service === 'video' && (bool) config('listing-studio.paid_enabled', false)
-                && (bool) config('listing-studio.paid_services.video', false) && (bool) config('studio_videos.generation_enabled', false)
-                && \App\Services\StudioVideo\VideoRenderer::configured();
+            return $kind === 'video' && $service === 'video' && $this->videoAvailable(false);
         }
 
         return (bool) config('listing-studio.paid_enabled', false)

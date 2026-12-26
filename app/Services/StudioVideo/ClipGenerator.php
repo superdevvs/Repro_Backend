@@ -25,6 +25,11 @@ class ClipGenerator
     {
         $disk = Storage::disk(config('studio_videos.disk', 'studio_videos'));
         $specs = $this->planner->plan($workspace);
+        if (isset($workspace->config['timeline']['continuousReel'])) {
+            $done = app(ContinuousReelGenerator::class)->advance($workspace, $state, reset($specs));
+
+            return ['done' => $done, 'total' => 1, 'submitted' => 1, 'completed' => (int) $done];
+        }
         $total = count($specs);
         $submitted = $completed = 0;
         $number = 0;

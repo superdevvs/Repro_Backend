@@ -204,6 +204,28 @@ class MarketingStudioTest extends TestCase
         $this->getJson(self::API.'projects?format=reel')->assertJsonPath('projects.0.preview_asset_id', $video);
     }
 
+    public function test_continuous_photo_tour_asks_for_six_editable_beats_in_a_single_take(): void
+    {
+        $reply = $this->reply();
+        $content = json_decode($reply['choices'][0]['message']['content'], true);
+        $content['shots'] = array_fill(0, 6, ['duration' => 5] + $content['shots'][0]);
+        $reply['choices'][0]['message']['content'] = json_encode($content);
+        $this->mock(LlmClient::class)->shouldReceive('chatCompletion')->once()->withArgs(
+            function ($messages, $tools, $stream, $options) {
+                $schema = $options['response_format']['json_schema']['schema']['properties']['shots'];
+
+                return str_contains($messages[0]['content'], 'one uninterrupted vertical')
+                    && $schema['minItems'] === 6 && $schema['maxItems'] === 6
+                    && $schema['items']['properties']['duration']['enum'] === [5]
+                    && $schema['items']['properties']['transition']['enum'] === ['cut'];
+            }
+        )->andReturn($reply);
+        $data = $this->prompt();
+        $data['context'] = ['assets' => ['Exterior', 'Foyer', 'Kitchen', 'Deck'], 'seconds' => 30, 'continuousReel' => true];
+        $result = $this->postJson(self::API.'plan', $data)->assertOk()->assertJsonCount(6, 'plan.shots')->json('plan.shots');
+        $this->assertEquals(30, array_sum(array_column($result, 'duration')));
+    }
+
     public function test_timing_fits_even_if_the_initial_rough_cut_is_shorter_than_five_seconds(): void
     {
         $reply = $this->reply();

@@ -7,6 +7,7 @@ use App\Models\StudioAvatarTemplate;
 use App\Models\StudioMusicTrack;
 use App\Models\StudioVideoEffectPreset;
 use App\Services\Studio\WorkspaceVideoAudio;
+use App\Services\StudioVideo\ContinuousReel;
 use App\Services\StudioVideo\TimelineValidator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -52,8 +53,30 @@ class StudioVideoCatalogController extends Controller
             'transitions' => config('studio_videos.transitions'),
             'textStyles' => config('studio_videos.text_styles'),
             'textPositions' => config('studio_videos.text_positions'),
-            'creation' => ['enabled' => (bool) config('studio_videos.generation_enabled') && \App\Services\StudioVideo\VideoRenderer::configured()],
+            'creation' => [
+                'enabled' => (bool) config('studio_videos.generation_enabled') && \App\Services\StudioVideo\VideoRenderer::configured(),
+                'continuousReel' => ContinuousReel::available(),
+            ],
         ]]);
+    }
+
+    public function floorplans(Request $request, int $shootId, \App\Services\SocialStudio\SocialMedia $media): JsonResponse
+    {
+        $this->ensureEnabled();
+
+        return response()->json(['data' => array_values($media->reelFloorplans($request->user(), $shootId))]);
+    }
+
+    public function previewReel(int $templateId, string $hash): BinaryFileResponse
+    {
+        $this->ensureEnabled();
+        abort_unless(ContinuousReel::known($templateId) && preg_match('/^[a-f0-9]{64}$/D', $hash), 404);
+        $path = config('studio_videos.reel_previews')."/{$templateId}/{$hash}.mp4";
+        abort_unless(is_file($path), 404);
+
+        return response()->file($path, [
+            'Content-Type' => 'video/mp4', 'Cache-Control' => 'private, max-age=3600', 'X-Content-Type-Options' => 'nosniff',
+        ]);
     }
 
     public function previewMusic(string $slug, WorkspaceVideoAudio $audio): BinaryFileResponse

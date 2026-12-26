@@ -1196,6 +1196,10 @@ Route::middleware('auth:sanctum')->group(function () {
         ->middleware(['role:admin,superadmin,editing_manager,editor,client,salesRep', \App\Http\Middleware\EnsureStudioClientAccess::class])
         ->group(function () {
             Route::get('/catalog', [\App\Http\Controllers\API\StudioVideoCatalogController::class, 'index']);
+            Route::get('/reel-floorplans/{shootId}', [\App\Http\Controllers\API\StudioVideoCatalogController::class, 'floorplans'])
+                ->whereNumber('shootId')->middleware('throttle:60,1');
+            Route::get('/reel-previews/{templateId}/{hash}', [\App\Http\Controllers\API\StudioVideoCatalogController::class, 'previewReel'])
+                ->where(['templateId' => '[0-9]{4}', 'hash' => '[a-f0-9]{64}']);
             Route::get('/music/{slug}/preview', [\App\Http\Controllers\API\StudioVideoCatalogController::class, 'previewMusic'])->name('studio.videos.music-preview');
             Route::post('/timeline/validate', [\App\Http\Controllers\API\StudioVideoCatalogController::class, 'validateTimeline'])->middleware('throttle:60,1');
         });
