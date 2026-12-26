@@ -18,6 +18,7 @@ class VerticalPresenterTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        $this->travelTo(now()->setDate(2027, 1, 2));
         $this->setUpStudioVideos();
         Storage::fake('social_studio');
         config(['services.openai.api_key' => 'test-key']);

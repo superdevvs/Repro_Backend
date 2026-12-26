@@ -100,6 +100,26 @@ class ListingStudioPaidProcessingTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_holiday_video_quotes_cannot_be_funded_during_the_beta(): void
+    {
+        $this->travelTo(now()->setDate(2026, 12, 23));
+        config(['services.fal.key' => 'fixture', 'listing-studio.paid_services.holiday' => true]);
+        $client = User::factory()->create(['role' => 'client']);
+        Sanctum::actingAs($client);
+        $upload = app(ListingStudioPaidMedia::class)->upload($client, UploadedFile::fake()->image('photo.jpg'), (string) Str::uuid());
+        foreach (['santa', 'video'] as $flag) {
+            $quote = $this->postJson('/api/listing-studio/client/quotes', [
+                'kind' => 'ai_edit', 'service' => 'holiday', 'source' => ['kind' => 'upload', 'id' => $upload->id],
+                'options' => [$flag => true],
+            ])->assertCreated()->json('data.quote.id');
+            $this->postJson('/api/listing-studio/client/orders', ['quoteId' => $quote, 'fundingMethod' => 'credits'],
+                ['Idempotency-Key' => (string) Str::uuid()])->assertForbidden()->assertJsonPath('code', 'studio_video_beta')
+                ->assertJsonPath('data.opensAt', '2027-01-01T00:00:00-05:00');
+        }
+        $this->assertDatabaseCount('listing_studio_orders', 0);
+        Http::assertNothingSent();
+    }
+
     public function test_holiday_styles_change_only_decorated_looks_and_have_stable_recipes(): void
     {
         $looks = [];

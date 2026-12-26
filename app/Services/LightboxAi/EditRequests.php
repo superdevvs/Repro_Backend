@@ -6,6 +6,7 @@ use App\Jobs\ProcessLightboxAiEdit;
 use App\Models\{LightboxAiEdit, Shoot, ShootFile, User};
 use App\Services\Shoots\DeliveryPlanService;
 use App\Services\Studio\StudioProviderSettings;
+use App\Services\StudioVideo\VideoGenerationAccess;
 use App\Support\LockedWrite;
 use Illuminate\Support\Facades\DB;
 
@@ -110,6 +111,7 @@ class EditRequests
             if ($known->source_kind === 'ordered') $this->access->authorizeJob($actor, $shoot, $canonical, $known);
             return $known;
         }
+        VideoGenerationAccess::authorizeHoliday($actor, $tool, $options);
         if (isset($options['auto_mask'])) {
             $sourceKeys = EditAreaMasks::sourceKeys($actor->id, $shoot->id, $canonical->id, $signature, $parent?->id, $tool);
             abort_unless(EditAreaMasks::ready($sourceKeys, $options['auto_mask']), 422,

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\API;
 
+use App\Exceptions\PublicApiException;
 use App\Http\Controllers\Controller;
 use App\Services\ListingStudio\StudioCheckoutService;
 use App\Services\ListingStudio\StudioEarlyAccess;
@@ -55,7 +56,7 @@ class ListingStudioPaymentController extends Controller
             return response()->json(['success' => true, 'data' => $callback()])->header('Cache-Control', 'no-store');
         } catch (StudioPaymentException $error) {
             return response()->json(['success' => false, 'code' => $error->errorCode, 'message' => $error->getMessage(), 'data' => $error->data], $error->httpStatus)->header('Cache-Control', 'no-store');
-        } catch (\Illuminate\Database\Eloquent\ModelNotFoundException $error) {
+        } catch (PublicApiException|\Illuminate\Database\Eloquent\ModelNotFoundException $error) {
             throw $error;
         } catch (\Throwable) {
             return response()->json(['success' => false, 'code' => 'awaiting_reconciliation', 'message' => 'Billing could not be confirmed. Keep this checkout and try again later.'], 503)->header('Cache-Control', 'no-store');

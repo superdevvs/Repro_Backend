@@ -186,6 +186,7 @@ class StudioWorkspaceTest extends TestCase
 
     public function test_operation_receipt_correlates_accepted_and_replayed_requests_without_provider_state(): void
     {
+        $this->travelTo(now()->setDate(2027, 1, 2));
         $record = $this->create($this->actor(), 2, 'walkthrough');
         $endpoint = '/api/studio/workspaces/'.$record->id;
         $this->getJson($endpoint)->assertOk()->assertJsonPath('data.operationReceipt', null);
@@ -210,6 +211,7 @@ class StudioWorkspaceTest extends TestCase
 
     public function test_generation_requires_all_video_frames_and_deduplicates_preparation(): void
     {
+        $this->travelTo(now()->setDate(2027, 1, 2));
         $user = $this->actor();
         $record = $this->create($user, 2, 'walkthrough');
         $this->postJson('/api/studio/workspaces/'.$record->id.'/generate')->assertUnprocessable();
@@ -281,6 +283,7 @@ class StudioWorkspaceTest extends TestCase
 
     public function test_a_walkthrough_prepares_and_queues_all_52_selected_photos_from_a_larger_library(): void
     {
+        $this->travelTo(now()->setDate(2027, 1, 2));
         $record = $this->create($this->actor(), 53, 'walkthrough');
         $endpoint = '/api/studio/workspaces/'.$record->id;
         $frames = array_map(fn ($i) => ['mediaId' => 'm'.$i, 'method' => 'crop', 'duration' => 5], range(2, 53));
@@ -314,6 +317,7 @@ class StudioWorkspaceTest extends TestCase
 
     public function test_a_legacy_reel_without_frame_ids_uses_the_full_300_photo_library(): void
     {
+        $this->travelTo(now()->setDate(2027, 1, 2));
         $payload = $this->payload($this->actor(), 300);
         $payload['presetId'] = 'property-reel';
         $payload['config'] = ['duration' => 1500];
@@ -354,6 +358,7 @@ class StudioWorkspaceTest extends TestCase
 
     public function test_six_selected_frames_from_a_52_photo_library_prepare_and_generate(): void
     {
+        $this->travelTo(now()->setDate(2027, 1, 2));
         $user = $this->actor();
         $record = $this->create($user, 52, 'walkthrough');
         $frames = array_map(fn ($i) => ['mediaId' => 'm'.$i, 'method' => 'crop', 'duration' => 5], range(1, 6));
@@ -793,6 +798,7 @@ class StudioWorkspaceTest extends TestCase
 
     public function test_scene_preview_is_private_regenerable_and_only_kept_pixels_reach_video(): void
     {
+        $this->travelTo(now()->setDate(2027, 1, 2));
         $user = $this->actor();
         config(['services.fal.key' => 'fixture-key', 'services.fal.api_key' => 'fixture-key']);
         $record = $this->create($user, 2, 'property-reel');

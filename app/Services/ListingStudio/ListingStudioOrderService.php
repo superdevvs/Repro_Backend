@@ -13,6 +13,7 @@ use App\Models\StudioWorkspace;
 use App\Models\User;
 use App\Services\Studio\HolidayVideo;
 use App\Services\Studio\HolidayWeather;
+use App\Services\StudioVideo\VideoGenerationAccess;
 use App\Support\LockedWrite;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -59,6 +60,7 @@ class ListingStudioOrderService
             if ($quote->consumed_at || ListingStudioOrder::where('quote_id', $quote->id)->exists()) {
                 throw new PublicApiException('This quote already has an order. Open your order history to continue.', 'idempotency_conflict', 409);
             }
+            VideoGenerationAccess::authorizeHoliday($actor ?? $client, $quote->service, $quote->options ?? []);
             $selection = $this->quotes->assertCurrent($quote, $client);
             if ($fundingMethod === 'card' && ! $this->catalog->checkoutAvailable()) {
                 throw new PublicApiException('Card checkout is temporarily unavailable.', 'checkout_unavailable', 503);

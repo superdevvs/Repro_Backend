@@ -389,9 +389,23 @@ class LightboxAiEditApiTest extends TestCase
         Queue::assertPushed(ProcessLightboxAiEdit::class, 2);
     }
 
-    public function test_holiday_motion_starts_once_from_the_finished_private_photo_only_when_requested(): void
+    public function test_holiday_video_beta_leaves_still_photos_available(): void
     {
         $this->travelTo(now()->setDate(2026, 12, 23));
+        Http::preventStrayRequests();
+        $this->correct();
+        foreach (['santa', 'video'] as $flag) {
+            $this->postJson($this->url(), $this->request(['tool' => 'holiday', 'settings' => [$flag => true]]))
+                ->assertForbidden()->assertJsonPath('code', 'studio_video_beta');
+        }
+        $this->assertSame(0, LightboxAiEdit::count());
+        $this->postJson($this->url(), $this->request(['tool' => 'holiday', 'settings' => []]))->assertAccepted();
+        Queue::assertPushed(ProcessLightboxAiEdit::class, 1);
+    }
+
+    public function test_holiday_motion_starts_once_from_the_finished_private_photo_only_when_requested(): void
+    {
+        $this->travelTo(now()->setDate(2027, 1, 2));
         Http::preventStrayRequests();
         $this->correct();
         $url = $this->url();
@@ -436,7 +450,7 @@ class LightboxAiEditApiTest extends TestCase
 
     public function test_holiday_video_respects_edit_ownership_delivery_access_and_private_retention(): void
     {
-        $this->travelTo(now()->setDate(2026, 12, 23));
+        $this->travelTo(now()->setDate(2027, 1, 2));
         Http::preventStrayRequests();
         $this->correct();
         $url = $this->url();

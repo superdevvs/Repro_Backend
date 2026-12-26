@@ -94,6 +94,7 @@ class StudioVideoEditorWorkspaceTest extends TestCase
 
     public function test_generation_is_refused_honestly_until_rendering_ships(): void
     {
+        $this->travelTo(now()->setDate(2027, 1, 2));
         $user = $this->actor();
         $id = $this->postJson('/api/studio/workspaces', $this->payload($user))->assertCreated()->json('data.id');
         $this->postJson("/api/studio/workspaces/{$id}/generate", ['version' => 1])->assertUnprocessable()

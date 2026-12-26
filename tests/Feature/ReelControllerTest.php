@@ -16,6 +16,12 @@ class ReelControllerTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->travelTo(now()->setDate(2027, 1, 2));
+    }
+
     public function test_guest_cannot_submit_reel(): void
     {
         $this->postJson('/api/reels/generate', [])
