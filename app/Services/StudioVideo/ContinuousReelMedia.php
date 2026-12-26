@@ -94,17 +94,13 @@ final class ContinuousReelMedia
             '-af', 'highpass=f=28,loudnorm=I=-19:LRA=9:TP=-2:print_format=none,aresample=48000,apad,atrim=end=30,afade=t=in:d=0.05,afade=t=out:st=29.6:d=0.4',
             '-c:a', 'aac', '-ac', '2', '-b:a', '160k', '-movflags', '+faststart', $dir.'/master.mp4',
             '-map', '0:v:0', '-an', '-vf',
-            "scale=162:288:flags=area,freezedetect=n=0.001:d=2.5,select='gte(scene,0)',metadata=mode=print:file=-",
+            "scale=162:288:flags=area,freezedetect=n=0.001:d=2.5,select='gte(scene,0)',signalstats,metadata=mode=print:file=-",
             '-f', 'null', '-',
         ]);
-        $scores = [];
-        preg_match_all('/lavfi\.scene_score=([0-9.]+)/', $scan->output(), $scores);
-        if (! $scan->successful() || ! is_file($dir.'/master.mp4') || count($scores[1]) < 600) {
+        if (! $scan->successful() || ! is_file($dir.'/master.mp4')) {
             throw new StudioProviderException('The full Reel could not be decoded. The take was held for review.');
         }
-        if (str_contains($scan->output(), 'lavfi.freezedetect.freeze_start') || max($scores[1]) >= 0.60) {
-            throw new StudioProviderException('A possible camera cut or frozen section was detected. Review the route before ordering another take.');
-        }
+        ContinuousReelMotion::check($scan->output());
         $poster = Process::timeout(30)->run([
             ...$ffmpeg, '-ss', '1.5', ...$input, '-frames:v', '1', '-q:v', '2', $dir.'/poster.jpg',
         ]);

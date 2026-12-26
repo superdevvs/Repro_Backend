@@ -73,7 +73,10 @@ class ContinuousReelTest extends TestCase
             $this->assertSame('fake-media-bytes', File::get($dir.'/source.mp4'));
             File::put($dir.'/master.mp4', 'master');
 
-            return Process::result(str_repeat("lavfi.scene_score=0.02\n", 719).'lavfi.scene_score='.($this->cut ? '0.96' : '0.12'));
+            $sample = "lavfi.signalstats.YAVG=110\nlavfi.signalstats.YDIF=5\nlavfi.scene_score=0.02\n";
+            $jump = "lavfi.signalstats.YAVG=113\nlavfi.signalstats.YDIF=34\nlavfi.scene_score=0.17\n";
+
+            return Process::result(str_repeat($sample, 360).($this->cut ? $jump : $sample).str_repeat($sample, 359));
         });
     }
 

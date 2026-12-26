@@ -3,7 +3,8 @@
 ## Release checks
 
 - The catalog advertises `data.creation.continuousReel` independently of the Remotion renderer. Existing Studio access, video beta restrictions, assignment checks and Listing Studio checkout still apply. This path needs both `STUDIO_VIDEOS_ENABLED` and `STUDIO_VIDEOS_GENERATION_ENABLED`. Set `STUDIO_CONTINUOUS_REELS_ENABLED=false` to stop new continuous orders. Existing queue receipts can finish.
-- PHP and the Studio queue worker need the existing fal and OpenAI moderation credentials, GD, FFmpeg and FFprobe. Check `STUDIO_FFMPEG_PATH` and `STUDIO_FFPROBE_PATH` in both processes. FFmpeg must support H.264 decoding, AAC, loudnorm, freezedetect, scene scores and JPEG. Provide free temporary space under `storage/app/private/studio/reel-work`. Use the existing shared private `studio_videos` and `studio_receipts` disks. Refresh the config cache and the Studio workers with the coordinated release. There is no migration.
+- PHP and the Studio queue worker need the existing fal and OpenAI moderation credentials, GD, FFmpeg and FFprobe. Check `STUDIO_FFMPEG_PATH` and `STUDIO_FFPROBE_PATH` in both processes. FFmpeg must support H.264 decoding, AAC, loudnorm, freezedetect, signalstats, scene scores and JPEG. Provide free temporary space under `storage/app/private/studio/reel-work`. Use the existing shared private `studio_videos` and `studio_receipts` disks. Refresh the config cache and the Studio workers with the coordinated release.
+- The continuous Reel generator adds no migration. The combined Studio beta release includes `2026_12_27_010000_create_studio_video_interests.php`. Check its status with `php artisan migrate:status` and include that migration in the coordinated release if pending. Keep the existing beta and offer-delivery controls in place.
 - Install the matching frontend's approved MP4 preview files at `storage/app/private/studio/reel-previews/{templateId}/{sha256}.mp4`. Verify each digest against the release manifest and grant the web process read access. Only Studio readers can request `GET /api/studio/videos/reel-previews/{templateId}/{sha256}`. Preview files are examples only. They never become location or actor inputs to a customer's order.
 
 ## Preview installation
@@ -53,3 +54,17 @@ STUDIO_TEST_CONTINUOUS_ORDERS=/tmp/orders.json php vendor/bin/phpunit tests/Inte
 The worker records a submission marker, then writes a separate receipt before updating SQLite. Retry with the original request ID to resume an accepted job. If the acceptance response is lost, reconcile the provider request before resubmitting. A pending marker without a receipt stops automatic submission. There is no automatic paid repair, model fallback or training job.
 
 The worker checks the vertical H.264 stream, duration and audio, decodes frames, checks abrupt scene changes and extended freezes, normalizes ambient audio and publishes the file only on success. Failed takes follow the existing release or refund flow. The checks detect technical defects and some cuts. Review for identity, anatomy, property fidelity and subtle artifacts before sharing. An intentionally dramatic flash can also trigger review.
+
+## Maintaining the worker checks
+
+The worker scales decoded frames to 162 × 288. `ContinuousReelMotion` checks the FFmpeg scene score and signalstats luma difference and mean on each frame. A score of 0.60 or more, a freeze of at least 2.5 seconds, incomplete telemetry or a decode failure holds the take. For smaller changes it compares each isolated peak to its two neighbors and the local median across five frames on either side. Changes explained almost entirely by a brightness shift are left alone. This preserves the lamp switch in 1071 and the porch light in 1119.
+
+The calibration run used 50 raw and 50 accepted films from the same batch. The check marked 24 suspect frames in 17 raw takes and held none of the 50 accepted films. These are measurements on that batch. Gradual changes, cuts during fast motion, geometry drift or objects appearing can still pass. Sudden flashes or hard pans can be held. Inspect both sides of a flagged frame before deciding on a repair.
+
+Before changing a model or threshold, repeat the cross-repository test and the following offline checks on the combined release. Include both Pool Rules scripts, newly reviewed raw and accepted samples, ordinary room turns, lighting changes and high-motion examples. Compare the held frames with actual playback. Add regression cases for newly identified failure modes.
+
+```sh
+php vendor/bin/phpunit tests/Unit/ContinuousReelMotionTest.php tests/Feature/ContinuousReelTest.php tests/Feature/RepStudioAccessTest.php tests/Feature/StudioVideoBillingTest.php tests/Feature/StudioVideoBetaTest.php tests/Feature/StudioVideoInterestTest.php
+```
+
+When the frontend adds stories, update the allowed IDs, plan-specific IDs, presenter directions and contract counts together. Recheck every manifest digest before switching the frontend. Keep the reader check separate from staging. Neither preview installation nor offline QA should submit a provider order.
