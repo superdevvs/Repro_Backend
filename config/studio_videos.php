@@ -7,6 +7,15 @@ return [
     // Paid clip generation and server rendering. Separate switch: stays off until video pricing exists.
     'generation_enabled' => (bool) env('STUDIO_VIDEOS_GENERATION_ENABLED', false),
 
+    // Consent can be collected now. Switch on delivery only after both benefits are supported.
+    'launch_offer' => [
+        'email_enabled' => (bool) env('STUDIO_VIDEO_OFFER_EMAIL_ENABLED', false),
+        'bonus_grants_ready' => false,
+        'annual_billing_ready' => false,
+        'monthly' => ['starter' => 20, 'pro' => 30, 'studio' => 50],
+        'annual' => 100,
+    ],
+
     // fal models: image-to-video (with optional tail frame) and the image edit that makes reveal frames.
     'clip_model' => env('STUDIO_VIDEOS_CLIP_MODEL', 'fal-ai/kling-video/v2.5-turbo/pro/image-to-video'),
     'frame_model' => env('STUDIO_VIDEOS_FRAME_MODEL', 'fal-ai/nano-banana/edit'),

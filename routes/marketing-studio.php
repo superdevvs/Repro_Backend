@@ -3,6 +3,7 @@
 use App\Http\Controllers\API\MarketingSeasonController;
 use App\Http\Controllers\API\MarketingStudioController;
 use App\Http\Controllers\API\MarketingStudioMediaController;
+use App\Http\Controllers\API\StudioVideoInterestController;
 use App\Http\Middleware\EnsureMarketingStudioAccount;
 use Illuminate\Support\Facades\Route;
 
@@ -17,6 +18,13 @@ Route::get('marketing-studio/media', MarketingStudioMediaController::class)
 
 Route::get('marketing-studio/insights', [MarketingStudioController::class, 'insights'])
     ->middleware(['auth:sanctum', EnsureMarketingStudioAccount::class.':staff', 'throttle:30,1,marketing-insights']);
+
+Route::prefix('marketing-studio/video-interest')->middleware('auth:sanctum')
+    ->controller(StudioVideoInterestController::class)->group(function () {
+        Route::get('/', 'show')->middleware('throttle:90,1,video-interest-read');
+        Route::post('/', 'store')->middleware('throttle:6,1,video-interest-signup');
+        Route::get('insights', 'insights')->middleware([EnsureMarketingStudioAccount::class.':staff', 'throttle:30,1,video-interest-insights']);
+    });
 
 Route::get('marketing-studio/listing-for-photo/{listingShootId}/{listingFileId}', [MarketingStudioController::class, 'listingForPhoto'])
     ->whereNumber('listingShootId')->whereNumber('listingFileId')
