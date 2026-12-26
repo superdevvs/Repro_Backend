@@ -49,6 +49,7 @@ class ReelValidationCreatesNoJobsTest extends TestCase
      */
     public function test_property_10_invalid_reel_requests_create_no_jobs(): void
     {
+        $this->travelTo(now()->setDate(2027, 1, 2));
         Queue::fake();
 
         $admin = User::factory()->admin()->create();

@@ -33,6 +33,7 @@ class StudioVideoBillingTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        $this->travelTo(now()->setDate(2027, 1, 2));
         $this->setUpStudioVideos();
         config(['studio.client_access_enabled' => true, 'listing-studio.paid_enabled' => true, 'listing-studio.paid_services.video' => true,
             'listing-studio.video_pricing' => ['name' => 'Listing video', 'base_cents' => 1900, 'extra_version_cents' => 900, 'ai_clip_cents' => 300]]);
@@ -171,6 +172,12 @@ class StudioVideoBillingTest extends TestCase
         Queue::assertNotPushed(ProcessStudioVideo::class);
         $order = ListingStudioOrder::firstOrFail();
         $this->assertSame(['card', 'pending', 'awaiting_funding'], [$order->funding_method, $order->funding_status, $order->item->status]);
+
+        // A pre-existing unfunded order must respect the same beta when opened from order history.
+        $this->travelTo(now()->setDate(2026, 12, 26), function () use ($order) {
+            $this->postJson("/api/listing-studio/client/orders/{$order->id}/checkout", [],
+                ['Idempotency-Key' => (string) Str::uuid()])->assertForbidden()->assertJsonPath('code', 'studio_video_beta');
+        });
 
         // The job itself refuses to run while payment is outstanding.
         $this->runJob($id);

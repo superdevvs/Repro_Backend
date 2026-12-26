@@ -110,6 +110,7 @@ use App\Http\Controllers\PhotographerAvailabilityController;
 use App\Http\Controllers\PhotographerEquipmentController;
 use App\Http\Controllers\PhotographerShootController;
 use App\Http\Controllers\StripePaymentController;
+use App\Http\Middleware\EnsureStudioVideoGeneration;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
@@ -1127,7 +1128,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // fal.ai AI Listing Video endpoints
     Route::prefix('listing-videos')->middleware('role:admin,superadmin,editing_manager,editor')->group(function () {
-        Route::post('/generate', [ListingVideoController::class, 'generate']);
+        Route::post('/generate', [ListingVideoController::class, 'generate'])->middleware(EnsureStudioVideoGeneration::class);
         Route::get('/jobs', [ListingVideoController::class, 'index']);
         Route::get('/jobs/{job}', [ListingVideoController::class, 'show']);
         Route::post('/jobs/{job}/cancel', [ListingVideoController::class, 'cancel']);
@@ -1135,7 +1136,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // fal.ai AI Reel Generator endpoints
     Route::prefix('reels')->middleware('role:admin,superadmin,editing_manager,editor')->group(function () {
-        Route::post('/generate', [ReelController::class, 'generate']);
+        Route::post('/generate', [ReelController::class, 'generate'])->middleware(EnsureStudioVideoGeneration::class);
         Route::get('/jobs', [ReelController::class, 'index']);
         Route::get('/jobs/{job}', [ReelController::class, 'show']);
         Route::post('/jobs/{job}/cancel', [ReelController::class, 'cancel']);
@@ -1187,7 +1188,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/{workspace}/furniture-analysis', [$controller, 'furnitureAnalysis'])->middleware('throttle:30,1');
         Route::post('/{workspace}/cancel', [$controller, 'cancel']);
         Route::get('/{workspace}/video-price', [$controller, 'videoPrice']);
-        Route::post('/{workspace}/video-checkout', [$controller, 'videoCheckout'])->middleware('throttle:20,1');
+        Route::post('/{workspace}/video-checkout', [$controller, 'videoCheckout'])->middleware([EnsureStudioVideoGeneration::class, 'throttle:20,1']);
         Route::post('/{workspace}/video-scenes', [$controller, 'videoScenes'])->middleware('throttle:20,1');
     });
 
@@ -1255,11 +1256,11 @@ Route::middleware('auth:sanctum')->group(function () {
 
         // Video generation - editing roles
         Route::middleware('role:admin,superadmin,editing_manager')->group(function () {
-            Route::post('/generate', [HiggsFieldController::class, 'submitVideoGeneration']);
+            Route::post('/generate', [HiggsFieldController::class, 'submitVideoGeneration'])->middleware(EnsureStudioVideoGeneration::class);
             Route::get('/jobs', [HiggsFieldController::class, 'listJobs']);
             Route::get('/jobs/{jobId}', [HiggsFieldController::class, 'getJobStatus']);
-            Route::post('/jobs/{jobId}/select-variants', [HiggsFieldController::class, 'selectVariants']);
-            Route::post('/jobs/{jobId}/regenerate-variants', [HiggsFieldController::class, 'regenerateVariants']);
+            Route::post('/jobs/{jobId}/select-variants', [HiggsFieldController::class, 'selectVariants'])->middleware(EnsureStudioVideoGeneration::class);
+            Route::post('/jobs/{jobId}/regenerate-variants', [HiggsFieldController::class, 'regenerateVariants'])->middleware(EnsureStudioVideoGeneration::class);
             Route::post('/jobs/{jobId}/cancel', [HiggsFieldController::class, 'cancelJob']);
         });
     });

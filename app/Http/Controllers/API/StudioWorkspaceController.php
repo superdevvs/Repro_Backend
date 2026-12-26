@@ -16,6 +16,7 @@ use App\Services\Studio\WorkspaceProcessor;
 use App\Services\Studio\WorkspaceSceneTreatments;
 use App\Services\Studio\WorkspaceVideoAudio;
 use App\Services\Studio\WorkspaceVideoOptions;
+use App\Services\StudioVideo\VideoGenerationAccess;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -529,6 +530,9 @@ class StudioWorkspaceController extends StudioController
     private function start(Request $request, string $workspace, string $type): JsonResponse
     {
         $record = $this->find($request, $workspace);
+        if ($record->isVideo()) {
+            VideoGenerationAccess::authorize($request->user());
+        }
         $this->mediaService->authorize($record->media, $request->user(), $record->team_id);
         // Check the history budget before any provider work can be accepted.
         app(\App\Services\Studio\WorkspaceReadAccess::class)->retainedSources($record);
@@ -659,6 +663,10 @@ class StudioWorkspaceController extends StudioController
         $reserve = function () use ($request, $record, $type, $payload, $key, $originalTargets, $originalSources, &$dispatch): StudioWorkspace {
             $dispatch = false;
             $record = StudioWorkspace::lockForUpdate()->findOrFail($record->id);
+            // A draft may have switched from a photo preset while the request was being checked.
+            if ($record->isVideo()) {
+                VideoGenerationAccess::authorize($request->user());
+            }
             $old = $record->operation ?? [];
             $same = ($old['key'] ?? null) === $key && ($old['type'] ?? null) === $type;
             if (($old['key'] ?? null) === $key && ($type === 'extend' || ($old['type'] ?? '') === 'extend' || $originalTargets || ! empty($old['originalSources']))) {

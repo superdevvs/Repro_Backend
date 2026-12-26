@@ -63,6 +63,7 @@ class StudioExistingEndpointContractIntegrationTest extends TestCase
 
     public function test_existing_endpoint_authentication_and_validation_shapes_remain_intact(): void
     {
+        $this->travelTo(now()->setDate(2027, 1, 2));
         $this->getJson('/api/autoenhance/jobs')->assertUnauthorized();
         $this->getJson('/api/listing-videos/jobs')->assertUnauthorized();
         $this->getJson('/api/reels/jobs')->assertUnauthorized();

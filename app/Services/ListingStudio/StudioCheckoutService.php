@@ -9,6 +9,7 @@ use App\Models\ListingStudioSubscription;
 use App\Models\StudioWorkspace;
 use App\Models\User;
 use App\Services\MarketingStudio\MarketingStudioAccess;
+use App\Services\StudioVideo\VideoGenerationAccess;
 use App\Support\LockedWrite;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -32,6 +33,12 @@ class StudioCheckoutService
 
                 return ['orderId' => $order->id, 'status' => $order->funding_status, 'url' => null, 'expiresAt' => null,
                     'order' => app(ListingStudioOrderService::class)->present($order), 'nextAction' => ['type' => $next]];
+            }
+            // The generic order endpoint can also start payment for an existing, unfunded video.
+            if ($order->kind === 'video') {
+                VideoGenerationAccess::authorize($client);
+            } elseif ($order->service === 'holiday') {
+                VideoGenerationAccess::authorizeHoliday($client, $order->service, $order->item?->options ?? []);
             }
             $this->enabled();
             if (! app(ListingStudioCatalogService::class)->available($order->kind, $order->service)) {
