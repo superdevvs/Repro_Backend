@@ -3,6 +3,7 @@
 namespace App\Services\MarketingStudio;
 
 use App\Jobs\SendStudioVideoOffer;
+use App\Models\Message;
 use App\Models\StudioVideoInterest as Interest;
 use App\Models\User;
 use App\Services\Crm\Email\CrmSuppression;
@@ -13,7 +14,7 @@ use Illuminate\Support\Facades\DB;
 
 final class VideoInterestOffer
 {
-    private const SOURCE = 'STUDIO_VIDEO_LAUNCH_OFFER';
+    public const SOURCE = 'STUDIO_VIDEO_LAUNCH_OFFER';
 
     public function enabled(): bool
     {
@@ -61,18 +62,13 @@ final class VideoInterestOffer
             return;
         }
 
-        $user = User::find($row->user_id);
-        $suppression = app(CrmSuppression::class);
-        if (! $user || ! $user->isAccountEligibleForAuthentication()
-            || ! hash_equals($row->email_fingerprint, Interest::fingerprint($user))
-            || ! filter_var($user->email, FILTER_VALIDATE_EMAIL)
-            || app(EmailHealthService::class)->automatedSendBlockedReason($user, self::SOURCE)
-            || $suppression->isSuppressed($user->email)) {
+        $user = $this->recipient($row);
+        if (! $user) {
             $this->finish($id, 'skipped');
             return;
         }
 
-        $copy = $this->presentation($suppression->url($user->email));
+        $copy = $this->presentation(app(CrmSuppression::class)->url($user->email));
         $monthly = collect($copy['monthly'])->map(fn ($percent, $name) => $name.' +'.$percent.'%')->implode(', ');
         $message = app(MessagingService::class)->sendEmail([
             'to' => $user->email,
@@ -88,6 +84,41 @@ final class VideoInterestOffer
             'metadata' => ['studio_video_interest_id' => $id],
         ]);
         $this->finish($id, Interest::status('queued', $message->status), $message->id);
+    }
+
+    // A scheduled message can outlive the campaign settings or the recipient's consent.
+    public function mayDispatchStored(Message $message): bool
+    {
+        if (! $this->enabled() || $message->send_source !== self::SOURCE
+            || $message->status !== 'SCHEDULED' || $message->direction !== 'OUTBOUND'
+            || $message->cc_addresses_json || $message->bcc_addresses_json) {
+            return false;
+        }
+
+        $row = Interest::where('campaign', Interest::CAMPAIGN)
+            ->where('message_id', $message->id)->where('user_id', $message->related_account_id)
+            ->where('email_status', 'queued')->whereNotNull('submitted_at')->first();
+        if (! $row || $row->id !== ($message->metadata['studio_video_interest_id'] ?? null)) {
+            return false;
+        }
+
+        $user = $this->recipient($row);
+
+        return $user && strcasecmp(trim($user->email), trim((string) $message->to_address)) === 0;
+    }
+
+    private function recipient(Interest $row): ?User
+    {
+        $user = User::find($row->user_id);
+        if (! $user || ! $user->isAccountEligibleForAuthentication()
+            || ! hash_equals($row->email_fingerprint, Interest::fingerprint($user))
+            || ! filter_var($user->email, FILTER_VALIDATE_EMAIL)
+            || app(EmailHealthService::class)->automatedSendBlockedReason($user, self::SOURCE)
+            || app(CrmSuppression::class)->isSuppressed($user->email)) {
+            return null;
+        }
+
+        return $user;
     }
 
     public function failed(int $id): void

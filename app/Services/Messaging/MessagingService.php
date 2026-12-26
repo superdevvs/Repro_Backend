@@ -17,6 +17,7 @@ use App\Models\MessageThread;
 use App\Models\SmsNumber;
 use App\Models\Shoot;
 use App\Models\User;
+use App\Services\MarketingStudio\VideoInterestOffer;
 use App\Services\Messaging\Contracts\EmailProviderInterface;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
@@ -1274,6 +1275,13 @@ class MessagingService
         }
 
         if ($this->deferClientNotification($message)) {
+            return $message->refresh();
+        }
+
+        if ($message->send_source === VideoInterestOffer::SOURCE
+            && ! app(VideoInterestOffer::class)->mayDispatchStored($message)) {
+            $message->forceFill(['status' => 'CANCELLED', 'error_message' => 'Studio offer delivery is no longer authorized.'])->save();
+
             return $message->refresh();
         }
 
