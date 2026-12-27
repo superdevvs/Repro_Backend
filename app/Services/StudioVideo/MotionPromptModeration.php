@@ -20,9 +20,12 @@ class MotionPromptModeration
     {
         $prompts = [];
         if (isset($workspace->config['timeline']['continuousReel'])) {
-            // Moderate the exact context fal will see, including host, plan and user direction, in one call.
+            // Check both stages before the first paid submission.
             $take = array_values(ContinuousReel::plan($workspace))[0];
             $prompts[$take['prompt']] = 'the Reel';
+            if (isset($take['returnPrompt'])) {
+                $prompts[$take['returnPrompt']] = 'the loop ending';
+            }
         } else {
             foreach ($workspace->config['timeline']['variants'] ?? [] as $v => $variant) {
                 foreach (array_values($variant['clips'] ?? []) as $c => $clip) {

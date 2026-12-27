@@ -10,14 +10,22 @@ use Illuminate\Validation\ValidationException;
 use Symfony\Component\Process\ExecutableFinder;
 
 /**
- * The customer edits timed scenes. fal receives ONE camera path and the ordered
- * photographs for that path. Captions never get baked into the reusable master.
+ * One editable camera path and one clean master. Loops reserve five seconds
+ * for a return anchored to the first and last frames of the listing take.
  */
 final class ContinuousReel
 {
     public const MODEL = 'meta/muse-video-2/reference-to-video';
 
     public const SECONDS = 30;
+
+    public const RETURN_MODEL = 'fal-ai/kling-video/o1/standard/image-to-video';
+
+    public const RETURN_SECONDS = 5;
+
+    public const BODY_SECONDS = self::SECONDS - self::RETURN_SECONDS;
+
+    public const LOOP_TEMPLATES = [1003, 1004, 1005, 1009, 1015, 1016, 1026, 1035, 1050, 1176];
 
     public const PLAN_TEMPLATES = [
         1105, 1109, 1110, 1111, 1112, 1114, 1115, 1116, 1117,
@@ -84,6 +92,17 @@ final class ContinuousReel
         if (! in_array($count, [6, 8], true) || ! array_is_list($beats) || count($variant['clips']) !== $count) {
             self::reject('This story needs six or eight timed scenes and a reference photo for each scene.');
         }
+        $loop = $input['loop'] ?? false;
+        $clean = $input['hideCaptions'] ?? false;
+        if (! is_bool($loop) || ! is_bool($clean) || ($clean && ! $loop)) {
+            self::reject('Select the captioned or clean edition of a loop.');
+        }
+        if ($loop && (! in_array($id, self::LOOP_TEMPLATES, true) || $count !== 8
+            || (float) $variant['clips'][0]['duration'] !== 4.0
+            || (float) $variant['clips'][7]['duration'] !== (float) self::RETURN_SECONDS
+            || $variant['clips'][0]['mediaId'] !== $variant['clips'][7]['mediaId'])) {
+            self::reject('Use a loop template with a four-second opening and a five-second return to the same photo.');
+        }
         $presenter = $variant['clips'][0]['effect']['presenter'] ?? null;
         $result = [];
         $milliseconds = 0;
@@ -109,6 +128,8 @@ final class ContinuousReel
         }
 
         return ['templateId' => $id, 'title' => trim($title), 'beats' => $result]
+            + ($loop ? ['loop' => true] : [])
+            + ($clean ? ['hideCaptions' => true] : [])
             + (trim($direction) === '' ? [] : ['direction' => trim($direction)])
             + ($plan ? ['floorplanMediaId' => $plan] : []);
     }
@@ -155,7 +176,7 @@ final class ContinuousReel
         return ['fingerprint' => $key, 'reuse' => ClipPlanner::hasClip($workspace, $key)];
     }
 
-    /** One spec means one priced AI clip, one receipt and a single signed 30s source. */
+    /** Both stages of a loop belong to the same priced master. */
     public static function plan(StudioWorkspace $workspace): array
     {
         $timeline = $workspace->config['timeline'];
@@ -164,12 +185,13 @@ final class ContinuousReel
         $presenter = $clips[0]['effect']['presenter'] ?? null;
         $portrait = $presenter['assetId'] ?? null;
         $story = $timeline['continuousReel'];
+        $loop = $story['loop'] ?? false;
         $floorplan = isset($story['floorplanMediaId']) ? (int) substr($story['floorplanMediaId'], 5) : null;
         $direction = $story['direction'] ?? '';
         $lines = [
             'One continuous vertical live-action take. One home, one camera.',
             'The actual photos override story details. Match real materials and colors. Never invent rooms, amenities or views.',
-            $presenter ? VideoPresenter::continuousDirection($presenter) : 'Let the camera guide us. Keep all people and animals out unless the scene explicitly calls for one.',
+            $presenter ? VideoPresenter::continuousDirection($presenter, $loop) : 'Let the camera guide us. Keep all people and animals out unless the scene explicitly calls for one.',
             $floorplan
                 ? 'Keep the actual room dimensions, openings, stairs and furniture aligned in every view.'
                 : 'Follow the photos through real openings. Match layout, scale, furnishings and light except scripted changes. Never cross walls.',
@@ -177,9 +199,12 @@ final class ContinuousReel
         if ($direction !== '') {
             $lines[] = $direction;
         }
+        if ($loop) {
+            $lines[] = 'Start on the first reference, with the subject clearly framed. Return near this position by second 25. Leave the final camera move for the following shot.';
+        }
         $ids = $identities = $route = [];
         $at = 0;
-        foreach ($clips as $clip) {
+        foreach ($clips as $index => $clip) {
             $mediaId = $clip['mediaId'];
             if (! isset($ids[$mediaId])) {
                 $ids[$mediaId] = count($ids) + ($portrait ? 2 : 1);
@@ -187,6 +212,12 @@ final class ContinuousReel
             }
             $end = round($at + $clip['duration'], 3);
             $route[] = [$ids[$mediaId], $end, trim($clip['effect']['prompt'])];
+            if ($loop && $index === 7) {
+                $returnPrompt = 'One continuous five-second live action shot starting exactly at @Image1. '
+                    .trim($clip['effect']['prompt'])
+                    .' Move physically and settle into the exact opening composition of @Image2. Preserve subject, materials, scale and lighting. No cuts, morphing, crossfades, captions or logos.';
+                break;
+            }
             $lines[] = "{$at}–{$end}s @Image{$ids[$mediaId]} ".trim($clip['effect']['prompt']);
             $at = $end;
         }
@@ -201,12 +232,14 @@ final class ContinuousReel
         $fingerprint = hash('sha256', json_encode([
             self::MODEL, self::SECONDS, '9:16', '720p', $timeline['continuousReel']['templateId'],
             $identities, $presenter, $route, $direction, $floorplan,
+            ...($loop ? [self::RETURN_MODEL, self::BODY_SECONDS, self::RETURN_SECONDS] : []),
         ], JSON_THROW_ON_ERROR));
 
         return [$fingerprint => [
             'fingerprint' => $fingerprint, 'clipIds' => [$clips[0]['id']], 'format' => 'portrait',
             'start' => ['mediaId' => $clips[0]['mediaId']], 'end' => null, 'effect' => null,
             'model' => self::MODEL, 'prompt' => $prompt, 'references' => array_keys($ids), 'portrait' => $portrait, 'floorplan' => $floorplan,
+            ...($loop ? ['loop' => true, 'returnPrompt' => $returnPrompt] : []),
         ]];
     }
 

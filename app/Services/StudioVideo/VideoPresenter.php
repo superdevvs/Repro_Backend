@@ -136,13 +136,17 @@ final class VideoPresenter
     }
 
     /** Muse receives a portrait only by consent. Sample homes, sample actors and cover art never travel with an order. */
-    public static function continuousDirection(array $presenter): string
+    public static function continuousDirection(array $presenter, bool $loop = false): string
     {
         $subject = match ($presenter['mode']) {
             'portrait' => 'One adult presenter. Use @Image1 for identity only. Match hair, skin, facial proportions and age. Ignore the portrait background.',
             'character' => match ($presenter['character']) {
-                3 => 'Milo, one honey-gold retriever in a dark teal collar. Moving fur, alert ears, grounded paws.',
-                4 => 'One curious ginger tabby with fine whiskers, amber eyes and a single gently curling striped tail.',
+                3 => $loop ? 'Milo, one honey-gold retriever in a dark leather collar with one brass tag. He keeps the yellow tennis ball in his mouth.'
+                    : 'Milo, one honey-gold retriever in a dark teal collar. Moving fur, alert ears, grounded paws.',
+                4 => $loop ? 'One green-eyed silver tabby with dark stripes, fine whiskers and a single gently curling tail.'
+                    : 'One curious ginger tabby with fine whiskers, amber eyes and a single gently curling striped tail.',
+                9 => $loop ? 'One astronaut in a white pressure suit with a sealed reflective gold visor and a compact life-support pack.'
+                    : self::CAST[9].'. Natural physical presence, consistent costume, realistic skin and hair.',
                 5 => 'Gus, one friendly living pet crocodile. Weathered matte olive-grey scutes, pale textured lower jaw, blinking amber eyes, breathing flanks and one tapered tail. Real weight, four planted feet, mouth relaxed, no accessories or artificial gloss. In water the tail propels him with a side-to-side wave, leaving a V-shaped wake.',
                 7 => 'One silver-haired, bearded Zeus. Hold the original dark sky and outfit until the finger snap. Only after the snap may lightning travel through his hand and illuminate the scene.',
                 49 => 'One real penguin with close black and white feathers, balanced weight and alternating webbed feet.',

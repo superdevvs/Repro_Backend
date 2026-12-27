@@ -7,10 +7,12 @@ use App\Http\Controllers\Controller;
 use App\Services\MarketingStudio\StudioInsights;
 use App\Services\MarketingStudio\StudioProjects;
 use App\Services\SocialStudio\SocialMedia;
+use App\Services\StudioVideo\ContinuousReel;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 
 final class MarketingStudioController extends Controller
 {
@@ -72,7 +74,7 @@ final class MarketingStudioController extends Controller
             'version' => 'sometimes|integer|min:0|max:2147483646',
             'format' => 'required|'.self::FORMAT,
             'brief' => 'required|string|max:2000',
-            'context' => 'sometimes|array:assets,format,address,details,price,title,description,ink,copy,edition,singlePage,pageCount,outline,direction,listing,current,hook,closing,score,seconds,continuousReel',
+            'context' => 'sometimes|array:assets,format,address,details,price,title,description,ink,copy,edition,singlePage,pageCount,outline,direction,listing,current,hook,closing,score,seconds,continuousReel,loopTemplateId',
         ]);
         $data['request_id'] ??= (string) Str::uuid();
         $data['context'] ??= [];
@@ -90,6 +92,11 @@ final class MarketingStudioController extends Controller
             'singlePage' => 'sometimes|boolean',
             'pageCount' => 'sometimes|integer|min:1|max:20',
             'continuousReel' => 'sometimes|boolean',
+            'loopTemplateId' => [
+                'sometimes', 'integer', Rule::in(ContinuousReel::LOOP_TEMPLATES),
+                Rule::prohibitedIf($data['format'] !== 'reel' || ($data['context']['continuousReel'] ?? false) !== true
+                    || ($data['context']['seconds'] ?? null) !== 30 || empty($data['context']['assets'])),
+            ],
         ])->validate();
         $context = json_encode($data['context'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         $input = $context.' '.$data['brief'];

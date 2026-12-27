@@ -5,6 +5,7 @@ namespace App\Services\StudioVideo;
 use App\Exceptions\StudioProviderException;
 use App\Models\StudioWorkspace;
 use App\Services\Studio\WorkspaceProviderState;
+use Closure;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
@@ -19,31 +20,66 @@ final class ContinuousReelMedia
 
     public function receive(StudioWorkspace $workspace, WorkspaceProviderState $state, string $fingerprint, string $url): void
     {
-        if (! preg_match('~^https://(?:[a-z0-9-]+\.)*fal\.media/~iD', $url)) {
-            throw new StudioProviderException('The video service returned an unexpected delivery address.');
+        $this->withSources($url, null, function (string $dir) use ($workspace, $state, $fingerprint): void {
+            $this->finish($dir);
+            $this->publish($dir, $workspace, $state, $fingerprint);
+        });
+    }
+
+    /** @return array{0:string,1:string} Original first and last frames as JPEG bytes. */
+    public function loopFrames(string $url): array
+    {
+        return $this->withSources($url, null, fn (string $dir) => ContinuousReelLoopMedia::frames($dir));
+    }
+
+    public function receiveLoop(StudioWorkspace $workspace, WorkspaceProviderState $state, string $fingerprint, string $url, string $endingUrl): void
+    {
+        $this->withSources($url, $endingUrl, function (string $dir) use ($workspace, $state, $fingerprint): void {
+            ContinuousReelLoopMedia::finish($dir);
+            $this->publish($dir, $workspace, $state, $fingerprint);
+        });
+    }
+
+    private function withSources(string $url, ?string $endingUrl, Closure $process): mixed
+    {
+        $sources = ['source.mp4' => $url];
+        if ($endingUrl !== null) {
+            $sources['ending.mp4'] = $endingUrl;
+        }
+        foreach ($sources as $address) {
+            if (! preg_match('~^https://(?:[a-z0-9-]+\.)*fal\.media/~iD', $address)) {
+                throw new StudioProviderException('The video service returned an unexpected delivery address.');
+            }
         }
         $dir = storage_path('app/private/studio/reel-work/'.Str::uuid());
         File::ensureDirectoryExists($dir, 0700);
         try {
-            $this->download($url, $dir.'/source.mp4');
-            $this->finish($dir);
-            $state->assertActive();
-            $disk = ContinuousReelFiles::disk();
-            $path = ClipPlanner::clipPath($workspace, $fingerprint);
-            $poster = ClipPlanner::framePath($workspace, $fingerprint);
-            $staging = $path.'.'.Str::uuid().'.tmp';
-            try {
-                // The clip is also the render. Publish its cache key only after every check passes.
-                if (! $disk->put($poster, File::get($dir.'/poster.jpg'), 'private')
-                    || ! $disk->put($staging, fopen($dir.'/master.mp4', 'rb'), 'private')
-                    || ! $disk->move($staging, $path)) {
-                    throw new RuntimeException('Could not save the finished Reel.');
-                }
-            } finally {
-                $disk->delete($staging);
+            foreach ($sources as $file => $address) {
+                $this->download($address, $dir.'/'.$file);
             }
+
+            return $process($dir);
         } finally {
             File::deleteDirectory($dir);
+        }
+    }
+
+    private function publish(string $dir, StudioWorkspace $workspace, WorkspaceProviderState $state, string $fingerprint): void
+    {
+        $state->assertActive();
+        $disk = ContinuousReelFiles::disk();
+        $path = ClipPlanner::clipPath($workspace, $fingerprint);
+        $poster = ClipPlanner::framePath($workspace, $fingerprint);
+        $staging = $path.'.'.Str::uuid().'.tmp';
+        try {
+            // The clip is also the render. Publish its cache key only after every check passes.
+            if (! $disk->put($poster, File::get($dir.'/poster.jpg'), 'private')
+                || ! $disk->put($staging, fopen($dir.'/master.mp4', 'rb'), 'private')
+                || ! $disk->move($staging, $path)) {
+                throw new RuntimeException('Could not save the finished Reel.');
+            }
+        } finally {
+            $disk->delete($staging);
         }
     }
 

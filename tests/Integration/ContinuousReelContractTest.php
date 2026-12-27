@@ -48,11 +48,16 @@ class ContinuousReelContractTest extends TestCase
         $orders = json_decode(file_get_contents($file), true, flags: JSON_THROW_ON_ERROR);
         $this->assertCount(201, $orders);
         $this->assertCount(19, ContinuousReel::PLAN_TEMPLATES);
-        $ids = $pool = [];
+        $ids = $pool = $loops = [];
         foreach ($orders as $input) {
             $id = $input['continuousReel']['templateId'];
             $ids[] = $id;
-            if (($id >= 1089 && $id <= 1098) || $id >= 1126) {
+            $loop = $input['continuousReel']['loop'] ?? false;
+            if ($loop) {
+                $loops[] = $id;
+                $this->assertCount(8, $input['continuousReel']['beats']);
+                $this->assertSame($input['variants'][0]['clips'][0]['mediaId'], $input['variants'][0]['clips'][7]['mediaId']);
+            } elseif (($id >= 1089 && $id <= 1098) || $id >= 1126) {
                 $this->assertCount(6, $input['continuousReel']['beats'], "Six scenes for {$id}");
             }
             $expectedPlan = in_array($id, ContinuousReel::PLAN_TEMPLATES, true);
@@ -83,12 +88,19 @@ class ContinuousReelContractTest extends TestCase
             $this->assertSame([$input['variants'][0]['clips'][0]['id']], $spec['clipIds']);
             $this->assertLessThanOrEqual(32000, mb_strlen($spec['prompt']));
             $this->assertStringContainsString($input['continuousReel']['direction'], $spec['prompt']);
-            foreach ($input['variants'][0]['clips'] as $clip) {
-                $this->assertStringContainsString($clip['effect']['prompt'], $spec['prompt']);
+            $this->assertSame($loop, isset($spec['returnPrompt']));
+            if ($loop) {
+                $this->assertStringContainsString('–25s @Image', $spec['prompt']);
+                $this->assertStringNotContainsString('–30s @Image', $spec['prompt']);
+                $this->assertStringContainsString('@Image2', $spec['returnPrompt']);
+            }
+            foreach ($input['variants'][0]['clips'] as $index => $clip) {
+                $this->assertStringContainsString($clip['effect']['prompt'], $spec[$loop && $index === 7 ? 'returnPrompt' : 'prompt']);
             }
         }
         $this->assertEqualsCanonicalizing([...range(1001, 1200), 1005], $ids);
         $this->assertCount(2, array_unique($pool));
+        $this->assertEqualsCanonicalizing(ContinuousReel::LOOP_TEMPLATES, $loops);
         Queue::assertNothingPushed();
         Http::assertNothingSent();
     }
