@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Services\SocialStudio\SocialDesigns;
 use App\Services\SocialStudio\SocialMedia;
 use App\Services\SocialStudio\SocialPosts;
+use App\Services\SocialStudio\SocialTemplateLikes;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
@@ -44,6 +45,18 @@ final class SocialStudioController extends Controller
     private function page(Request $request): int
     {
         return (int) ($request->validate(['page' => 'sometimes|integer|min:1|max:10000'])['page'] ?? 1);
+    }
+
+    public function likes(Request $request, SocialTemplateLikes $likes): JsonResponse
+    {
+        return $this->result((object) $likes->counts($request->user()->id));
+    }
+
+    public function setLike(Request $request, SocialTemplateLikes $likes, string $templateId): JsonResponse
+    {
+        $input = $this->payload($request, ['liked' => 'required|boolean:strict']);
+
+        return $this->result($likes->set($request->user()->id, $templateId, $input['liked']));
     }
 
     public function listings(Request $request): JsonResponse
