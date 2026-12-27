@@ -17,6 +17,7 @@ use App\Services\Messaging\UnreadCountService;
 use App\Services\Schedule\ScheduleDateScopeService;
 use App\Services\Schedule\ScheduleInstantResolver;
 use App\Services\Shoots\ShootEditingAssignmentService;
+use App\Services\StudioVideo\VideoNotifications;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -172,6 +173,16 @@ class DashboardController extends Controller
                 'pending_cancellations' => $pendingCancellations->values()->all(), // Pending cancellation requests
             ];
         });
+
+        if (! $request->attributes->get('is_impersonating') && ! $request->hasHeader('X-Impersonate-User-Id')) {
+            // Private Studio results must not enter the cached general activity feed.
+            $alerts = app(VideoNotifications::class)->notifications($user, 20);
+            if ($alerts->isNotEmpty()) {
+                $data['activity_log'] = $alerts->concat($data['activity_log'])
+                    ->sortByDesc(fn ($item) => strtotime((string) ($item['timestamp'] ?? '')) ?: 0)
+                    ->take(20)->values()->all();
+            }
+        }
 
         return response()->json([
             'data' => $data,
@@ -1091,6 +1102,8 @@ class DashboardController extends Controller
             }
             // Recheck support visibility on every request, including permission revocation.
             $activityLogs = $activityLogs->concat(app(\App\Services\SupportTicketService::class)->notifications($user, self::NOTIFICATION_FEED_LIMIT))
+                ->concat($isImpersonating || $request->hasHeader('X-Impersonate-User-Id')
+                    ? [] : app(VideoNotifications::class)->notifications($user, self::NOTIFICATION_FEED_LIMIT))
                 ->concat(app(\App\Services\Voice\VoiceVoicemailService::class)->notifications($user, self::NOTIFICATION_FEED_LIMIT))
                 ->concat(app(\App\Services\Copilot\CopilotWatches::class)->notifications($user, self::NOTIFICATION_FEED_LIMIT))
                 ->sortByDesc(fn (array $item) => strtotime((string) ($item['timestamp'] ?? '')) ?: 0)->take(self::NOTIFICATION_FEED_LIMIT)->values();

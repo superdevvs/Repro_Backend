@@ -11,13 +11,14 @@ class StudioWorkspace extends Model
 
     protected $guarded = [];
 
-    protected $hidden = ['access_media'];
+    protected $hidden = ['access_media', 'video_notification'];
 
     protected $casts = [
         'shoot_id' => 'integer', 'shoot_service_ids' => 'array', 'shoot_service_item_ids' => 'array',
         'media' => 'array', 'access_media' => 'array', 'config' => 'array', 'outputs' => 'array',
         'prepared_frames' => 'array', 'operation' => 'array', 'history' => 'array', 'scene_treatments' => 'array',
         'version' => 'integer', 'progress' => 'integer', 'team_id' => 'integer', 'created_by' => 'integer',
+        'video_notification' => 'array',
     ];
 
     public function listingStudioTrial(): \Illuminate\Database\Eloquent\Relations\BelongsTo
@@ -106,12 +107,14 @@ class StudioWorkspace extends Model
                 'completedMediaIds' => $this->operation['completed'] ?? [],
             ] : null,
             'error' => $this->error, 'version' => $this->version,
+            'videoNotificationEnabled' => \App\Services\StudioVideo\VideoNotifications::preference($this),
             // Correlate uncertain client submissions without exposing provider checkpoints.
             'operationReceipt' => ! empty($this->operation['id']) ? [
                 'id' => $this->operation['id'],
                 'type' => $this->operation['type'] ?? null,
                 'requestId' => $this->operation['key'] ?? null,
                 'startedAt' => $this->operation['startedAt'] ?? null,
+                ...($this->preset_id === 'video-editor' ? ['attempt' => $this->operation['attempt'] ?? 1] : []),
             ] : null,
             'outputs' => array_map(fn ($output) => \Illuminate\Support\Arr::except($output, ['reelJobId', 'vsai']), $this->outputs ?? []), 'preparedFrames' => $this->prepared_frames ?? [],
             'history' => array_map(fn ($event) => \Illuminate\Support\Arr::except($event, ['reelJobId']), $this->history ?? []),

@@ -20,7 +20,7 @@ class EnsureStudioClientAccess
         StudioWorkspaceSourceController::class => ['searchShoots', 'shootMedia', 'filePreview', 'upload', 'uploadPreview', 'resolve'],
         StudioWorkspaceController::class => [
             'index', 'store', 'show', 'update', 'download', 'cancel', 'generate',
-            'videoPrice', 'videoCheckout', 'videoScenes', 'uploadAudio', 'audioLibrary', 'previewAudio', 'deleteAudio',
+            'videoPrice', 'videoCheckout', 'videoScenes', 'videoNotification', 'uploadAudio', 'audioLibrary', 'previewAudio', 'deleteAudio',
         ],
     ];
 

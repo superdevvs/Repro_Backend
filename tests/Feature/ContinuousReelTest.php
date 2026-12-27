@@ -131,6 +131,31 @@ class ContinuousReelTest extends TestCase
         return $user;
     }
 
+    #[TestWith(['superadmin'])]
+    #[TestWith(['editing_manager'])]
+    public function test_staff_can_request_an_in_app_alert_for_the_exact_continuous_reel(string $role): void
+    {
+        $this->travelTo(now()->setDate(2026, 12, 27));
+        $actor = User::factory()->create(['role' => $role, 'metadata' => ['team_id' => 100]]);
+        Sanctum::actingAs($actor);
+        $workspace = $this->draft($actor);
+        $path = '/api/studio/workspaces/'.$workspace->id;
+        $job = $this->postJson($path.'/generate', ['version' => 1, 'requestId' => 'approved-take'])
+            ->assertAccepted()->assertJsonPath('data.videoNotificationEnabled', false)->json('data');
+        $this->putJson($path.'/video-notification', [
+            'enabled' => true, 'template' => 1005, 'version' => $job['version'], 'operationId' => $job['operationReceipt']['id'],
+        ])->assertOk()->assertJsonPath('data.videoNotificationEnabled', true);
+        $this->runJob($workspace->id);
+        $events = collect($this->getJson('/api/notifications')->assertOk()->json('data.activity_log'))
+            ->where('action', 'studio_video_ready');
+        $this->assertCount(1, $events);
+        $this->assertSame('/marketing-studio/reel?template=1005&take='.$workspace->id
+            .'&operation='.$job['operationReceipt']['id'].'&attempt=1', $events->first()['actionUrl']);
+        $this->assertCount(1, $this->submits);
+        $this->assertDatabaseCount('listing_studio_orders', 0);
+        Queue::assertPushed(ProcessStudioVideo::class, 1);
+    }
+
     public function test_one_paid_submission_is_polled_once_and_the_master_is_served_to_each_editable_scene(): void
     {
         $user = $this->tester();

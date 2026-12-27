@@ -190,6 +190,9 @@ class ProcessStudioVideo implements ShouldQueue
                 return;
             }
             $change($record);
+            if ($record->video_notification && in_array($record->status, ['completed', 'failed'], true)) {
+                $record->video_notification = $record->video_notification + ['finishedAt' => now()->toIso8601String()];
+            }
             $record->version = $record->version + 1;
             $record->save();
         }), 'studio.video.finish');

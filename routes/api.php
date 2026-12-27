@@ -1188,6 +1188,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/{workspace}/furniture-analysis', [$controller, 'furnitureAnalysis'])->middleware('throttle:30,1');
         Route::post('/{workspace}/cancel', [$controller, 'cancel']);
         Route::get('/{workspace}/video-price', [$controller, 'videoPrice']);
+        Route::put('/{workspace}/video-notification', [$controller, 'videoNotification'])->whereUuid('workspace')->middleware('throttle:60,1');
         Route::post('/{workspace}/video-checkout', [$controller, 'videoCheckout'])->middleware([EnsureStudioVideoGeneration::class, 'throttle:20,1']);
         Route::post('/{workspace}/video-scenes', [$controller, 'videoScenes'])->middleware('throttle:20,1');
     });

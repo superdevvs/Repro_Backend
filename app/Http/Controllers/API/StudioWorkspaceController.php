@@ -17,6 +17,7 @@ use App\Services\Studio\WorkspaceSceneTreatments;
 use App\Services\Studio\WorkspaceVideoAudio;
 use App\Services\Studio\WorkspaceVideoOptions;
 use App\Services\StudioVideo\VideoGenerationAccess;
+use App\Services\StudioVideo\VideoNotifications;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -443,7 +444,7 @@ class StudioWorkspaceController extends StudioController
                 if ($id = data_get($record->operation, 'reelJobId')) {
                     AiReelJob::find($id)?->markAsCancelled();
                 }
-                $record->update(['status' => 'cancelled', 'error' => null, 'version' => $record->version + 1]);
+                $record->update(['status' => 'cancelled', 'video_notification' => null, 'error' => null, 'version' => $record->version + 1]);
                 if ($record->preset_id === 'video-editor' && isset($record->operation['id'])) {
                     app(\App\Services\StudioVideo\VideoBilling::class)->stop($record->id, $record->operation['id'], 'cancelled');
                 }
@@ -451,6 +452,23 @@ class StudioWorkspaceController extends StudioController
 
             return $this->respond($record);
         });
+    }
+
+    public function videoNotification(Request $request, string $workspace, VideoNotifications $notifications): JsonResponse
+    {
+        abort_if($request->attributes->get('is_impersonating') || $request->hasHeader('X-Impersonate-User-Id'), 403);
+        $record = $this->find($request, $workspace);
+        $data = $request->validate([
+            'enabled' => ['required', 'boolean'],
+            'operationId' => ['required', 'uuid'],
+            'version' => ['required', 'integer', 'min:1'],
+            'template' => ['nullable', 'integer', 'min:0', 'max:999999'],
+            'project' => ['nullable', 'uuid'],
+            'listing' => ['nullable', 'string', 'max:512', 'not_regex:/[\x00-\x1F\x7F]/'],
+            'film' => ['nullable', 'string', 'regex:/\A[a-f0-9]{64}\z/'],
+        ]);
+
+        return $this->respond($notifications->set($record, $request->user(), $data));
     }
 
     /** What Create video costs this user (clients pay through Listing Studio; staff renders are free). */
@@ -773,6 +791,12 @@ class StudioWorkspaceController extends StudioController
             }
             $resuming = $same && $record->status === 'failed';
             $operation = $resuming ? $old : ['id' => (string) Str::uuid(), 'key' => $key, 'type' => $type, 'payload' => $payload, 'completed' => [], 'requests' => []];
+            if ($record->preset_id === 'video-editor') {
+                // Retries keep paid checkpoints and operation ID, but must not inherit a previous alert.
+                $operation['attempt'] = $resuming ? ($old['attempt'] ?? 1) + 1 : 1;
+                $operation['attemptVersion'] = $record->version + 1;
+                $record->video_notification = null;
+            }
             if (isset($record->config['timeline']['continuousReel'])) {
                 $operation['continuous'] = \App\Services\StudioVideo\ContinuousReel::reservation($record);
             }
