@@ -702,9 +702,12 @@ class ContinuousReelTest extends TestCase
         $this->artisan($command, $install)->assertFailed();
         $this->getJson($url)->assertUnauthorized();
         $this->tester();
-        $this->get($url)->assertOk()->assertHeader('Content-Type', 'video/mp4');
+        $this->get($url)->assertOk()->assertHeader('Content-Type', 'video/mp4')
+            ->assertHeader('Cache-Control', 'max-age=3600, private');
         Sanctum::actingAs(User::factory()->create(['role' => 'salesRep', 'account_status' => 'active']));
         $this->get($url)->assertOk()->assertHeader('Content-Type', 'video/mp4');
+        $this->get($url, ['Range' => 'bytes=0-1'])->assertStatus(206)
+            ->assertHeader('Content-Range', 'bytes 0-1/4')->assertHeader('Cache-Control', 'max-age=3600, private');
         $this->get(str_replace('1005', '1004', $url))->assertNotFound();
         $this->get($url.'x')->assertNotFound();
     }

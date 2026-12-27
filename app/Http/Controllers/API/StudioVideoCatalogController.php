@@ -90,9 +90,10 @@ class StudioVideoCatalogController extends Controller
         $path = config('studio_videos.reel_previews')."/{$templateId}/{$hash}.mp4";
         abort_unless(is_file($path), 404);
 
-        return response()->file($path, [
+        // BinaryFileResponse defaults to public and overrides a private header during construction.
+        return new BinaryFileResponse($path, 200, [
             'Content-Type' => 'video/mp4', 'Cache-Control' => 'private, max-age=3600', 'X-Content-Type-Options' => 'nosniff',
-        ]);
+        ], public: false);
     }
 
     public function previewMusic(string $slug, WorkspaceVideoAudio $audio): BinaryFileResponse
