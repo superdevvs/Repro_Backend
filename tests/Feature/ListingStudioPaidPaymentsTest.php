@@ -43,6 +43,7 @@ class ListingStudioPaidPaymentsTest extends TestCase
         $this->gateway->transactionFloor = DB::transactionLevel();
         $this->app->instance(StudioStripeGateway::class, $this->gateway);
         $catalog = Mockery::mock('App\\Services\\ListingStudio\\ListingStudioCatalogService');
+        $catalog->shouldReceive('orderAvailable')->passthru();
         $catalog->shouldReceive('available')->andReturn(true)->byDefault();
         $this->app->instance('App\\Services\\ListingStudio\\ListingStudioCatalogService', $catalog);
     }
@@ -58,6 +59,7 @@ class ListingStudioPaidPaymentsTest extends TestCase
     public function test_closed_service_gate_cannot_charge_a_previously_created_order(): void
     {
         $catalog = Mockery::mock('App\\Services\\ListingStudio\\ListingStudioCatalogService');
+        $catalog->shouldReceive('orderAvailable')->passthru();
         $catalog->shouldReceive('available')->with('ai_edit', 'grass')->once()->andReturn(false);
         $this->app->instance('App\\Services\\ListingStudio\\ListingStudioCatalogService', $catalog);
         $this->error('service_unavailable', fn () => $this->checkout($this->order(), (string) Str::uuid()));
@@ -143,6 +145,7 @@ class ListingStudioPaidPaymentsTest extends TestCase
     {
         $order = $this->order();
         $catalog = Mockery::mock('App\\Services\\ListingStudio\\ListingStudioCatalogService');
+        $catalog->shouldReceive('orderAvailable')->passthru();
         $catalog->shouldReceive('available')->once()->andReturnUsing(function () use ($order) {
             $order->item()->update(['status' => 'cancelled']);
 

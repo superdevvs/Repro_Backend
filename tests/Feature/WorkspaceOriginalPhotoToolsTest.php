@@ -13,6 +13,7 @@ use App\Services\Studio\WorkspaceMediaService;
 use App\Services\Studio\WorkspaceProcessor;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
@@ -377,10 +378,13 @@ class WorkspaceOriginalPhotoToolsTest extends TestCase
 
     public function test_capability_is_exposed_without_requiring_a_provider_and_video_originals_are_rejected(): void
     {
+        $this->travelTo(Carbon::parse('2027-01-01 04:59:59 UTC'));
         [$w] = $this->workspace();
         $this->getJson('/api/studio/workspaces/catalog')->assertOk()->assertJsonPath('data.controls.originalPhotoTools', true);
         $this->getJson('/api/studio/workspaces/'.$w->id)->assertOk()->assertJsonPath('data.capabilities.originalPhotoTools', true);
         $w->update(['preset_id' => 'property-reel']);
+        $this->postJson($this->endpoint($w), $this->edit($w))->assertForbidden()->assertJsonPath('code', 'studio_video_beta');
+        $this->travel(1)->second();
         $this->postJson($this->endpoint($w), $this->edit($w))->assertUnprocessable();
         Queue::assertNothingPushed();
     }

@@ -10,6 +10,7 @@ use App\Services\FalService;
 use App\Services\Studio\WorkspaceImageOperations;
 use App\Services\Studio\WorkspaceProcessor;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
@@ -166,6 +167,7 @@ class WorkspacePhotoExtensionTest extends TestCase
 
     public function test_catalog_exposes_support_but_missing_provider_and_video_are_not_accepted(): void
     {
+        $this->travelTo(Carbon::parse('2027-01-01 04:59:59 UTC'));
         [$w, $payload] = $this->workspace();
         config(['services.fal.key' => '', 'services.openai.api_key' => '']);
         $this->getJson('/api/studio/workspaces/catalog')->assertOk()->assertJsonPath('data.controls.photoExtend', true)
@@ -174,6 +176,8 @@ class WorkspacePhotoExtensionTest extends TestCase
         $this->postJson($this->endpoint($w), $payload)->assertUnprocessable();
         config(['services.fal.key' => 'test-extension-key']);
         $w->update(['preset_id' => 'property-reel']);
+        $this->postJson($this->endpoint($w), $payload)->assertForbidden()->assertJsonPath('code', 'studio_video_beta');
+        $this->travel(1)->second();
         $this->postJson($this->endpoint($w), $payload)->assertUnprocessable();
         Queue::assertNothingPushed();
     }
