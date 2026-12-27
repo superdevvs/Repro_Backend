@@ -12,6 +12,8 @@ param(
     [switch]$SkipMigrate,
     [string]$RepositoryPath,
     [switch]$PreparedRelease,
+    [ValidateRange(1, 8)]
+    [int]$ConnectionAttempts = 1,
     [switch]$ConfigureStripeWebhook,
     [ValidatePattern('^[a-f0-9]{64}$')]
     [string]$ExpectedBackendSourceFingerprint
@@ -31,6 +33,7 @@ $logPath = Join-Path $logDirectory ('{0}-{1}.log' -f $Component.ToLowerInvariant
 $sshOptions = @(
     '-o', 'BatchMode=yes',
     '-o', 'ConnectTimeout=15',
+    '-o', "ConnectionAttempts=$ConnectionAttempts",
     '-o', 'ServerAliveInterval=30',
     '-o', 'ServerAliveCountMax=3',
     '-o', 'StrictHostKeyChecking=yes'
@@ -102,6 +105,34 @@ function Invoke-RemoteBash {
     Invoke-Ssh -Command $remoteCommand
 }
 
+# Only retry a failed connection to GitHub. Never repeat a remote deploy, a
+# failed quality check, or a push with an uncertain result. OpenSSH handles
+# its own connection attempts before it starts a remote command.
+function Invoke-ReleaseGitHub {
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet('git.exe', 'gh.exe')][string]$FilePath,
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [switch]$Capture
+    )
+    for ($attempt = 1; $attempt -le $script:ConnectionAttempts; $attempt++) {
+        $connectFailed = $false
+        $output = @(& $FilePath @Arguments 2>&1 | ForEach-Object {
+            $line = [string]$_
+            if (($FilePath -eq 'git.exe' -and $line -match "^fatal: unable to access 'https://github\.com/[^']+': Failed to connect to github\.com port 443 ") -or
+                ($FilePath -eq 'gh.exe' -and $line -match 'Get "https://api\.github\.com/[^"]+": dial tcp .+:443: (connectex:|i/o timeout)')) {
+                $connectFailed = $true
+            }
+            if ($Capture) { $line } else { Write-Host $line }
+        })
+        if ($LASTEXITCODE -eq 0) { return $output }
+        if (-not $connectFailed -or $attempt -ge $script:ConnectionAttempts) {
+            throw "$FilePath failed with exit code $LASTEXITCODE. $($output -join [Environment]::NewLine)"
+        }
+        Write-Host "GitHub connection failed before request. Retrying in $attempt seconds."
+        Start-Sleep -Seconds $attempt
+    }
+}
+
 function Wait-ForGitHubQuality {
     param(
         [Parameter(Mandatory = $true)][string]$Repository,
@@ -111,12 +142,7 @@ function Wait-ForGitHubQuality {
     $runId = $null
     $deadline = (Get-Date).AddMinutes(10)
     while ((Get-Date) -lt $deadline -and -not $runId) {
-        $json = @(
-            & gh.exe run list --repo $Repository --workflow deploy.yml --commit $Commit --limit 1 --json databaseId,status,conclusion,headSha 2>&1
-        )
-        if ($LASTEXITCODE -ne 0) {
-            throw "Unable to inspect GitHub Actions: $($json -join [Environment]::NewLine)"
-        }
+        $json = @(Invoke-ReleaseGitHub -FilePath 'gh.exe' -Capture -Arguments @('run', 'list', '--repo', $Repository, '--workflow', 'deploy.yml', '--commit', $Commit, '--limit', '1', '--json', 'databaseId,status,conclusion,headSha'))
         $parsed = @((($json -join [Environment]::NewLine) | ConvertFrom-Json))
         if ($parsed.Count -gt 0) {
             $runId = [string]$parsed[0].databaseId
@@ -127,7 +153,7 @@ function Wait-ForGitHubQuality {
     if (-not $runId) {
         throw "GitHub quality workflow did not appear for commit $Commit."
     }
-    Invoke-Checked -FilePath 'gh.exe' -Arguments @('run', 'watch', $runId, '--repo', $Repository, '--exit-status', '--interval', '10')
+    Invoke-ReleaseGitHub -FilePath 'gh.exe' -Arguments @('run', 'watch', $runId, '--repo', $Repository, '--exit-status', '--interval', '10')
     Write-Host 'GitHub quality passed.'
 }
 
@@ -580,7 +606,7 @@ try {
     }
 
     Set-Location -LiteralPath $repoPath
-    Invoke-Checked -FilePath 'git.exe' -Arguments @('fetch', '--prune', 'origin')
+    Invoke-ReleaseGitHub -FilePath 'git.exe' -Arguments @('fetch', '--prune', 'origin')
     $branch = ((Invoke-Captured -FilePath 'git.exe' -Arguments @('rev-parse', '--abbrev-ref', 'HEAD')) | Select-Object -Last 1).ToString().Trim()
     if ($branch -ne 'main' -and -not $PreparedRelease) {
         throw "Deployment requires the main branch; current branch is $branch."
@@ -633,10 +659,10 @@ try {
                 throw 'Production source changed since the reviewed baseline; reconcile before deploying.'
             }
         }
-        Invoke-Checked -FilePath 'git.exe' -Arguments @('push', 'origin', 'HEAD:main')
+        Invoke-ReleaseGitHub -FilePath 'git.exe' -Arguments @('push', 'origin', 'HEAD:main')
         Wait-ForGitHubQuality -Repository $repoSlug -Commit $commit
 
-        Invoke-Checked -FilePath 'git.exe' -Arguments @('fetch', 'origin')
+        Invoke-ReleaseGitHub -FilePath 'git.exe' -Arguments @('fetch', 'origin')
         $currentMain = ((Invoke-Captured -FilePath 'git.exe' -Arguments @('rev-parse', 'origin/main')) | Select-Object -Last 1).ToString().Trim()
         if ($currentMain -ne $commit) { throw 'origin/main advanced during quality checks; reconcile before deploying.' }
         if ($Component -eq 'Backend' -and (Get-BackendSourceFingerprint) -ne $backendSourceFingerprint) {
