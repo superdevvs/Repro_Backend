@@ -25,7 +25,7 @@ final class ContinuousReel
 
     public const BODY_SECONDS = self::SECONDS - self::RETURN_SECONDS;
 
-    public const LOOP_TEMPLATES = [1003, 1004, 1005, 1009, 1015, 1016, 1026, 1035, 1050, 1176];
+    public const LOOP_TEMPLATES = [1003, 1004, 1005, 1009];
 
     public const PLAN_TEMPLATES = [
         1105, 1109, 1110, 1111, 1112, 1114, 1115, 1116, 1117,
@@ -200,7 +200,7 @@ final class ContinuousReel
             $lines[] = $direction;
         }
         if ($loop) {
-            $lines[] = 'Start on the first reference, with the subject clearly framed. Return near this position by second 25. Leave the final camera move for the following shot.';
+            $lines[] = 'Start on the first reference with the subject clearly framed. Travel a continuous circuit through the connected space. Ease in slowly, accelerate through clear stretches and bank smoothly around corners. If space is tight, arc around the subject. Approach the opening position from a new angle by second 25, still moving. Never retrace the camera path or reverse footage.';
         }
         $ids = $identities = $route = [];
         $at = 0;
@@ -215,7 +215,7 @@ final class ContinuousReel
             if ($loop && $index === 7) {
                 $returnPrompt = 'One continuous five-second live action shot starting exactly at @Image1. '
                     .trim($clip['effect']['prompt'])
-                    .' Move physically and settle into the exact opening composition of @Image2. Preserve subject, materials, scale and lighting. No cuts, morphing, crossfades, captions or logos.';
+                    .' Continue the camera arc in the same direction. Ease into the exact opening composition of @Image2 with natural parallax. Keep action moving forward in time. Preserve subject, materials, scale and lighting. No reverse playback, cuts, morphing, crossfades, captions or logos.';
                 break;
             }
             $lines[] = "{$at}–{$end}s @Image{$ids[$mediaId]} ".trim($clip['effect']['prompt']);

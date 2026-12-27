@@ -60,6 +60,8 @@ class MarketingStudioLoopPlannerTest extends TestCase
                 $this->assertSame([4, 3.5, 5], $schema['items']['properties']['duration']['enum']);
                 $this->assertSame(['cut'], $schema['items']['properties']['transition']['enum']);
                 $this->assertStringContainsString('same assetIndex', $messages[0]['content']);
+                $this->assertStringContainsString('continuous circuit', $messages[0]['content']);
+                $this->assertStringContainsString('Never retrace', $messages[0]['content']);
                 $this->assertStringNotContainsString('six editable five-second beats', $messages[0]['content']);
 
                 return $options['private_media'] && ! $stream && ! $tools;
@@ -82,10 +84,21 @@ class MarketingStudioLoopPlannerTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_only_the_four_reviewed_loops_are_selectable(): void
+    {
+        $this->mock(LlmClient::class)->shouldNotReceive('chatCompletion');
+        $this->assertSame([1003, 1004, 1005, 1009], ContinuousReel::LOOP_TEMPLATES);
+        foreach ([1015, 1016, 1026, 1035, 1050, 1176] as $id) {
+            $data = $this->proposal();
+            $data['context']['loopTemplateId'] = $id;
+            $this->postJson(self::API, $data)->assertUnprocessable();
+        }
+        Queue::assertNotPushed(ProcessStudioVideo::class);
+    }
+
     public function test_unapproved_or_inapplicable_loop_controls_never_reach_the_model(): void
     {
         $this->mock(LlmClient::class)->shouldNotReceive('chatCompletion');
-        $this->assertNotContains(1001, ContinuousReel::LOOP_TEMPLATES);
         foreach ([
             'format' => 'book',
             'context.loopTemplateId' => 1001,

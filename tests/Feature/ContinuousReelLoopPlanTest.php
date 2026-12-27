@@ -66,6 +66,10 @@ class ContinuousReelLoopPlanTest extends TestCase
             $invalid[$field] = $this->timeline();
             data_set($invalid[$field], $field, $value);
         }
+        foreach ([1015, 1016, 1026, 1035, 1050, 1176] as $id) {
+            $invalid[$id] = $this->timeline();
+            $invalid[$id]['continuousReel']['templateId'] = $id;
+        }
         foreach ($invalid as $reason => $timeline) {
             try {
                 $this->validate($timeline);
@@ -102,6 +106,11 @@ class ContinuousReelLoopPlanTest extends TestCase
         };
         $timeline = $this->timeline();
         $key = $reserve($timeline)['fingerprint'];
+        $loop = ContinuousReel::plan($workspace)[$key];
+        $this->assertStringContainsString('continuous circuit', $loop['prompt']);
+        $this->assertStringContainsString('Never retrace', $loop['prompt']);
+        $this->assertStringContainsString('Continue the camera arc', $loop['returnPrompt']);
+        $this->assertStringContainsString('No reverse playback', $loop['returnPrompt']);
         $disk->put(ClipPlanner::clipPath($workspace, $key), 'approved master');
         $disk->put(ClipPlanner::framePath($workspace, $key), 'opening frame');
         $clean = $timeline;

@@ -56,7 +56,7 @@ final class DesignPlanner
             $fields['transition'] = ['cut'];
             $instructions = $loop ? <<<'LOOP'
 Plan one uninterrupted vertical 9:16 property loop in exactly eight editable beats. Use a four-second opening, six 3.5-second beats and a five-second return. Set every transition to cut to disable transitions. Never stage a cut, dissolve, montage or jump.
-Start with the selected story's opening composition and hook. Follow one physically connected route. Reach the opening location again by second 25. Spend the last five seconds moving naturally into the same framing, subject pose, light and scale as the first frame. The first and last beats must use the same assetIndex. Keep each beat's own caption and camera direction, including the requested hook and closing.
+Start with the selected story's opening composition and hook. Design one continuous circuit using connected views. Ease in slowly, accelerate through open spaces and slow for each reveal. Round the subject or a real architectural feature to approach the opening location from a fresh angle by second 25. Use a smaller arc if only one area is shown. Never retrace the camera path or reverse footage. Continue the turn for the last five seconds and settle into the same framing, subject pose, light and scale as the first frame. The first and last beats must use the same assetIndex. Keep each beat's own caption and camera direction, including the requested hook and closing.
 LOOP
                 : <<<'TOUR'
 Plan one uninterrupted vertical 9:16 property tour in exactly six editable five-second beats. The shot entries are timing markers within one camera move. Set transition to cut to disable transitions. Never stage a cut, dissolve, montage or jump.
@@ -81,7 +81,7 @@ TOUR;
                 $instructions .= " Return exactly $pageCount pages.";
             }
         }
-        $assetRule = $loop ? 'Reuse references on the return path and repeat the opening asset for the final beat.'
+        $assetRule = $loop ? 'Revisit references from new angles and repeat the opening asset for the final beat.'
             : 'Use each relevant asset once before repeating it.';
         $prompt = <<<TEXT
 You are Robbie, a real estate editorial art director. Make an editable $format proposal.
