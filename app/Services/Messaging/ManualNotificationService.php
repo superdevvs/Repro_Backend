@@ -10,7 +10,10 @@ use App\Models\User;
 use App\Services\AuditLogService;
 use App\Services\Payments\PublicPaymentAccessTokenService;
 use App\Services\Schedule\ScheduleInstantResolver;
+use App\Services\Shoots\ShootClientReleaseAccessService;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use RuntimeException;
 
@@ -183,6 +186,11 @@ class ManualNotificationService
 
     private const CHANNELS = ['email', 'sms'];
 
+    private const DELIVERY_LINKS = [
+        'small_zip_link', 'full_zip_link', 'mls_tour_link', 'branded_tour_link',
+        'video_download_link', 'zillow_3d_link',
+    ];
+
     /**
      * Variables that are inherently optional / contextual and commonly empty for a
      * perfectly valid shoot (e.g. a shoot with no photographer assigned yet, or no
@@ -203,10 +211,6 @@ class ManualNotificationService
         'cancellation_reason',
         'access_instructions',
         'access_warning',
-        'small_zip_link',
-        'full_zip_link',
-        'video_download_link',
-        'zillow_3d_link',
         'payment_method',
         'refund_method',
         'special_instructions',
@@ -225,8 +229,7 @@ class ManualNotificationService
         'property_prep_text',
         'payment_cta_html',
         'payment_cta_text',
-        'branded_tour_link',
-        'mls_tour_link',
+        ...self::DELIVERY_LINKS,
     ];
 
     public function __construct(
@@ -274,7 +277,7 @@ class ManualNotificationService
         foreach ($recipients as $recipient) {
             $preview = $this->preview($shoot, $type, $recipientType, $channel, $recipient->id);
             if (! $preview['can_send']) {
-                throw \Illuminate\Validation\ValidationException::withMessages(['notification' => $preview['block_reason'] ?: 'Required notification details are missing: '.implode(', ', $preview['missing_required'])]);
+                throw ValidationException::withMessages(['notification' => $preview['block_reason'] ?: 'Required notification details are missing: '.implode(', ', $preview['missing_required'])]);
             }
         }
 
@@ -364,7 +367,11 @@ class ManualNotificationService
             $context['payment_details'] = $this->receiptDetails($shoot);    // AC 12.4
         }
 
-        $rendered = $this->templateRenderer->render($template, $context);
+        // A release can change between preflight and the final render.
+        $rendered = $this->renderNotification($template, $context);
+        if (isset($rendered['delivery_block_reason'])) {
+            throw ValidationException::withMessages(['notification' => $rendered['delivery_block_reason']]);
+        }
 
         $message = $this->dispatchForChannel($channel, [
             'to'               => $address,
@@ -465,7 +472,7 @@ class ManualNotificationService
             $context['payment_details'] = $this->receiptDetails($shoot);
         }
 
-        $rendered = $this->templateRenderer->render($template, $context);
+        $rendered = $this->renderNotification($template, $context);
 
         $missingRequired = $this->collectMissingVariables($template, $context, $rendered);
         $availability = $this->catalogueAvailability($shoot, $type, self::CATALOGUE[$type] ?? [
@@ -474,6 +481,11 @@ class ManualNotificationService
             'recipients' => self::RECIPIENT_TYPES,
             'channels' => self::CHANNELS,
         ]);
+
+        if (isset($rendered['delivery_block_reason'])) {
+            $availability['available'] = false;
+            $availability['block_reason'] ??= $rendered['delivery_block_reason'];
+        }
 
         foreach ($recipients as $candidate) {
             try {
@@ -498,6 +510,71 @@ class ManualNotificationService
                 fn (array $row) => $recipientUserId === null || $row['id'] === $recipientUserId,
             )),
         ];
+    }
+
+    /**
+     * Individual links are optional, but an email advertising delivery links
+     * must actually contain at least one released URL in its primary body.
+     */
+    private function renderNotification(MessageTemplate $template, array $context): array
+    {
+        if ($context['channel'] !== 'email' || $context['recipient_type'] !== 'client'
+            || ! in_array($context['notification_type'], ['shoot_delivered', 'shoot_summary'], true)) {
+            return $this->templateRenderer->render($template, $context);
+        }
+
+        // The variable catalogue can still list fields removed from a custom body.
+        $source = $template->body_html."\n".$template->body_text;
+        $keys = array_filter(self::DELIVERY_LINKS, fn ($key) =>
+            preg_match('~\{\{\s*'.$key.'\s*\}\}|\['.$key.'\]~', $source));
+        if (! $keys) {
+            // Custom portal-only templates do not promise direct downloads.
+            return $this->templateRenderer->render($template, $context);
+        }
+
+        $links = array_filter(array_intersect_key($context, array_flip($keys)), fn ($url) =>
+            is_string($url) && preg_match('~^https?://~i', $url) && filter_var($url, FILTER_VALIDATE_URL));
+        $missing = array_diff($keys, array_keys($links));
+        if ($missing) {
+            $template = $this->withoutMissingDeliveryLinks($template, $missing);
+        }
+
+        $rendered = $this->templateRenderer->render($template, $context);
+        $body = html_entity_decode($rendered['body_html'] ?: $rendered['body_text'], ENT_QUOTES | ENT_HTML5);
+        if (! $links || ! Str::contains($body, array_values($links))) {
+            $rendered['delivery_block_reason'] = app(ShootClientReleaseAccessService::class)->isPublicReleaseLocked($context['shoot'])
+                ? 'Delivery links are locked. Check the payment status before sending this email.'
+                : 'No delivery links are available for this email. Verify the media or add a public tour link before sending.';
+        } elseif (preg_match('~<a\b[^>]*\bhref\s*=\s*(["\x27])\s*\1~i', $body)) {
+            $rendered['delivery_block_reason'] = 'This email contains an empty link. Review the delivery template before sending.';
+        }
+
+        return $rendered;
+    }
+
+    /** Omit only the unavailable cards, rows and anchors. Never edit the saved template. */
+    private function withoutMissingDeliveryLinks(MessageTemplate $template, array $missing): MessageTemplate
+    {
+        $template = clone $template;
+        $key = '(?:'.implode('|', $missing).')';
+        $token = '(?:\{\{\s*'.$key.'\s*\}\}|\['.$key.'\])';
+        $anchor = '<a\b[^>]*\bhref\s*=\s*["\x27]\s*'.$token.'\s*["\x27][^>]*>[^<]*</a>';
+        $patterns = [
+            // Shoot Summary has one label, button and description per card.
+            '~<div\b[^>]*>\s*<p\b[^>]*>\s*<strong\b[^>]*>[^<]*</strong>\s*</p>\s*<p\b[^>]*>\s*'.$anchor.'\s*</p>\s*<p\b[^>]*>[^<]*</p>\s*</div>~i',
+            // Shoot Delivered keeps the label and button together.
+            '~<p\b[^>]*>\s*(?:<strong\b[^>]*>[^<]*</strong>\s*)?'.$anchor.'\s*</p>~i',
+            '~'.$anchor.'~i',
+        ];
+        foreach (['zip' => 'Download Links', 'tour' => 'Virtual Tour Links'] as $kind => $heading) {
+            if (count(preg_grep('/_'.$kind.'_link$/', $missing)) === 2) {
+                $patterns[] = '~<p\b[^>]*>\s*<strong\b[^>]*>[^<]*'.$heading.':?</strong>\s*</p>~i';
+            }
+        }
+        $template->body_html = preg_replace($patterns, '', (string) $template->body_html) ?? $template->body_html;
+        $template->body_text = preg_replace('~^[^\r\n:]*:\h*'.$token.'\h*(?:\R|$)~m', '', (string) $template->body_text) ?? $template->body_text;
+
+        return $template;
     }
 
     /**
@@ -915,7 +992,7 @@ class ManualNotificationService
     {
         $meta = self::CATALOGUE[$type] ?? throw new InvalidArgumentException("Unknown notification type {$type}");
         if (! in_array($recipientType, $meta['recipients'], true) || ! in_array($channel, $meta['channels'], true)) {
-            throw \Illuminate\Validation\ValidationException::withMessages(['notification' => 'This recipient or channel is not available for the selected notification.']);
+            throw ValidationException::withMessages(['notification' => 'This recipient or channel is not available for the selected notification.']);
         }
     }
 
