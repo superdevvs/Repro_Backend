@@ -18,6 +18,7 @@ use App\Services\ListingStudio\StudioPaymentException;
 use App\Services\ListingStudio\StudioStripeGateway;
 use App\Services\Shoots\WalkthroughPhotoClassifier;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
@@ -114,6 +115,64 @@ class StudioVideoBillingTest extends TestCase
         $this->postJson("/api/studio/workspaces/{$id}/cancel")->assertOk();
         $this->assertSame(6000, app(ListingStudioCreditService::class)->summary($subscription)['available_cents']);
         $this->assertSame(0, ListingStudioOrderItem::whereIn('status', ['processing', 'queued'])->count());
+    }
+
+    public function test_queue_rejection_releases_the_credit_and_late_callbacks_cannot_cancel_the_paid_retry(): void
+    {
+        $client = $this->client();
+        $subscription = $this->subscription($client, 6000);
+        $workspace = $this->workspace($client);
+        $url = "/api/studio/workspaces/{$workspace->id}/generate";
+        $request = ['version' => 1, 'requestId' => 'retry-me', 'billing' => ['funding' => 'credits', 'expectedCents' => 2500]];
+        $jobs = [];
+        Bus::shouldReceive('dispatch')->twice()->andReturnUsing(function (ProcessStudioVideo $job) use (&$jobs): void {
+            $jobs[] = unserialize(serialize($job));
+            if (count($jobs) === 1) {
+                throw new \RuntimeException('Queue unavailable');
+            }
+        });
+
+        $this->postJson($url, $request)->assertStatus(503)->assertJsonPath('data.status', 'failed');
+        $this->assertSame('released', ListingStudioOrder::firstOrFail()->funding_status);
+        $this->assertSame(6000, app(ListingStudioCreditService::class)->summary($subscription)['available_cents']);
+        $this->postJson($url, $request)->assertAccepted();
+        $this->assertSame($jobs[0]->operationId, $jobs[1]->operationId);
+        app()->call([$jobs[0], 'handle']);
+        $jobs[0]->failed(new \RuntimeException('Late failure'));
+        $this->assertSame([], $this->submits);
+        $this->assertSame('generating', $workspace->refresh()->status);
+        $this->assertSame(3500, app(ListingStudioCreditService::class)->summary($subscription)['available_cents']);
+
+        $this->runJob($workspace->id);
+        $jobs[1]->failed(null);
+        $this->assertSame('completed', $workspace->refresh()->status);
+        $this->assertSame(1, ListingStudioOrder::where('funding_status', 'settled')->count());
+        $this->assertDatabaseCount('listing_studio_orders', 2);
+    }
+
+    public function test_terminal_queue_error_requests_one_refund_only_after_card_funding_is_confirmed(): void
+    {
+        config(['listing-studio.paid_checkout_enabled' => true, 'listing-studio.stripe_enabled' => true]);
+        $workspace = $this->workspace($this->client());
+        $this->postJson("/api/studio/workspaces/{$workspace->id}/generate", [
+            'version' => 1, 'requestId' => 'card-failure', 'billing' => ['funding' => 'card', 'expectedCents' => 2500],
+        ])->assertAccepted();
+        $order = ListingStudioOrder::firstOrFail();
+        (new ProcessStudioVideo($workspace->id, $workspace->refresh()->operation['id'], 1))->failed(null);
+        $this->assertSame('pending', $order->fresh()->funding_status);
+        $this->assertTrue($workspace->refresh()->isBusy());
+        DB::transaction(function () use ($order) {
+            $order->update(['funding_status' => 'settled', 'paid_amount_cents' => 2500]);
+            app(ListingStudioOrderService::class)->fundOrder($order->fresh());
+        });
+        app(ListingStudioPaidFulfillment::class)->dispatch(ListingStudioOutbox::where('type', 'process_item')->firstOrFail());
+        $job = Queue::pushed(ProcessStudioVideo::class)->sole();
+        $job->failed(new \RuntimeException('Worker exhausted'));
+        $job->failed(null);
+        $this->assertSame('failed', $workspace->refresh()->status);
+        $this->assertSame('refund_pending', $order->fresh()->funding_status);
+        $this->assertSame(1, ListingStudioOutbox::where('type', 'refund_order')->count());
+        $this->assertSame([], $this->submits);
     }
 
     public function test_reps_approve_and_pay_for_their_own_video_without_spending_photo_or_client_credit(): void

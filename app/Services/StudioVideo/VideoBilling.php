@@ -173,7 +173,7 @@ class VideoBilling
             }
             $item->update(['status' => 'processing', 'started_at' => $item->started_at ?? now()]);
 
-            return [$workspace->id, $operation['id']];
+            return [$workspace->id, $operation['id'], $operation['attempt'] ?? 1];
         }), 'listing-studio-order');
         if ($start) {
             ProcessStudioVideo::dispatch(...$start);

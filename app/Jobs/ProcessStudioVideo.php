@@ -37,8 +37,13 @@ class ProcessStudioVideo implements ShouldQueue
 
     private const MAX_HOURS = 6;
 
-    public function __construct(public string $workspaceId, public string $operationId)
+    // A user-approved retry keeps its provider receipts and operation ID but opens a
+    // new order. Old queue messages must never finish or refund the newer attempt.
+    private ?int $operationAttempt = null;
+
+    public function __construct(public string $workspaceId, public string $operationId, ?int $operationAttempt = null)
     {
+        $this->operationAttempt = $operationAttempt;
         $this->onConnection(config('services.fal.workspace_queue_connection', 'studio'));
         $this->onQueue('studio');
     }
@@ -51,8 +56,7 @@ class ProcessStudioVideo implements ShouldQueue
     public function handle(ClipGenerator $clips, VideoRenderer $renderer): void
     {
         $workspace = StudioWorkspace::find($this->workspaceId);
-        if (! $workspace || ! $workspace->isBusy() || ($workspace->operation['id'] ?? null) !== $this->operationId
-            || ! empty($workspace->operation['awaitingPayment'])) {
+        if (! $this->active($workspace)) {
             return; // Gone, replaced, or a card payment that has not been confirmed yet.
         }
         $state = new WorkspaceProviderState($workspace, $this->operationId);
@@ -105,6 +109,19 @@ class ProcessStudioVideo implements ShouldQueue
             $state->put('video-errors', $errors);
             $this->release(30 * $errors);
         }
+    }
+
+    private function active(?StudioWorkspace $workspace): bool
+    {
+        return $workspace && $workspace->isBusy() && ($workspace->operation['id'] ?? null) === $this->operationId
+            && empty($workspace->operation['awaitingPayment'])
+            && ($this->operationAttempt === null || $this->operationAttempt === ($workspace->operation['attempt'] ?? 1));
+    }
+
+    /** The queue can fail before handle() runs or exhaust its own retries. */
+    public function failed(?\Throwable $exception): void
+    {
+        $this->failWorkspace('The video could not be processed. Retry to resume with your saved progress.');
     }
 
     /** One render per variant, or two when branding is "both"; created once per operation. */
@@ -167,26 +184,26 @@ class ProcessStudioVideo implements ShouldQueue
 
     private function failWorkspace(string $message): void
     {
-        StudioVideoRender::query()->where('workspace_id', $this->workspaceId)->where('operation_id', $this->operationId)
-            ->where('status', '!=', 'completed')->update(['status' => 'failed', 'error' => $message]);
         $this->mutate(function (StudioWorkspace $record) use ($message): void {
+            StudioVideoRender::query()->where('workspace_id', $this->workspaceId)->where('operation_id', $this->operationId)
+                ->where('status', '!=', 'completed')->update(['status' => 'failed', 'error' => $message]);
             $record->status = 'failed';
             $record->error = $message;
             // A retry of this operation starts a fresh time and error budget; clip checkpoints stay.
             $operation = $record->operation;
             unset($operation['providerState']['video-started'], $operation['providerState']['video-errors'], $operation['providerState']['video-progress']);
             $record->operation = $operation;
+            // Release the reservation or queue the card refund in the same transaction
+            // as failure. A retry must not encounter a stranded live order.
+            app(VideoBilling::class)->stop($this->workspaceId, $this->operationId, 'failed');
         });
-        // Nothing was delivered: release the credit or refund the card. Retry opens a new charge,
-        // which leaves out the AI clips that already finished.
-        app(VideoBilling::class)->stop($this->workspaceId, $this->operationId, 'failed');
     }
 
     private function mutate(callable $change): void
     {
         LockedWrite::run(fn () => DB::transaction(function () use ($change): void {
             $record = StudioWorkspace::lockForUpdate()->find($this->workspaceId);
-            if (! $record || ! $record->isBusy() || ($record->operation['id'] ?? null) !== $this->operationId) {
+            if (! $this->active($record)) {
                 return;
             }
             $change($record);

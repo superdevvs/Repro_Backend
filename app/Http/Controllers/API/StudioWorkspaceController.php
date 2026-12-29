@@ -840,14 +840,21 @@ class StudioWorkspaceController extends StudioController
             $dispatch = false;
         }
         if ($dispatch) {
+            $videoJob = null;
             try {
                 if ($record->preset_id === 'video-editor') {
-                    \App\Jobs\ProcessStudioVideo::dispatch($record->id, $record->operation['id']);
+                    $videoJob = new \App\Jobs\ProcessStudioVideo($record->id, $record->operation['id'], $record->operation['attempt']);
+                    \Illuminate\Support\Facades\Bus::dispatch($videoJob);
                 } else {
                     ProcessStudioWorkspace::dispatch($record->id, $record->operation['id']);
                 }
             } catch (\Throwable $e) {
-                $record->update(['status' => 'failed', 'error' => 'The operation could not be queued. Please retry.']);
+                if ($videoJob) {
+                    $videoJob->failed($e);
+                    $record->refresh();
+                } else {
+                    $record->update(['status' => 'failed', 'error' => 'The operation could not be queued. Please retry.']);
+                }
                 report($e);
 
                 return $this->respond($record, 503);
