@@ -48,7 +48,7 @@ class StudioVideoFileController extends Controller
         $expires = now()->addHours(self::LINK_HOURS);
         $clips = [];
         foreach ($planner->clipFingerprints($workspace) as $clipId => $fingerprint) {
-            if (ClipPlanner::hasClip($workspace, $fingerprint)) {
+            if (ClipPlanner::hasClip($workspace, $fingerprint) && self::canShareFile($workspace, ClipPlanner::clipPath($workspace, $fingerprint))) {
                 $clips[$clipId] = URL::temporarySignedRoute('studio.videos.clip-file', $expires, ['workspace' => $workspace->id, 'fingerprint' => $fingerprint]);
             }
         }
@@ -68,6 +68,21 @@ class StudioVideoFileController extends Controller
         return ['clips' => $clips, 'renders' => $renders];
     }
 
+    private static function canShareFile(StudioWorkspace $workspace, string $path): bool
+    {
+        if (! str_starts_with($path, ContinuousReelFiles::PREFIX)) {
+            return true;
+        }
+        // A continuous clip is the entire master. It reaches the private cache before
+        // delivery and payment commit. Only completed operations enter the history.
+        // Match the exact path so older delivered takes still work after a caption edit.
+        $completed = array_column($workspace->history ?? [], 'id');
+
+        return $completed && StudioVideoRender::query()->where('workspace_id', $workspace->id)
+            ->whereIn('operation_id', $completed)->where('status', 'completed')
+            ->where(str_ends_with($path, '.jpg') ? 'poster_path' : 'output_path', $path)->exists();
+    }
+
     private function serve(LocalMediaDelivery $delivery, string $workspace, ?string $path, string $name, string $type, bool $download): Response
     {
         $reel = $path && str_starts_with($path, ContinuousReelFiles::PREFIX);
@@ -76,6 +91,7 @@ class StudioVideoFileController extends Controller
             // listing or a photo/plan is withdrawn, even within its six hours.
             abort_unless(str_starts_with($path, ContinuousReelFiles::PREFIX.$workspace.'/') && ContinuousReelFiles::exists($path), 404);
             $project = StudioWorkspace::findOrFail($workspace);
+            abort_unless(self::canShareFile($project, $path), 404);
             $owner = User::findOrFail($project->created_by);
             abort_unless($owner->isAccountEligibleForAuthentication() && ! StudioClientAccess::isPaused($owner)
                 && (in_array($owner->role, ['admin', 'superadmin', 'editing_manager', 'editor', 'client'], true) || MarketingStudioAccess::rep($owner)), 404);

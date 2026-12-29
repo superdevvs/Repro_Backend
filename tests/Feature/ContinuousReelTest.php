@@ -8,6 +8,7 @@ use App\Models\ListingStudioOrder;
 use App\Models\ListingStudioSubscription;
 use App\Models\Shoot;
 use App\Models\ShootFile;
+use App\Models\StudioVideoRender;
 use App\Models\StudioWorkspace;
 use App\Models\User;
 use App\Services\ListingStudio\ListingStudioCreditService;
@@ -29,6 +30,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Validation\ValidationException;
 use Laravel\Sanctum\Sanctum;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -213,7 +215,9 @@ class ContinuousReelTest extends TestCase
         $this->assertNull(app(ProjectMedia::class)->authorize($user, 'reel', json_encode(['recipe' => ['shots' => $sources]])));
         $timeline = $workspace->config['timeline'];
         $timeline['continuousReel']['beats'][0]['caption'] = 'Changed in editor';
-        $this->patchJson("/api/studio/workspaces/{$workspace->id}", ['version' => $workspace->version, 'config' => ['timeline' => $timeline]])->assertOk();
+        $this->patchJson("/api/studio/workspaces/{$workspace->id}", ['version' => $workspace->version, 'config' => ['timeline' => $timeline]])
+            ->assertOk()->assertJsonCount(1, 'data.videoFiles.clips');
+        $this->get($files['clips']['take0'])->assertOk();
         $revised = app(VideoPricing::class)->quote($workspace->refresh());
         $this->assertSame(1, $revised['reusedClips']);
         $this->assertSame(0, $revised['aiClips']);
@@ -301,6 +305,38 @@ class ContinuousReelTest extends TestCase
         $this->assertEmpty($this->submits);
         $this->assertEmpty($this->uploads);
         Http::assertSent(fn (HttpRequest $r) => str_ends_with($r->url(), '/requests/resume-1/status'));
+    }
+
+    public function test_interrupted_reel_delivery_keeps_the_cached_master_private_until_a_successful_retry(): void
+    {
+        $workspace = $this->draft($this->tester());
+        $uri = "/api/studio/workspaces/{$workspace->id}";
+        $input = ['requestId' => 'resume-from-cache', 'version' => 1];
+        $this->postJson($uri.'/generate', $input)->assertAccepted();
+        $operation = $workspace->refresh()->operation['id'];
+        $fingerprint = array_key_first(ContinuousReel::plan($workspace));
+        $master = ClipPlanner::clipPath($workspace, $fingerprint);
+        $poster = ClipPlanner::framePath($workspace, $fingerprint);
+        ContinuousReelFiles::disk()->put($master, 'master');
+        ContinuousReelFiles::disk()->put($poster, 'poster');
+        StudioVideoRender::create([
+            'workspace_id' => $workspace->id, 'operation_id' => $operation, 'variant' => 0, 'branding' => 'unbranded',
+            'resolution' => '720p', 'format' => 'portrait', 'status' => 'completed', 'output_path' => $master, 'poster_path' => $poster,
+        ]);
+        $signed = URL::temporarySignedRoute('studio.videos.clip-file', now()->addHour(), [
+            'workspace' => $workspace->id, 'fingerprint' => $fingerprint,
+        ]);
+        $this->getJson($uri)->assertOk()->assertJsonCount(0, 'data.videoFiles.clips');
+        $this->get($signed)->assertNotFound();
+        (new ProcessStudioVideo($workspace->id, $operation, 1))->failed(null);
+        $this->getJson($uri)->assertOk()->assertJsonPath('data.status', 'failed')->assertJsonCount(0, 'data.videoFiles.clips');
+        $this->get($signed)->assertNotFound();
+
+        $this->postJson($uri.'/generate', $input)->assertAccepted();
+        $this->runJob($workspace->id);
+        $this->getJson($uri)->assertOk()->assertJsonPath('data.status', 'completed')->assertJsonCount(1, 'data.videoFiles.clips');
+        $this->get($signed)->assertOk();
+        $this->assertEmpty($this->submits);
     }
 
     public function test_missing_cached_take_after_checkout_cannot_silently_order_a_replacement(): void
