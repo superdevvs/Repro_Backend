@@ -189,8 +189,9 @@ final class ContinuousReel
         $floorplan = isset($story['floorplanMediaId']) ? (int) substr($story['floorplanMediaId'], 5) : null;
         $direction = $story['direction'] ?? '';
         $lines = [
-            'One continuous vertical live-action take. One home, one camera.',
+            'One continuous vertical live-action take. One home, one camera. The timestamps are cues within the same shot. Carry position and velocity across each cue.',
             'The actual photos override story details. Match real materials and colors. Never invent rooms, amenities or views.',
+            'Treat each photo as a spatial reference. A repeated photo means the same location. Preserve floor levels and window positions. If a view is hidden, ease around the obstruction or stay on the visible side.',
             $presenter ? VideoPresenter::continuousDirection($presenter, $loop) : 'Let the camera guide us. Keep all people and animals out unless the scene explicitly calls for one.',
             $floorplan
                 ? 'Keep the actual room dimensions, openings, stairs and furniture aligned in every view.'
@@ -198,6 +199,9 @@ final class ContinuousReel
         ];
         if ($direction !== '') {
             $lines[] = $direction;
+        }
+        if ($presenter) {
+            $lines[] = 'Track the same subject through each turn. Keep markings, wardrobe, limb contact and scale stable. When a prop passes out of sight it stays where it was left.';
         }
         if ($loop) {
             $lines[] = 'Start on the first reference with the subject clearly framed. Travel a continuous circuit through the connected space. Ease in slowly, accelerate through clear stretches and bank smoothly around corners. If space is tight, arc around the subject. Approach the opening position from a new angle by second 25, still moving. Never retrace the camera path or reverse footage.';
@@ -225,7 +229,10 @@ final class ContinuousReel
             $index = count($ids) + ($portrait ? 2 : 1);
             $lines[] = "Use @Image{$index} only for spatial guidance. Follow its true room adjacency and orientation. Never display the plan, labels or a map in the footage.";
         }
-        $lines[] = 'Carry motion into each beat, then settle. No cuts, fades, wipes, jumps, captions, logos, speech or music. Natural synced sound.';
+        $lines[] = $loop
+            ? 'Leave the final curve in motion for the return. Keep the subject clear of the frame edges.'
+            : 'Use smooth changes of pace. Slow for the final reveal and let it register without freezing the picture.';
+        $lines[] = 'No cuts, fades, wipes, jumps, reverse playback, captions, logos, speech or music. Keep one natural sound bed, with quiet synchronized footsteps or object sounds only when their source moves.';
         $prompt = implode("\n", $lines);
         // Match the customer's approved inputs across worker releases. Wording changes to
         // our directing notes must never orphan a paid fal receipt or a saved master.

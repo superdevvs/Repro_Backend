@@ -185,6 +185,10 @@ class ContinuousReelTest extends TestCase
         $this->assertSame(30, $request['duration']);
         $this->assertCount(3, $request['reference_image_urls']);
         $this->assertStringContainsString('one friendly living pet crocodile', $request['prompt']);
+        $this->assertStringContainsString('A repeated photo means the same location', $request['prompt']);
+        $this->assertStringContainsString('Track the same subject', $request['prompt']);
+        $this->assertStringContainsString('Slow for the final reveal', $request['prompt']);
+        $this->assertStringNotContainsString('Leave the final curve', $request['prompt']);
         $this->assertStringContainsString('4.25–8s @Image2 Walk toward opening 1.', $request['prompt']);
         $this->assertStringContainsString('8–12s @Image2 Walk toward opening 2.', $request['prompt']);
         $this->assertStringNotContainsString('Overlay', $request['prompt']);

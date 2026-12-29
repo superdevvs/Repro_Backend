@@ -126,6 +126,8 @@ class ContinuousReelLoopPlanTest extends TestCase
         $key = $reserve($timeline)['fingerprint'];
         $loop = ContinuousReel::plan($workspace)[$key];
         $this->assertStringContainsString('continuous circuit', $loop['prompt']);
+        $this->assertStringContainsString('Leave the final curve in motion', $loop['prompt']);
+        $this->assertStringNotContainsString('Slow for the final reveal', $loop['prompt']);
         $this->assertStringContainsString('Never retrace', $loop['prompt']);
         $this->assertStringContainsString('Continue the camera arc', $loop['returnPrompt']);
         $this->assertStringContainsString('No reverse playback', $loop['returnPrompt']);
