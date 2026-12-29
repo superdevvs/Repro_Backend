@@ -52,9 +52,6 @@ class ContinuousReelLoopPlanTest extends TestCase
             'short opening' => $this->timeline([3, 4, 3, 4, 4, 4, 3, 5]),
             'short return' => $this->timeline([4, 3, 3, 4, 4, 4, 4, 4]),
             'six beats' => $this->timeline([4, 5, 5, 5, 6, 5]),
-            'clean without loop' => array_replace_recursive($this->timeline(), [
-                'continuousReel' => ['loop' => false, 'hideCaptions' => true],
-            ]),
         ];
         foreach ([
             'continuousReel.loop' => 'true',
@@ -78,6 +75,27 @@ class ContinuousReelLoopPlanTest extends TestCase
                 $this->assertArrayHasKey('timeline.continuousReel', $error->errors(), $reason);
             }
         }
+    }
+
+    public function test_non_loop_reel_can_restore_clean_edition_without_changing_the_master_or_enabling_a_return(): void
+    {
+        $timeline = $this->timeline([5, 5, 5, 5, 5, 5]);
+        $timeline['continuousReel']['templateId'] = 1199;
+        unset($timeline['continuousReel']['loop']);
+        $captioned = $this->validate($timeline);
+        $timeline['continuousReel']['hideCaptions'] = true;
+        $clean = $this->validate($timeline);
+
+        $this->assertTrue($clean['continuousReel']['hideCaptions']);
+        $this->assertArrayNotHasKey('loop', $clean['continuousReel']);
+        $this->assertSame($captioned['continuousReel']['beats'], $clean['continuousReel']['beats']);
+        $workspace = new StudioWorkspace(['media' => [
+            ['id' => 'deck', 'mediaRef' => 'deck.jpg'], ['id' => 'room', 'mediaRef' => 'room.jpg'],
+        ], 'config' => ['timeline' => $captioned]]);
+        $original = ContinuousReel::plan($workspace);
+        $workspace->config = ['timeline' => $clean];
+        $this->assertSame($original, ContinuousReel::plan($workspace));
+        $this->assertArrayNotHasKey('returnPrompt', reset($original));
     }
 
     public function test_only_server_owned_prompts_and_models_reach_the_loop_plan(): void

@@ -94,8 +94,8 @@ final class ContinuousReel
         }
         $loop = $input['loop'] ?? false;
         $clean = $input['hideCaptions'] ?? false;
-        if (! is_bool($loop) || ! is_bool($clean) || ($clean && ! $loop)) {
-            self::reject('Select the captioned or clean edition of a loop.');
+        if (! is_bool($loop) || ! is_bool($clean)) {
+            self::reject('Select the captioned or clean edition of the Reel.');
         }
         if ($loop && (! in_array($id, self::LOOP_TEMPLATES, true) || $count !== 8
             || (float) $variant['clips'][0]['duration'] !== 4.0
