@@ -86,16 +86,35 @@ class ContinuousReelContractTest extends TestCase
             $this->assertSame($photos, $spec['references']);
             $this->assertSame($expectedPlan ? $plan->id : null, $spec['floorplan']);
             $this->assertSame([$input['variants'][0]['clips'][0]['id']], $spec['clipIds']);
-            $this->assertLessThanOrEqual(32000, mb_strlen($spec['prompt']));
+            // Muse numbers the optional host first, then each distinct photo, then the plan.
+            // A prompt must never request an absent reference or leave a supplied photo unused.
+            $images = count($photos) + (int) (bool) $spec['portrait'] + (int) $expectedPlan;
+            $this->assertLessThanOrEqual(20, $images, "Muse image limit for {$id}");
+            preg_match_all('/@Image(\d+)\b/', $spec['prompt'], $tags);
+            $this->assertEqualsCanonicalizing(range(1, $images), array_unique(array_map('intval', $tags[1])), "Image tags for {$id}");
+            $this->assertLessThanOrEqual(32000, mb_strlen($spec['prompt']), "Muse prompt limit for {$id}");
             $this->assertStringContainsString($input['continuousReel']['direction'], $spec['prompt']);
             $this->assertSame($loop, isset($spec['returnPrompt']));
             if ($loop) {
                 $this->assertStringContainsString('–25s @Image', $spec['prompt']);
                 $this->assertStringNotContainsString('–30s @Image', $spec['prompt']);
-                $this->assertStringContainsString('@Image2', $spec['returnPrompt']);
+                $this->assertLessThanOrEqual(2500, mb_strlen($spec['returnPrompt']), "Kling prompt limit for {$id}");
+                preg_match_all('/@Image(\d+)\b/', $spec['returnPrompt'], $returnTags);
+                $this->assertSame(['1', '2'], array_values(array_unique($returnTags[1])), "Kling frame order for {$id}");
             }
             foreach ($input['variants'][0]['clips'] as $index => $clip) {
                 $this->assertStringContainsString($clip['effect']['prompt'], $spec[$loop && $index === 7 ? 'returnPrompt' : 'prompt']);
+            }
+            // The caption switch belongs to the edit. It must survive saving without
+            // changing the source footage, paid request fingerprint, return or quote.
+            foreach ([true, false] as $hidden) {
+                $input['continuousReel']['hideCaptions'] = $hidden;
+                $edition = app(TimelineValidator::class)->validate($input, $photos);
+                $this->assertSame($hidden, $edition['continuousReel']['hideCaptions'] ?? false);
+                $this->assertSame($timeline['continuousReel']['beats'], $edition['continuousReel']['beats']);
+                $workspace->config = ['timeline' => $edition];
+                $this->assertSame($specs, app(ClipPlanner::class)->plan($workspace), "Same master for both editions of {$id}");
+                $this->assertSame($pricing, app(VideoPricing::class)->quote($workspace), "Same quote for both editions of {$id}");
             }
         }
         $this->assertEqualsCanonicalizing([...range(1001, 1200), 1005], $ids);
