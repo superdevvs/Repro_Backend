@@ -772,6 +772,9 @@ class UpdateShootAction
                         $canApproveFeaturedShoot
                     );
                     $shoot->save();
+                    if ($canApproveFeaturedShoot && $requestedFeaturedState && ! array_key_exists('featured_homepage_images', $validated)) {
+                        $this->editablePayloadService->saveMissingFeaturedCover($shoot);
+                    }
                 }
 
                 if (! is_array($complimentaryServiceOptions)) {

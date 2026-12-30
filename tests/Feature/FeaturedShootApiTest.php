@@ -276,6 +276,109 @@ class FeaturedShootApiTest extends TestCase
     }
 
     #[Test]
+    public function approval_saves_only_the_selected_hero_and_both_feeds_use_that_snapshot(): void
+    {
+        config(['services.repro_dashboard.api_key' => 'secret-token']);
+        Storage::fake('public');
+        $admin = User::factory()->admin()->create();
+        $rep = User::factory()->create(['role' => 'salesRep']);
+        $shoot = Shoot::factory()->create(['rep_id' => $rep->id, 'address' => 'Current address']);
+        $other = $this->makeShootFile($shoot, $admin, 'other.jpg', 'shoots/1/other.jpg');
+        $hero = $this->makeShootFile($shoot, $admin, 'old-address.jpg', 'shoots/1/original.jpg', [
+            'is_cover' => true, 'workflow_stage' => ShootFile::STAGE_VERIFIED, 'mime_type' => null,
+            'thumbnail_path' => 'shoots/1/thumb.webp', 'web_path' => 'shoots/1/web.webp',
+        ]);
+        Storage::disk('public')->put($hero->web_path, 'web');
+        Storage::disk('public')->put($hero->thumbnail_path, 'thumb');
+        Queue::fake([GenerateShootMediaArchiveJob::class, ProcessUpdatedShootSideEffectsJob::class, SyncShootToGoogleCalendarJob::class]);
+
+        Sanctum::actingAs($rep);
+        $this->patchJson('/api/shoots/'.$shoot->id, ['is_featured' => true])
+            ->assertOk()->assertJsonPath('data.featured_pending', true)->assertJsonCount(0, 'data.featured_homepage_images');
+        Sanctum::actingAs($admin);
+        $this->patchJson('/api/shoots/'.$shoot->id, ['is_featured' => true])
+            ->assertOk()->assertJsonPath('data.is_featured', true)
+            ->assertJsonCount(1, 'data.featured_homepage_images')
+            ->assertJsonPath('data.featured_homepage_images.0.shoot_file_id', $hero->id)
+            ->assertJsonPath('data.featured_homepage_images.0.alt_text', 'Current address');
+        $this->assertDatabaseHas('featured_shoot_images', [
+            'shoot_id' => $shoot->id, 'shoot_file_id' => $hero->id, 'sort_order' => 1,
+            'variant_640_path' => $hero->thumbnail_path, 'variant_1280_path' => $hero->web_path,
+            'variant_1920_path' => $hero->web_path,
+        ]);
+        Queue::assertNotPushed(ProcessUpdatedShootSideEffectsJob::class);
+        Queue::assertNotPushed(SyncShootToGoogleCalendarJob::class);
+
+        $hero->update(['is_cover' => false]);
+        $other->update(['is_cover' => true]);
+        $this->patchJson('/api/shoots/'.$shoot->id, ['is_featured' => true])->assertOk();
+        $this->withHeader('Authorization', 'Bearer secret-token');
+        $this->getJson('/api/v1/featured-shoot')
+            ->assertOk()->assertJsonPath('id', 'shoot_'.$shoot->id)
+            ->assertJsonPath('cover_image.alt', 'Current address')
+            ->assertJsonPath('images.0.srcset.1280', fn ($url) => str_contains($url, 'web.webp'));
+        $this->getJson('/api/v1/featured-shoots')
+            ->assertOk()->assertJsonCount(1, 'shoots.0.images')
+            ->assertJsonPath('shoots.0.cover_image.alt', 'Current address');
+        $hero->update(['is_hidden' => true]);
+        $this->getJson('/api/v1/featured-shoot')->assertOk()->assertContent('null');
+        $this->getJson('/api/v1/featured-shoots')->assertOk()->assertJsonCount(0, 'shoots');
+    }
+
+    #[Test]
+    public function approval_respects_gallery_order_explicit_clearing_and_unfeaturing(): void
+    {
+        $admin = User::factory()->admin()->create();
+        Sanctum::actingAs($admin);
+        $shoot = Shoot::factory()->create();
+        $this->makeShootFile($shoot, $admin, 'hero.jpg', 'shoots/1/hero.jpg', ['is_cover' => true]);
+        $first = $this->makeShootFile($shoot, $admin, 'first.jpg', 'shoots/1/first.jpg');
+        $second = $this->makeShootFile($shoot, $admin, 'second.jpg', 'shoots/1/second.jpg');
+        $uri = '/api/shoots/'.$shoot->id;
+        $this->patchJson($uri, ['is_featured' => true, 'featured_homepage_images' => [
+            ['shoot_file_id' => $second->id, 'sort' => 1, 'alt' => 'Selected'],
+            ['shoot_file_id' => $first->id, 'sort' => 2],
+        ]])->assertOk();
+        $this->patchJson($uri, ['is_featured' => false])->assertOk();
+        $this->patchJson($uri, ['is_featured' => true])->assertOk()
+            ->assertJsonCount(2, 'data.featured_homepage_images')
+            ->assertJsonPath('data.featured_homepage_images.0.alt_text', 'Selected')
+            ->assertJsonPath('data.featured_homepage_images.1.shoot_file_id', $first->id);
+        $this->patchJson($uri, ['is_featured' => true, 'featured_homepage_images' => []])
+            ->assertOk()->assertJsonCount(0, 'data.featured_homepage_images');
+        $this->patchJson($uri, ['is_featured' => false])->assertOk()->assertJsonCount(0, 'data.featured_homepage_images');
+    }
+
+    #[Test]
+    public function approval_never_guesses_a_cover_or_automatically_publishes_restricted_media(): void
+    {
+        $admin = User::factory()->admin()->create();
+        Sanctum::actingAs($admin);
+        foreach ([
+            [['is_private_listing' => true], []],
+            [['is_listing_hidden' => true], []],
+            [['workflow_status' => Shoot::STATUS_SCHEDULED, 'status' => Shoot::STATUS_SCHEDULED], []],
+            [[], ['is_cover' => false]],
+            [[], ['is_client_hidden' => true]],
+            [[], ['is_hidden' => true]],
+            [[], ['is_extra' => true]],
+            [[], ['workflow_stage' => ShootFile::STAGE_TODO]],
+            [[], ['media_type' => 'raw']],
+            [[], ['media_type' => 'video']],
+            [[], ['media_type' => 'floorplan']],
+            [[], ['metadata' => ['reference_only' => true]]],
+            [[], ['metadata' => ['requires_release_review' => true]]],
+            [[], ['scan_status' => ShootFile::SCAN_STATUS_QUARANTINED]],
+            [[], ['web_path' => null, 'thumbnail_path' => null]],
+        ] as [$attributes, $file]) {
+            $shoot = Shoot::factory()->create($attributes);
+            $this->makeShootFile($shoot, $admin, 'photo.jpg', 'shoots/1/photo.jpg', $file + ['is_cover' => true]);
+            $this->patchJson('/api/shoots/'.$shoot->id, ['is_featured' => true])
+                ->assertOk()->assertJsonPath('data.is_featured', true)->assertJsonCount(0, 'data.featured_homepage_images');
+        }
+    }
+
+    #[Test]
     public function featured_homepage_images_accepts_ten_images(): void
     {
         $admin = User::factory()->admin()->create();

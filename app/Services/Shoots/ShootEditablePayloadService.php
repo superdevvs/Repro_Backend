@@ -735,6 +735,46 @@ class ShootEditablePayloadService
         app(ShootActiveWorkLifecycle::class)->reconcile($shoot);
     }
 
+    /** Snapshot the selected Media hero under the approval transaction's shoot lock.
+     * Later client curation must not silently change the marketing selection.
+     */
+    public function saveMissingFeaturedCover(Shoot $shoot): void
+    {
+        if (! $shoot->is_featured || $shoot->is_private_listing || $shoot->is_listing_hidden
+            || ! in_array($shoot->workflow_status ?: $shoot->status, [Shoot::STATUS_READY, Shoot::STATUS_DELIVERED], true)
+            || $shoot->featuredHomepageImages()->exists()) {
+            return;
+        }
+
+        $heroes = $shoot->files()->where('is_cover', true)->limit(2)->lockForUpdate()->get();
+        $hero = $heroes->first();
+        if ($heroes->count() !== 1 || $hero->isExtra() || data_get($hero->metadata, 'reference_only')
+            || in_array(strtolower((string) $hero->media_type), ['reference', 'additional'], true)
+            || ! app(ShootAuthorizationSupport::class)->isClientHeroEligibleFile($hero)
+            || ! app(\App\Services\FeaturedShootPayloadService::class)->isUsableImage($hero)
+            || ! app(ShootClientReleaseAccessService::class)->allowsClientPreview($shoot, $hero)
+            || ! app(PublicTourImage::class)->canPublishFile($hero, $shoot)) {
+            return;
+        }
+
+        // Only expose a browser rendition automatically. Never pick another photo
+        // or publish an original merely because the gallery has no saved images.
+        $web = $hero->web_path ?: $hero->thumbnail_path;
+        if (blank($web)) {
+            return;
+        }
+
+        $shoot->featuredHomepageImages()->create([
+            'shoot_file_id' => $hero->id,
+            'sort_order' => 1,
+            'alt_text' => $shoot->featured_homepage_title ?: $shoot->address,
+            'focal_point' => '50% 50%',
+            'variant_640_path' => $hero->thumbnail_path ?: $web,
+            'variant_1280_path' => $web,
+            'variant_1920_path' => $web,
+        ]);
+    }
+
     protected function syncFeaturedHomepageImages(Shoot $shoot, array $images): void
     {
         $normalizedImages = collect($images)
