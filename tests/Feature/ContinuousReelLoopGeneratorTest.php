@@ -210,10 +210,24 @@ class ContinuousReelLoopGeneratorTest extends TestCase
         $this->runJob($workspace->id);
         $this->assertSame('failed', $workspace->refresh()->status);
         $this->assertStringContainsString('not confirmed', $workspace->error);
-        $path = "/api/studio/workspaces/{$workspace->id}/generate";
+        $uri = "/api/studio/workspaces/{$workspace->id}";
+        $timeline = $workspace->config['timeline'];
+        $timeline['continuousReel']['beats'][7]['caption'] = 'A new sign-off';
+        $this->patchJson($uri, ['version' => $workspace->version, 'config' => ['timeline' => $timeline]])->assertOk();
+        $workspace->refresh();
+        $path = $uri.'/generate';
+        $this->postJson($path, self::ORDER)->assertConflict();
+        foreach ([0, 7] as $stage) {
+            $changed = $timeline;
+            $changed['variants'][0]['clips'][$stage]['effect']['prompt'] = 'A different turn around the room.';
+            $this->patchJson($uri, ['config' => ['timeline' => $changed]])->assertConflict();
+        }
         $this->postJson($path, ['requestId' => 'other', 'version' => $workspace->version])->assertConflict();
         $key = 'muse-return-'.$workspace->operation['continuous']['fingerprint'];
         $state = new WorkspaceProviderState($workspace, $workspace->operation['id']);
+        $state->saveReceipt($key, $workspace->operation['providerState'][$key]['receiptId'],
+            ['id' => 'req-1', 'model' => ContinuousReel::MODEL]);
+        $this->postJson($path, self::ORDER)->assertConflict();
         $state->saveReceipt($key, $workspace->operation['providerState'][$key]['receiptId'],
             ['id' => 'req-2', 'model' => ContinuousReel::RETURN_MODEL]);
         $this->postJson($path, self::ORDER)->assertAccepted();

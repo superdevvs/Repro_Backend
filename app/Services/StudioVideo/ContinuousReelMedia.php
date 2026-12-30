@@ -104,24 +104,98 @@ final class ContinuousReelMedia
         }
     }
 
-    /** Preserve the original H.264 frames. Only the ambient track is remixed. */
-    public function finish(string $dir): void
+    /** Check an existing master before authorizing payment. Do not turn damaged
+     * footage into a new generation or run a full decode in an HTTP request.
+     */
+    public static function checkCachedMaster(StudioWorkspace $workspace): void
     {
-        $input = ['-protocol_whitelist', 'file,pipe', '-format_whitelist', 'mov', '-i', $dir.'/source.mp4'];
+        $reservation = ContinuousReel::reservation($workspace);
+        if (! $reservation['reuse']) {
+            return;
+        }
+        $path = ClipPlanner::clipPath($workspace, $reservation['fingerprint']);
+        try {
+            self::probe(ContinuousReelFiles::disk()->path($path));
+        } catch (StudioProviderException) {
+            abort(409, 'The saved Reel could not be read. Ask the team to restore it before placing another order.');
+        }
+    }
+
+    private static function input(string $path): array
+    {
+        return ['-protocol_whitelist', 'file,pipe', '-format_whitelist', 'mov', '-i', $path];
+    }
+
+    private static function probe(string $path): void
+    {
         $probe = Process::timeout(30)->run([
             config('studio.ffprobe_path'), '-v', 'error', '-show_entries',
-            'stream=codec_type,codec_name,width,height,duration', '-of', 'json', ...$input,
+            'stream=codec_type,codec_name,width,height,duration', '-of', 'json', ...self::input($path),
         ]);
         $streams = collect(json_decode($probe->output(), true)['streams'] ?? []);
         $video = $streams->firstWhere('codec_type', 'video');
         $audio = $streams->firstWhere('codec_type', 'audio');
-        if (! $probe->successful() || ($video['codec_name'] ?? '') !== 'h264' || $video['width'] !== 720 || $video['height'] !== 1280
+        if (! $probe->successful() || ($video['codec_name'] ?? '') !== 'h264' || ($video['width'] ?? null) !== 720 || ($video['height'] ?? null) !== 1280
             || abs((float) ($video['duration'] ?? 0) - ContinuousReel::SECONDS) > 0.1) {
             throw new StudioProviderException('The returned Reel did not pass the 30-second vertical video check.');
         }
         if (! $audio || (float) ($audio['duration'] ?? 0) < 29.75) {
             throw new StudioProviderException('The Reel is missing its ambient audio. The take was held for review.');
         }
+    }
+
+    /** The MP4 is the paid asset. Repair a lost poster locally, preserving the
+     * exact first frame for loops and the normal 1.5-second opening for tours.
+     */
+    public function reuse(StudioWorkspace $workspace, WorkspaceProviderState $state, string $fingerprint): void
+    {
+        $disk = ContinuousReelFiles::disk();
+        $master = $disk->path(ClipPlanner::clipPath($workspace, $fingerprint));
+        $poster = ClipPlanner::framePath($workspace, $fingerprint);
+        $repair = ! $disk->exists($poster) || ! self::validPoster($disk->get($poster));
+        self::probe($master);
+        $time = ! empty($workspace->config['timeline']['continuousReel']['loop']) ? '0' : '1.5';
+        // Decode through the last frame even when the early poster frame is valid.
+        $result = Process::timeout(180)->run([
+            config('studio.ffmpeg_path'), '-v', 'error', '-nostdin', '-xerror', '-threads', '2', '-filter_threads', '1',
+            ...self::input($master), '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-',
+            ...($repair ? ['-map', '0:v:0', '-ss', $time, '-frames:v', '1', '-c:v', 'mjpeg',
+                '-threads', '1', '-q:v', '2', '-f', 'image2pipe', 'pipe:1'] : []),
+        ]);
+        $jpeg = rtrim($result->output(), "\r\n");
+        if (! $result->successful() || ($repair && ! self::validPoster($jpeg))) {
+            throw new StudioProviderException('The saved Reel could not be decoded. Ask the team to restore it.');
+        }
+        if (! $repair) {
+            return;
+        }
+        $state->assertActive();
+        $temporary = $poster.'.'.Str::uuid().'.tmp';
+        try {
+            if (! $disk->put($temporary, $jpeg, 'private') || ! $disk->move($temporary, $poster)) {
+                throw new RuntimeException('The Reel poster could not be restored yet.');
+            }
+        } finally {
+            $disk->delete($temporary);
+        }
+    }
+
+    private static function validPoster(?string $bytes): bool
+    {
+        if (! $bytes || ! str_ends_with($bytes, "\xff\xd9")) {
+            return false;
+        }
+        $size = @getimagesizefromstring($bytes);
+
+        return $size && $size[0] === 720 && $size[1] === 1280 && $size[2] === IMAGETYPE_JPEG
+            && @imagecreatefromstring($bytes) !== false;
+    }
+
+    /** Preserve the original H.264 frames. Only the ambient track is remixed. */
+    public function finish(string $dir): void
+    {
+        $input = self::input($dir.'/source.mp4');
+        self::probe($dir.'/source.mp4');
 
         $ffmpeg = [config('studio.ffmpeg_path'), '-v', 'error', '-nostdin', '-xerror', '-threads', '2', '-filter_threads', '1'];
         $scan = Process::timeout(180)->run([

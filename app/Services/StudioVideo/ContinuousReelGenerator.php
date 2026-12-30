@@ -42,9 +42,9 @@ final class ContinuousReelGenerator
 
         try {
             $disk = ContinuousReelFiles::disk();
-            if ($disk->exists(ClipPlanner::clipPath($workspace, $fingerprint))
-                && $disk->exists(ClipPlanner::framePath($workspace, $fingerprint))) {
+            if ($disk->exists(ClipPlanner::clipPath($workspace, $fingerprint))) {
                 $this->authorize($workspace);
+                $this->delivery->reuse($workspace, $state, $fingerprint);
 
                 return true;
             }

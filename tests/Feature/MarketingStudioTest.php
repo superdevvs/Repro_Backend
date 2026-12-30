@@ -122,6 +122,25 @@ class MarketingStudioTest extends TestCase
             'format' => $format, 'title' => 'The quiet tour', 'document' => ['headline' => '  Space  ', 'caption' => '', 'layers' => []]];
     }
 
+    public function test_reel_revisions_restore_the_selected_film_and_leave_legacy_recipes_unchanged(): void
+    {
+        $uri = self::API.'projects/'.$this->id;
+        $legacy = ['id' => 1005, 'shots' => [['clip' => 0, 'line' => 'The original route']]];
+        $save = $this->save($this->review());
+        $save['document'] = ['recipe' => $legacy];
+        $this->postJson(self::API.'save', $save)->assertOk();
+        $this->getJson($uri)->assertOk()->assertJsonPath('document.recipe', $legacy);
+
+        $selected = $legacy + ['film' => hash('sha256', 'alternate tour')];
+        $next = $this->save($this->review([], 1));
+        $next['document'] = ['recipe' => $selected];
+        $this->postJson(self::API.'save', $next)->assertOk();
+        $this->getJson($uri)->assertOk()->assertJsonPath('document.recipe', $selected);
+        $this->getJson($uri.'?version=1')->assertOk()->assertJsonPath('document.recipe', $legacy)
+            ->assertJsonMissingPath('document.recipe.film');
+        $this->assertDatabaseCount('listing_studio_credit_entries', 0);
+    }
+
     public function test_simultaneous_retries_behind_a_busy_writer_share_one_receipt(): void
     {
         $this->subscription();

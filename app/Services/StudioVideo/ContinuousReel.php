@@ -2,10 +2,12 @@
 
 namespace App\Services\StudioVideo;
 
+use App\Exceptions\StudioProviderException;
 use App\Models\ShootFile;
 use App\Models\StudioWorkspace;
 use App\Models\User;
 use App\Services\SocialStudio\SocialMedia;
+use App\Services\Studio\WorkspaceProviderReceipt;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\Process\ExecutableFinder;
 
@@ -174,6 +176,51 @@ final class ContinuousReel
         $key = array_key_first(self::plan($workspace));
 
         return ['fingerprint' => $key, 'reuse' => ClipPlanner::hasClip($workspace, $key)];
+    }
+
+    /** An ambiguous submission can outlive a worker error or cancellation. */
+    public static function pending(array $operation): array
+    {
+        return array_filter($operation['providerState'] ?? [], static function ($state, $key): bool {
+            if (! str_starts_with($key, 'muse-')) {
+                return false;
+            }
+            $model = str_starts_with($key, 'muse-return-') ? self::RETURN_MODEL : self::MODEL;
+
+            return ! empty($state['submitting']) || ($state['model'] ?? null) !== $model
+                || ! is_string($state['id'] ?? null) || trim($state['id']) === '';
+        }, ARRAY_FILTER_USE_BOTH);
+    }
+
+    public static function matchesReservation(StudioWorkspace $workspace): bool
+    {
+        return isset($workspace->config['timeline']['continuousReel'])
+            && ($workspace->operation['continuous']['fingerprint'] ?? null) === array_key_first(self::plan($workspace));
+    }
+
+    /** Check the private receipt before opening another credit reservation or card checkout.
+     * The worker will restore it using the same operation and stage identifiers.
+     */
+    public static function assertCanResume(StudioWorkspace $workspace, bool $same): void
+    {
+        $operation = $workspace->operation;
+        $message = 'The last Reel is unconfirmed. Resume the original request once its receipt has been verified.';
+        abort_unless($same && self::matchesReservation($workspace), 409, $message);
+        $fingerprint = $operation['continuous']['fingerprint'];
+        $models = ['muse-'.$fingerprint => self::MODEL];
+        if (! empty($workspace->config['timeline']['continuousReel']['loop'])) {
+            $models['muse-return-'.$fingerprint] = self::RETURN_MODEL;
+        }
+        foreach (self::pending($operation) as $key => $marker) {
+            abort_unless(isset($models[$key]) && ! empty($marker['submitting']) && is_string($marker['receiptId'] ?? null)
+                && $marker['receiptId'] !== '' && (! str_starts_with($key, 'muse-return-') || isset($operation['providerState']['muse-'.$fingerprint])), 409, $message);
+            try {
+                $receipt = app(WorkspaceProviderReceipt::class)->read($workspace->id, $operation['id'], $key, $marker['receiptId']);
+            } catch (StudioProviderException) {
+                abort(409, $message);
+            }
+            abort_unless(($receipt['model'] ?? null) === $models[$key] && trim($receipt['id']) !== '' && empty($receipt['submitting']), 409, $message);
+        }
     }
 
     /** Both stages of a loop belong to the same priced master. */

@@ -60,9 +60,9 @@ class ContinuousReelLoopMediaTest extends TestCase
         $this->clip('ending.mp4', 122, 24, false, true);
         $disk = Storage::fake('studio_reels');
         config(['filesystems.disks.studio_reels.root' => $disk->path('')]);
-        $workspace = new StudioWorkspace(['id' => (string) Str::uuid(), 'config' => ['timeline' => ['continuousReel' => []]]]);
+        $workspace = new StudioWorkspace(['id' => (string) Str::uuid(), 'config' => ['timeline' => ['continuousReel' => ['loop' => true]]]]);
         $state = $this->createMock(WorkspaceProviderState::class);
-        $state->expects($this->once())->method('assertActive');
+        $state->expects($this->exactly(2))->method('assertActive');
         $key = hash('sha256', 'loop');
         $start = 'https://v3.fal.media/source.mp4';
         $end = 'https://fal.media/ending.mp4';
@@ -80,6 +80,12 @@ class ContinuousReelLoopMediaTest extends TestCase
         $this->assertSame($first, $disk->get($poster));
         $this->assertEqualsCanonicalizing([$poster, $master], $disk->allFiles());
         $this->assertLoop($disk->path($master));
+        $digest = hash_file('sha256', $disk->path($master));
+        $disk->delete($poster);
+        $media->reuse($workspace, $state, $key);
+        $this->assertSame($digest, hash_file('sha256', $disk->path($master)));
+        $this->assertSame([720, 1280, IMAGETYPE_JPEG], array_slice(getimagesize($disk->path($poster)), 0, 3));
+        $this->assertEqualsCanonicalizing([$poster, $master], $disk->allFiles());
     }
 
     public function test_resamples_a_different_native_rate_and_rejects_reversed_endpoints(): void

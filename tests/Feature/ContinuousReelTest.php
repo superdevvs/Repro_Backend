@@ -64,6 +64,9 @@ class ContinuousReelTest extends TestCase
         Process::fake(function (PendingProcess $process) {
             $cmd = $process->command;
             if ($cmd[0] === config('studio.ffprobe_path')) {
+                if (File::get(end($cmd)) === 'damaged-header') {
+                    return Process::result(exitCode: 1);
+                }
                 $streams = [['codec_type' => 'video', 'width' => 720, 'height' => 1280, 'duration' => '30', 'codec_name' => 'h264']];
                 if (! $this->missingAudio) {
                     $streams[] = ['codec_type' => 'audio', 'duration' => '30'];
@@ -72,6 +75,19 @@ class ContinuousReelTest extends TestCase
                 return Process::result(json_encode(['streams' => $streams]));
             }
             $this->assertSame(config('studio.ffmpeg_path'), $cmd[0]);
+            if (str_ends_with($cmd[array_search('-i', $cmd, true) + 1], '.mp4') && in_array('null', $cmd, true) && ! in_array('-af', $cmd, true)) {
+                $input = File::get($cmd[array_search('-i', $cmd, true) + 1]);
+                if ($input === 'damaged-frames') {
+                    return Process::result(exitCode: 1);
+                }
+                if (in_array('image2pipe', $cmd, true)) {
+                    $this->assertSame('1.5', $cmd[array_search('-ss', $cmd, true) + 1]);
+
+                    return Process::result($this->jpeg(720, 1280));
+                }
+
+                return Process::result();
+            }
             if (in_array('-frames:v', $cmd, true)) {
                 File::put(end($cmd), 'poster');
 
@@ -309,6 +325,104 @@ class ContinuousReelTest extends TestCase
         $this->assertEmpty($this->submits);
         $this->assertEmpty($this->uploads);
         Http::assertSent(fn (HttpRequest $r) => str_ends_with($r->url(), '/requests/resume-1/status'));
+    }
+
+    #[TestWith(['failed'])]
+    #[TestWith(['cancelled'])]
+    public function test_caption_edits_preserve_the_pending_receipt_and_only_resume_the_original_take(string $status): void
+    {
+        $workspace = $this->draft($this->tester());
+        $uri = "/api/studio/workspaces/{$workspace->id}";
+        $order = ['requestId' => 'original', 'version' => 1];
+        $this->postJson($uri.'/generate', $order)->assertAccepted();
+        $operation = $workspace->refresh()->operation['id'];
+        $state = new WorkspaceProviderState($workspace, $operation);
+        $key = 'muse-'.array_key_first(ContinuousReel::plan($workspace));
+        $state->put($key, ['submitting' => true, 'receiptId' => 'delayed']);
+        if ($status === 'cancelled') {
+            $this->postJson($uri.'/cancel')->assertOk();
+        } else {
+            $this->runJob($workspace->id);
+        }
+        $timeline = $workspace->refresh()->config['timeline'];
+        $timeline['continuousReel']['beats'][0]['caption'] = 'Updated caption';
+        $timeline['continuousReel']['title'] = 'Updated title';
+        $timeline['continuousReel']['hideCaptions'] = true;
+        $this->patchJson($uri, ['version' => $workspace->version, 'config' => ['timeline' => $timeline]])
+            ->assertOk()->assertJsonPath('data.status', $status)->assertJsonPath('data.operationReceipt.id', $operation);
+        $this->assertSame($key, 'muse-'.array_key_first(ContinuousReel::plan($workspace->refresh())));
+        $order['version'] = $workspace->version;
+        $timeline['variants'][0]['clips'][0]['effect']['prompt'] = 'A different camera move';
+        $this->patchJson($uri, ['config' => ['timeline' => $timeline]])->assertConflict();
+        $this->patchJson($uri, ['config' => ['timeline' => null]])->assertConflict();
+        $this->postJson($uri.'/generate', ['requestId' => 'new', 'version' => $workspace->version])->assertConflict();
+        $this->postJson($uri.'/generate', $order)->assertConflict();
+        foreach ([['id' => 'bad', 'model' => 'wrong/model'], ['model' => ContinuousReel::MODEL]] as $invalid) {
+            $state->saveReceipt($key, 'delayed', $invalid);
+            $this->postJson($uri.'/generate', $order)->assertConflict();
+        }
+        Queue::assertPushed(ProcessStudioVideo::class, 1);
+        $state->saveReceipt($key, 'delayed', ['id' => 'accepted', 'model' => ContinuousReel::MODEL]);
+        $this->postJson($uri.'/generate', $order)->assertAccepted()->assertJsonPath('data.operationReceipt.id', $operation);
+        $this->runJob($workspace->id);
+        $this->assertSame('completed', $workspace->refresh()->status);
+        $this->assertSame('Updated caption', $workspace->config['timeline']['continuousReel']['beats'][0]['caption']);
+        $this->assertEmpty($this->uploads);
+        $this->assertEmpty($this->submits);
+    }
+
+    #[TestWith(['missing'])]
+    #[TestWith(['damaged'])]
+    #[TestWith(['valid'])]
+    public function test_a_cached_master_is_reused_and_only_an_unusable_poster_is_repaired(string $condition): void
+    {
+        $workspace = $this->draft($this->tester());
+        $key = array_key_first(ContinuousReel::plan($workspace));
+        $master = ClipPlanner::clipPath($workspace, $key);
+        $poster = ClipPlanner::framePath($workspace, $key);
+        $disk = ContinuousReelFiles::disk();
+        $disk->put($master, 'original-master');
+        $original = $this->jpeg(720, 1280, 180);
+        if ($condition !== 'missing') {
+            $disk->put($poster, $condition === 'valid' ? $original : substr($original, 0, -100));
+        }
+        $pricing = app(VideoPricing::class)->quote($workspace);
+        $this->assertSame(0, $pricing['aiClips']);
+        $this->assertSame(1900, $pricing['totalPriceCents']);
+        $uri = "/api/studio/workspaces/{$workspace->id}";
+        $this->postJson($uri.'/generate', ['version' => 1, 'requestId' => 'reuse'])->assertAccepted();
+        $this->runJob($workspace->id);
+        $this->assertSame('completed', $workspace->refresh()->status, $workspace->error ?? '');
+        $this->assertSame('original-master', $disk->get($master));
+        $this->assertSame($condition === 'valid' ? $original : $this->jpeg(720, 1280), $disk->get($poster));
+        $this->assertEqualsCanonicalizing([$master, $poster], $disk->allFiles());
+        $files = $this->getJson($uri)->assertOk()->json('data.videoFiles');
+        $this->get(array_values($files['renders'])[0]['posterUrl'])->assertOk();
+        $this->assertEmpty($this->submits);
+        $this->assertEmpty($this->uploads);
+    }
+
+    public function test_corrupt_master_stops_before_checkout_or_fails_decode_without_buying_a_replacement(): void
+    {
+        $workspace = $this->draft($this->tester());
+        $key = array_key_first(ContinuousReel::plan($workspace));
+        $master = ClipPlanner::clipPath($workspace, $key);
+        $disk = ContinuousReelFiles::disk();
+        $disk->put($master, 'damaged-header');
+        $uri = "/api/studio/workspaces/{$workspace->id}/generate";
+        $input = ['version' => 1, 'requestId' => 'reuse'];
+        $this->postJson($uri, $input)->assertConflict();
+        Queue::assertNotPushed(ProcessStudioVideo::class);
+        $this->assertSame('draft', $workspace->refresh()->status);
+        $disk->put($master, 'damaged-frames');
+        $this->postJson($uri, $input)->assertAccepted();
+        $this->runJob($workspace->id);
+        $this->assertSame('failed', $workspace->refresh()->status);
+        $this->assertStringContainsString('could not be decoded', $workspace->error);
+        $this->assertSame([$master], $disk->allFiles());
+        $this->assertEmpty($workspace->outputs);
+        $this->assertEmpty($this->submits);
+        $this->assertEmpty($this->uploads);
     }
 
     public function test_interrupted_reel_delivery_keeps_the_cached_master_private_until_a_successful_retry(): void

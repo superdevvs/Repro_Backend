@@ -16,6 +16,8 @@ use App\Services\Studio\WorkspaceProcessor;
 use App\Services\Studio\WorkspaceSceneTreatments;
 use App\Services\Studio\WorkspaceVideoAudio;
 use App\Services\Studio\WorkspaceVideoOptions;
+use App\Services\StudioVideo\ContinuousReel;
+use App\Services\StudioVideo\ContinuousReelMedia;
 use App\Services\StudioVideo\VideoGenerationAccess;
 use App\Services\StudioVideo\VideoNotifications;
 use Illuminate\Http\JsonResponse;
@@ -227,7 +229,12 @@ class StudioWorkspaceController extends StudioController
             $reviewFields = ['reviewedOutputIds', 'reviewedFrameIds'];
             $changed = $record->media !== $media || StudioWorkspace::canonicalConfig(\Illuminate\Support\Arr::except($previousConfig, $reviewFields)) !== StudioWorkspace::canonicalConfig(\Illuminate\Support\Arr::except($config, $reviewFields)) || (isset($data['presetId']) && $record->preset_id !== $data['presetId']);
             $record->fill(['name' => $data['name'] ?? $record->name, 'preset_id' => $data['presetId'] ?? $record->preset_id, 'media' => $media, 'config' => $config, 'version' => $record->version + 1]);
-            if ($changed) {
+            if ($changed && ContinuousReel::pending($record->operation ?? [])) {
+                // Captions and titles are local edits. Keep the operation ID and both
+                // provider checkpoints so that a late receipt can still be recovered.
+                abort_unless(ContinuousReel::matchesReservation($record), 409,
+                    'An earlier Reel submission is unconfirmed. Resolve that request before changing the footage.');
+            } elseif ($changed) {
                 $record->fill(['status' => $preparationChanged || ! $record->prepared_frames ? 'draft' : 'ready', 'prepared_frames' => $preparationChanged ? [] : $record->prepared_frames, 'operation' => null, 'error' => null, 'progress' => null]);
             }
             $record->save();
@@ -677,6 +684,11 @@ class StudioWorkspaceController extends StudioController
             app(\App\Services\StudioVideo\VideoScenes::class)->assertEffectsFit($record);
             app(\App\Services\StudioVideo\MotionPromptModeration::class)->assertAllowed($record);
         }
+        if ($type === 'generate' && isset($record->config['timeline']['continuousReel'])
+            && ! $record->isBusy() && (($record->operation['key'] ?? null) !== $key || $record->status !== 'completed')) {
+            // Never run media tools while holding the SQLite write transaction.
+            ContinuousReelMedia::checkCachedMaster($record);
+        }
         $dispatch = false;
         $reviewedVersion = $record->version;
         $reserve = function () use ($request, $record, $type, $payload, $key, $originalTargets, $originalSources, $reviewedVersion, &$dispatch): StudioWorkspace {
@@ -755,11 +767,8 @@ class StudioWorkspaceController extends StudioController
                     abort_unless(($same && $record->status === 'failed') || ($record->version === $request->integer('version')
                         && $record->version === $reviewedVersion), 409, 'The Reel changed. Review the updated plan before ordering.');
                     \App\Services\StudioVideo\ContinuousReel::assertSources($record->config['timeline'], $record->media, $request->user());
-                    if (! $same && $record->status === 'failed') {
-                        $pending = collect($old['providerState'] ?? [])->contains(
-                            fn ($state, $name) => str_starts_with($name, 'muse-') && ! empty($state['submitting'])
-                        );
-                        abort_if($pending, 409, 'The last Reel is unconfirmed. Resume the existing request to check its receipt.');
+                    if (ContinuousReel::pending($old)) {
+                        ContinuousReel::assertCanResume($record, $same);
                     }
                 } else {
                     abort_unless(\App\Services\StudioVideo\VideoRenderer::configured(), 503, 'Video rendering is not set up on this server yet. Your draft is saved.');
@@ -789,7 +798,8 @@ class StudioWorkspaceController extends StudioController
                 $availability = $settings->readiness('custom-revision', $settings->route('revision'));
                 abort_unless($availability['ready'], 422, $availability['reason'] ?? 'AI refinement is not configured.');
             }
-            $resuming = $same && $record->status === 'failed';
+            $resuming = $same && ($record->status === 'failed'
+                || ($record->status === 'cancelled' && ContinuousReel::pending($old)));
             $operation = $resuming ? $old : ['id' => (string) Str::uuid(), 'key' => $key, 'type' => $type, 'payload' => $payload, 'completed' => [], 'requests' => []];
             if ($record->preset_id === 'video-editor') {
                 // Retries keep paid checkpoints and operation ID, but must not inherit a previous alert.
