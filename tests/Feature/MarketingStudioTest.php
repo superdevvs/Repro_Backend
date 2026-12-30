@@ -122,6 +122,22 @@ class MarketingStudioTest extends TestCase
             'format' => $format, 'title' => 'The quiet tour', 'document' => ['headline' => '  Space  ', 'caption' => '', 'layers' => []]];
     }
 
+    public function test_only_beat_tour_saves_nineteen_cuts_with_its_music_and_framing(): void
+    {
+        $shots = array_fill(0, 19, ['clip' => 7, 'sec' => 0.5, 'photo' => true,
+            'focus' => ['x' => 0.4, 'y' => 0.6, 'w' => 0.3, 'h' => 0.2, 'label' => 'chair']]);
+        $save = $this->save($this->review());
+        $recipe = ['id' => 9001, 'shots' => $shots, 'beat' => ['kind' => 'neural', 'seed' => 714]];
+        $save['document'] = ['recipe' => $recipe];
+        $this->postJson(self::API.'save', $save)->assertOk();
+        $this->getJson(self::API.'projects/'.$this->id)->assertOk()->assertJsonPath('document.recipe', $recipe);
+        foreach ([[9001, 20], [1005, 13]] as [$id, $count]) {
+            $next = $this->save($this->review([], 1));
+            $next['document'] = ['recipe' => ['id' => $id, 'shots' => array_fill(0, $count, $shots[0])]];
+            $this->postJson(self::API.'save', $next)->assertStatus(422);
+        }
+    }
+
     public function test_reel_revisions_restore_the_selected_film_and_leave_legacy_recipes_unchanged(): void
     {
         $uri = self::API.'projects/'.$this->id;

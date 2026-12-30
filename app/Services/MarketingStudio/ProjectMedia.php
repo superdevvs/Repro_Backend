@@ -74,7 +74,7 @@ final class ProjectMedia
     {
         Validator::make($data, [
             'listing' => 'sometimes|nullable|string|max:64',
-            'recipe.shots' => 'sometimes|array|list|max:12',
+            'recipe.shots' => 'sometimes|array|list|max:'.(data_get($data, 'recipe.id') === 9001 ? 19 : 12),
             'recipe.floorplan' => 'sometimes|nullable|array:shootId,fileId,reviewed,points',
             'recipe.floorplan.shootId' => 'required_with:recipe.floorplan|integer|min:1',
             'recipe.floorplan.fileId' => 'required_with:recipe.floorplan|integer|min:1',
