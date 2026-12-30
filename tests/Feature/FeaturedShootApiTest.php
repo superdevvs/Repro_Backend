@@ -187,6 +187,30 @@ class FeaturedShootApiTest extends TestCase
     }
 
     #[Test]
+    public function featured_feeds_sign_images_for_the_public_site_when_the_proxy_uses_another_host(): void
+    {
+        config([
+            'services.repro_dashboard.api_key' => 'secret-token',
+            'app.url' => 'https://reprodashboard.com',
+            'media.download_origin' => 'https://downloads.reprodashboard.com',
+            'media.read_from_r2' => false, 'media.r2_only' => false,
+        ]);
+        Storage::fake('public');
+        $shoot = Shoot::factory()->create(['is_featured' => true]);
+        $key = "shoots/{$shoot->id}/web/featured photo.webp";
+        Storage::disk('public')->put($key, 'preview');
+        $file = $this->makeShootFile($shoot, User::factory()->admin()->create(), 'photo.jpg', $key);
+        $shoot->featuredHomepageImages()->create(['shoot_file_id' => $file->id, 'sort_order' => 1]);
+        foreach (['featured-shoot' => 'images.0.url', 'featured-shoots' => 'shoots.0.cover_image.srcset.1280'] as $route => $path) {
+            $url = $this->withHeader('Authorization', 'Bearer secret-token')
+                ->getJson('https://proxy.example.test/api/v1/'.$route)->assertOk()->json($path);
+            $this->assertStringStartsWith('https://reprodashboard.com/api/public/shoot-media/file/', $url);
+            $this->assertTrue(\Illuminate\Support\Facades\URL::hasValidSignature(\Illuminate\Http\Request::create($url)));
+            $this->assertSame('https://proxy.example.test', url('/'));
+        }
+    }
+
+    #[Test]
     public function featured_shoots_endpoint_returns_multiple_featured_shoots(): void
     {
         config(['services.repro_dashboard.api_key' => 'secret-token']);

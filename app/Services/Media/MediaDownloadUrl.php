@@ -34,6 +34,13 @@ class MediaDownloadUrl
             }
             $generator->forceRootUrl($origin);
             $generator->forceScheme('https');
+        } elseif (! $download && request()->routeIs('api.v1.featured-shoot', 'api.v1.featured-shoots')) {
+            // The marketing proxy can call a different origin from the one
+            // visitors use. Sign the public host before issuing the preview.
+            $origin = rtrim((string) config('app.url'), '/');
+            $generator->setRequest($generator->getRequest());
+            $generator->useOrigin($origin);
+            $generator->forceScheme(parse_url($origin, PHP_URL_SCHEME));
         }
 
         $parameters = ['path' => $key];
