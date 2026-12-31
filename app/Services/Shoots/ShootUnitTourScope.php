@@ -125,7 +125,35 @@ class ShootUnitTourScope
             if (str_starts_with($key, 'iguide_') || str_starts_with($key, 'cubicasa_')) $view->setAttribute($key, $safe['provider_data'][$key] ?? null);
         }
         $view->tour_links = array_replace(Arr::only($shoot->tour_links ?? [], self::INHERITED_SETTINGS), $safe['tour_links']);
+        // Inherit only the building classification. Keep the unit's own facts and provider scope.
+        $details = $view->property_details;
+        $type = $this->tourPropertyType($details) ?? $this->tourPropertyType($shoot->property_details);
+        unset($details['propertyType'], $details['property_type']);
+        if ($type !== null) {
+            $details['property_type'] = $type;
+        }
+        $view->property_details = $details;
+
         return $view;
+    }
+
+    private function tourPropertyType(mixed $details): ?string
+    {
+        if (is_string($details)) {
+            $details = json_decode($details, true);
+        }
+        $type = $details['property_type'] ?? null;
+        if (is_string($type) && trim($type) !== '') {
+            return trim($type);
+        }
+
+        // The historical alias also carries the broad booking category on newer shoots.
+        $legacy = $details['propertyType'] ?? null;
+        if (! is_string($legacy) || in_array(strtolower(trim($legacy)), ['', 'residential', 'commercial'], true)) {
+            return null;
+        }
+
+        return trim($legacy);
     }
 
     /** Shared by anonymous tours and authenticated client payloads; presentation and facts remain editable. */

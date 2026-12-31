@@ -38,6 +38,53 @@ class ShootUnitToursTest extends TestCase
         return [$admin, $shoot, $units];
     }
 
+    public function test_public_unit_tours_inherit_only_the_building_classification_and_keep_unit_overrides(): void
+    {
+        [, $shoot, $units] = $this->property();
+        [$first] = $units[0];
+        [$second] = $units[1];
+        $shoot->updateQuietly(['property_details' => [
+            'property_type' => 'Multi-Family Residential', 'propertyType' => 'residential',
+            'beds' => 12, 'lockboxCode' => 'BUILDING-PRIVATE', 'price' => 987654, 'description' => 'BUILDING-ONLY',
+        ]]);
+        $first->update(['property_details' => ['propertyType' => 'residential']]);
+        $second->update(['property_details' => ['propertyType' => 'Condominium', 'description' => 'SECOND-ONLY']]);
+        foreach (['branded', 'mls', 'g-mls'] as $variant) {
+            $url = "/api/public/shoots/{$shoot->id}/{$variant}?unitId=";
+            $this->getJson($url.$first->id)->assertOk()
+                ->assertJsonPath('property_details.property_type', 'Multi-Family Residential')
+                ->assertJsonMissingPath('property_details.propertyType')
+                ->assertJsonMissingPath('property_details.lockboxCode')
+                ->assertJsonPath('property_details.price', null)
+                ->assertJsonPath('property_details.bedrooms', 0)
+                ->assertJsonPath('property_details.description', null)
+                ->assertDontSee('SECOND-ONLY')->assertDontSee('Condominium');
+            $this->getJson($url.$second->id)->assertOk()
+                ->assertJsonPath('property_details.property_type', 'Condominium')
+                ->assertJsonPath('property_details.description', 'SECOND-ONLY')
+                ->assertDontSee('Multi-Family Residential')->assertDontSee('BUILDING-PRIVATE');
+        }
+        $this->assertSame(['propertyType' => 'residential'], $first->fresh()->property_details);
+        $this->assertSame('Condominium', $second->fresh()->property_details['propertyType']);
+    }
+
+    public function test_unit_tour_type_follows_parent_edits_and_ignores_booking_categories(): void
+    {
+        [, $shoot, $units] = $this->property();
+        [$unit] = $units[0];
+        $url = "/api/public/shoots/{$shoot->id}/branded?unitId={$unit->id}";
+        $shoot->updateQuietly(['property_details' => ['propertyType' => 'Multi-Family Residential']]);
+        $this->getJson($url)->assertOk()->assertJsonPath('property_details.property_type', 'Multi-Family Residential');
+        $shoot->updateQuietly(['property_details' => ['property_type' => 'Commercial', 'propertyType' => 'residential']]);
+        $this->getJson($url)->assertOk()->assertJsonPath('property_details.property_type', 'Commercial');
+        $shoot->updateQuietly(['property_details' => ['property_type' => ' ', 'propertyType' => 'commercial']]);
+        $this->getJson($url)->assertOk()->assertJsonMissingPath('property_details.property_type')
+            ->assertJsonMissingPath('property_details.propertyType');
+        $unit->update(['property_details' => ['property_type' => 'Apartment', 'propertyType' => 'Old classification']]);
+        $this->getJson($url)->assertOk()->assertJsonPath('property_details.property_type', 'Apartment')
+            ->assertDontSee('Old classification');
+    }
+
     public function test_unit_public_variants_inherit_only_presentation_settings_and_reject_foreign_units(): void
     {
         [$admin, $shoot, $units] = $this->property();
