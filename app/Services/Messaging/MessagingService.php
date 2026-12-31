@@ -25,6 +25,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 use RuntimeException;
 use Illuminate\Support\Str;
 
@@ -1245,6 +1246,17 @@ class MessagingService
 
     public function dispatchStoredEmailMessage(Message $message): Message
     {
+        // Recipients may have been locked since a manual message was scheduled or deferred.
+        if ($message->channel === 'EMAIL' && $message->send_source === 'MANUAL') {
+            try {
+                PhotographerEmailGuard::check($message->to_address, $message->cc_addresses_json ?? [], $message->bcc_addresses_json ?? []);
+            } catch (ValidationException $exception) {
+                $message->forceFill(['status' => 'CANCELLED', 'error_message' => $exception->getMessage()])->save();
+
+                return $message->refresh();
+            }
+        }
+
         if (app(ShootPaymentReminderEligibility::class)->storedReminderIsStale($message)) {
             $message->forceFill(['status' => 'CANCELLED', 'error_message' => 'Payment reminder is no longer current.'])->save();
 

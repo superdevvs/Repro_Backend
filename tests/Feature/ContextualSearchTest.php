@@ -165,6 +165,21 @@ class ContextualSearchTest extends TestCase
             ->assertJsonPath('meta.representatives.0', 'Directory Rep');
     }
 
+    public function test_active_directory_excludes_locked_photographers_from_rows_and_counts(): void
+    {
+        Sanctum::actingAs(User::factory()->create(['role' => 'admin']));
+        $active = User::factory()->create(['role' => 'photographer', 'account_status' => 'active']);
+        User::factory()->create(['role' => 'photographer', 'account_status' => 'locked']);
+        User::factory()->create(['role' => 'photographer', 'account_status' => 'active', 'locked_at' => now()]);
+        $path = '/api/admin/users/search?role=photographer&include_directory_meta=1';
+
+        $this->getJson($path.'&status=active')->assertOk()
+            ->assertJsonCount(1, 'users')->assertJsonPath('users.0.id', $active->id)
+            ->assertJsonPath('meta.total', 1)->assertJsonPath('meta.role_counts.photographer', 1);
+        $this->getJson($path)->assertOk()
+            ->assertJsonCount(3, 'users')->assertJsonPath('meta.role_counts.photographer', 3);
+    }
+
     public function test_mixed_rep_directory_keeps_the_legacy_viewer_scope(): void
     {
         $viewer = User::factory()->create(['role' => 'admin', 'secondary_roles' => ['salesRep']]);

@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Services\Messaging\EmailMessageSearch;
 use App\Services\Messaging\InternalMessageNotificationService;
 use App\Services\Messaging\MessagingService;
+use App\Services\Messaging\PhotographerEmailGuard;
 use App\Services\Messaging\TemplateRenderer;
 use App\Services\Messaging\TemplateVariableResolver;
 use Illuminate\Database\Eloquent\Builder;
@@ -147,7 +148,7 @@ class EmailMessagingController extends Controller
             $results->push([
                 'id' => 'recent-'.$message->id,
                 'email' => strtolower($message->to_address),
-                'name' => $contact?->name ?: $message->sender_display_name ?: $message->to_address,
+                'name' => $contact?->name ?: $message->to_address,
                 'kind' => 'recent',
                 'subtitle' => 'Recent recipient',
                 'related_user_id' => $contact?->user_id,
@@ -162,8 +163,7 @@ class EmailMessagingController extends Controller
         if ($search !== '') {
             $contactQuery->where(function ($query) use ($search) {
                 $query->where('email', 'like', '%'.$search.'%')
-                    ->orWhere('name', 'like', '%'.$search.'%')
-                    ->orWhere('comment', 'like', '%'.$search.'%');
+                    ->orWhere('name', 'like', '%'.$search.'%');
             });
         }
 
@@ -247,8 +247,10 @@ class EmailMessagingController extends Controller
             'user' => 3,
         ];
 
+        $blocked = PhotographerEmailGuard::blockedAddresses();
         $payload = $results
             ->filter(fn ($entry) => ! empty($entry['email']) && filter_var($entry['email'], FILTER_VALIDATE_EMAIL))
+            ->reject(fn ($entry) => isset($blocked[strtolower(trim($entry['email']))]))
             ->unique(fn ($entry) => strtolower((string) $entry['email']))
             ->sortBy(fn ($entry) => [
                 $groupPriority[$entry['kind']] ?? 99,
@@ -353,6 +355,7 @@ class EmailMessagingController extends Controller
             abort(400, 'Can only retry email messages.');
         }
 
+        PhotographerEmailGuard::check($message->to_address, $message->cc_addresses_json ?? [], $message->bcc_addresses_json ?? []);
         $newMessage = $this->messaging->sendEmail([
             'to' => $message->to_address,
             'cc' => $message->cc_addresses_json ?? [],
@@ -558,6 +561,7 @@ class EmailMessagingController extends Controller
      */
     private function outboundPayloadFor(User $user, array $data, string $address): array
     {
+        PhotographerEmailGuard::check($address, $data['cc'] ?? [], $data['bcc'] ?? []);
         $recipient = User::query()->whereRaw('lower(email) = ?', [$address])->first();
         $payload = array_merge($data, [
             'to' => $address,

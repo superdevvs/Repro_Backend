@@ -22,7 +22,12 @@ class AccountSearchQuery
             $query->where(fn (Builder $q) => $q->whereIn('role', ['client', 'photographer'])->orWhereJsonContains('secondary_roles', 'photographer'));
         }
         if (($filters['role'] ?? 'all') !== 'all') $query->where('role', $filters['role']);
-        if (($filters['status'] ?? '') !== '') $query->where('account_status', $filters['status']);
+        if (($filters['status'] ?? '') === User::ACCOUNT_STATUS_ACTIVE) {
+            $query->whereNull('locked_at')
+                ->whereRaw("COALESCE(NULLIF(LOWER(TRIM(account_status)), ''), 'active') = 'active'");
+        } elseif (($filters['status'] ?? '') !== '') {
+            $query->where('account_status', $filters['status']);
+        }
         if (($filters['rep'] ?? 'all') !== 'all') {
             $rep = $filters['rep'];
             $name = $this->representativeName();

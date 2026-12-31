@@ -149,7 +149,7 @@ class UserController extends Controller
         });
         $meta = ['total' => $page->total(), 'last_page' => $page->lastPage(), 'current_page' => $page->currentPage()];
         if ($includeDirectoryMeta) {
-            $directoryScope = $directory->forViewer($viewer, '', legacyDirectoryScope: true);
+            $directoryScope = $directory->forViewer($viewer, '', $request->only('status'), legacyDirectoryScope: true);
             $meta['role_counts'] = (clone $directoryScope)->select('role')->selectRaw('COUNT(*) AS account_count')
                 ->groupBy('role')->pluck('account_count', 'role')->map(fn ($count) => (int) $count);
             $meta['representatives'] = $directoryScope->toBase()->selectRaw('DISTINCT '.$directory->representativeName().' AS name')
