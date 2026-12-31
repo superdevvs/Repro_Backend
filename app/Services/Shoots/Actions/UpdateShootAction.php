@@ -21,6 +21,7 @@ use App\Services\Shoots\ShootAuthorizationSupport;
 use App\Services\Shoots\ShootEditablePayloadService;
 use App\Services\Shoots\ShootEditingAssignmentService;
 use App\Services\Shoots\ShootMutationSupportService;
+use App\Services\Shoots\ShootPropertyTypeCorrection;
 use App\Services\Shoots\ShootRealtorOptionsService;
 use App\Services\Shoots\ShootServiceChangeGuard;
 use Carbon\Carbon;
@@ -379,6 +380,14 @@ class UpdateShootAction
                 ],
             ]
         ));
+
+        if (ShootPropertyTypeCorrection::applies($validated)) {
+            $corrected = app(ShootPropertyTypeCorrection::class)->apply($shoot, $user, $validated);
+            \App\Services\Shoots\ShootListingService::flushCachedListings();
+            $scheduleScope->invalidateDates([now()->toDateString(), $previousLocalDate]);
+
+            return $corrected->load(['client', 'photographer', 'service', 'services.category', 'files', 'ghostUsers']);
+        }
 
         // Overview submits local date/time even when only a client/address changes.
         // Resolve those fields once using the shoot's zone, then share the instant.

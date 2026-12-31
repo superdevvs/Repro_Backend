@@ -8,7 +8,9 @@ use App\Models\Payment;
 use App\Models\Service;
 use App\Models\Shoot;
 use App\Models\User;
+use App\Services\Shoots\ShootManagementAccess;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Notification;
@@ -44,6 +46,7 @@ class ShootYearBuiltUpdateTest extends TestCase
             'total_quote' => 700.4, 'payment_status' => 'paid', 'mls_id' => 'MLS-KEPT',
             'property_details' => [
                 'year_built' => 1940, 'yearBuilt' => 1940,
+                'property_type' => 'Single Family Residential', 'propertyType' => 'residential',
                 'bedrooms' => 6, 'beds' => 6, 'bathrooms' => 7, 'baths' => 7,
                 'sqft' => 4500, 'squareFeet' => 4500,
                 'mls_id' => 'SOURCE-MLS', 'price' => 1450000,
@@ -84,6 +87,66 @@ class ShootYearBuiltUpdateTest extends TestCase
     public static function yearCorrections(): array
     {
         return ['replace' => [2026], 'clear' => [null], 'unchanged' => [1940]];
+    }
+
+    public static function typeCorrections(): array
+    {
+        return [
+            'rep' => ['salesRep', ['property_type' => 'Multi-Family Residential']],
+            'staff with year' => ['admin', ['property_type' => 'Multi-Family Residential', 'year_built' => 2001, 'yearBuilt' => 2001]],
+            'clear' => ['superadmin', ['property_type' => null]],
+        ];
+    }
+
+    #[DataProvider('typeCorrections')]
+    public function test_property_type_correction_is_metadata_only(string $role, array $patch): void
+    {
+        [$shoot] = $this->paidFixture($role);
+        $version = app(ShootManagementAccess::class)->editVersion($shoot);
+        $expected = array_replace($shoot->property_details, $patch);
+        $untouched = fn () => [
+            Arr::except($shoot->fresh()->getRawOriginal(), ['property_details', 'updated_at']),
+            $shoot->serviceItems()->sole()->getRawOriginal(),
+            $this->rows(Invoice::class), $this->rows(InvoiceItem::class), $this->rows(Payment::class),
+        ];
+        $before = $untouched();
+        Queue::fake();
+
+        $response = $this->patchJson('/api/shoots/'.$shoot->id, [
+            'property_details' => $patch,
+            'expected_edit_version' => $version,
+            'notify_client' => false, 'notify_photographer' => false,
+        ])->assertOk()->assertJsonPath('data.property_details.property_type', $patch['property_type']);
+
+        $this->assertSame($expected, $shoot->fresh()->property_details);
+        $this->assertNotSame($version, $response->json('data.editVersion'));
+        $this->assertSame(app(ShootManagementAccess::class)->editVersion($shoot->fresh()), $response->json('data.editVersion'));
+        $this->assertSame($before, $untouched());
+        $audit = $shoot->activityLogs()->where('action', 'shoot_updated')->sole();
+        $this->assertSame(['from' => 'Single Family Residential', 'to' => $patch['property_type']], $audit->metadata['changes']['property_type']);
+        Queue::assertNothingPushed();
+        Mail::assertNothingSent();
+        Notification::assertNothingSent();
+    }
+
+    public function test_property_type_respects_access_edit_version_and_validation(): void
+    {
+        [$shoot] = $this->paidFixture('admin');
+        $url = '/api/shoots/'.$shoot->id;
+        $patch = ['property_details' => ['property_type' => 'Multi-Family Residential']];
+        $this->patchJson($url, $patch + ['expected_edit_version' => str_repeat('0', 64)])
+            ->assertConflict()->assertJsonPath('code', 'shoot_edit_conflict');
+        foreach ([['Multi-Family'], "Single\nFamily", str_repeat('X', 121)] as $invalid) {
+            $this->patchJson($url, ['property_details' => ['property_type' => $invalid]])
+                ->assertUnprocessable()->assertJsonValidationErrors('property_details.property_type');
+        }
+
+        $client = User::factory()->create(['role' => 'client']);
+        $shoot->updateQuietly(['client_id' => $client->id]);
+        Sanctum::actingAs($client);
+        $this->patchJson($url, $patch)->assertForbidden();
+        $this->assertSame($shoot->property_details, $shoot->fresh()->property_details);
+        $this->assertFalse($shoot->activityLogs()->where('action', 'shoot_updated')->exists());
     }
 
     #[DataProvider('yearCorrections')]
@@ -163,11 +226,14 @@ class ShootYearBuiltUpdateTest extends TestCase
         $oldChargeId = $invoice->items()->where('type', InvoiceItem::TYPE_CHARGE)->sole()->id;
 
         $this->patchJson('/api/shoots/'.$shoot->id, [
-            'property_details' => ['year_built' => 2026, 'yearBuilt' => 2026, 'price' => 1500000],
+            'property_details' => ['year_built' => 2026, 'yearBuilt' => 2026, 'price' => 1500000,
+                'property_type' => 'Multi-Family Residential', 'custom_fact' => ['preserve' => true]],
             'notify_client' => false, 'notify_photographer' => false,
         ])->assertOk();
 
         $this->assertSame(1500000, $shoot->fresh()->tour_links['property_price']);
+        $this->assertSame('Multi-Family Residential', $shoot->fresh()->property_details['property_type']);
+        $this->assertSame(['preserve' => true], $shoot->fresh()->property_details['custom_fact']);
         $this->assertSame(2026, $shoot->fresh()->property_details['year_built']);
         $this->assertDatabaseMissing('invoice_items', ['id' => $oldChargeId]);
     }

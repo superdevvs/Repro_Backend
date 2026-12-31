@@ -117,6 +117,8 @@ class ShootEditablePayloadService
             'confirm_service_detach' => 'nullable|boolean',
             'service_detach_confirmation_token' => 'nullable|string|size:64',
             'property_details' => 'nullable|array',
+            'property_details.*' => 'nullable', // Keep existing lookup and access fields in validated partial updates.
+            'property_details.property_type' => ['nullable', 'string', 'max:120', 'not_regex:/[\p{Cc}\p{Zl}\p{Zp}]/u'],
             'mls_image_width' => 'nullable|integer|min:1|max:10000',
             'bedrooms' => 'nullable|integer|min:0',
             'bathrooms' => 'nullable|numeric|min:0',
@@ -563,7 +565,7 @@ class ShootEditablePayloadService
         $previousPropertyDetails = $propertyDetails;
 
         $propertyDetailsUpdated = false;
-        $yearBuiltOnlyUpdate = false;
+        $metadataOnly = false;
         if (array_key_exists('property_details', $validated) && is_array($validated['property_details'])) {
             $propertyDetails = array_merge($propertyDetails, $validated['property_details']);
             $propertyDetailsUpdated = true;
@@ -591,11 +593,10 @@ class ShootEditablePayloadService
                     || $previousPropertyDetails[$key] !== $value,
                 ARRAY_FILTER_USE_BOTH
             ));
-            $yearBuiltOnlyUpdate = array_diff($changedPropertyKeys, ['year_built', 'yearBuilt']) === [];
+            $metadataOnly = array_diff($changedPropertyKeys, ShootPropertyTypeCorrection::METADATA_KEYS) === [];
             $shoot->property_details = $propertyDetails;
-            // Year built has no billing effect. Do not rebuild paid invoice
-            // charge rows or copy unrelated MLS/tour fields for this correction.
-            if (! $yearBuiltOnlyUpdate) {
+            // Correcting property type or year built must leave paid charges and tour overrides intact.
+            if (! $metadataOnly) {
                 $shoot->mls_id = $validated['mls_id']
                     ?? data_get($propertyDetails, 'mls_id')
                     ?? data_get($propertyDetails, 'mlsId')
@@ -637,7 +638,7 @@ class ShootEditablePayloadService
         }
 
         $autoPropertyTourLinks = [];
-        if ($propertyDetailsUpdated && ! $yearBuiltOnlyUpdate) {
+        if ($propertyDetailsUpdated && ! $metadataOnly) {
             $autoPropertyTourLinks = array_filter([
                 'property_mls' => $validated['mls_id']
                     ?? data_get($propertyDetails, 'mls_id')
