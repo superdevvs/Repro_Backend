@@ -9,6 +9,11 @@ use App\Services\Shoots\{ShootAuthorizationSupport, ShootClientReleaseAccessServ
 /** Fulfil an existing order without opening the client's Studio or spending their allowance. */
 final class OrderedEdits
 {
+    public static function canEditPhoto(User $actor): bool
+    {
+        return in_array($actor->role, ['admin', 'superadmin', 'super_admin', 'editing_manager'], true);
+    }
+
     public function __construct(
         private ShootAuthorizationSupport $access,
         private ShootDownloadAssetClassifier $types,
@@ -26,11 +31,12 @@ final class OrderedEdits
 
     public function orders(User $actor, Shoot $shoot, ShootFile $file, bool $lock = false): array
     {
-        abort_unless(in_array($actor->role, ['editor', 'admin', 'superadmin', 'super_admin', 'editing_manager'], true)
+        abort_unless(($actor->role === 'editor' || self::canEditPhoto($actor))
             && $actor->isAccountEligibleForAuthentication() && (int) $file->shoot_id === (int) $shoot->id
             && $this->isReviewSource($shoot, $file) && ! $file->is_hidden && ! $file->isClientHidden()
             && ! $file->isBlockedFromDelivery() && ! $file->isExtra() && ! $file->isIguideOfflinePackage()
-            && ! in_array($file->media_type, ['raw', 'additional', 'reference'], true) && ! data_get($file->metadata, 'reference_only')
+            && ! in_array(strtolower((string) $file->media_type), ['raw', 'extra', 'additional', 'reference', 'iguide', 'floorplan'], true)
+            && ! data_get($file->metadata, 'reference_only')
             && $this->types->isImage($file) && ! $this->types->isFloorplan($file) && ! $this->types->isVideo($file)
             && EnhancementSource::originalKeys($file) && $this->access->canInteractWithShootMediaFile($shoot, $file, $actor), 403);
         abort_if(array_intersect([$shoot->status, $shoot->workflow_status],

@@ -31,7 +31,7 @@ class EditPublisher
             $edit = LightboxAiEdit::lockForUpdate()->findOrFail($edit->id);
             abort_unless((int) $edit->actor_id === (int) $actor->id, 404);
             $file = ShootFile::findOrFail($edit->shoot_file_id);
-            app(EditAccess::class)->members($actor, $file->shoot()->firstOrFail(), $file);
+            app(EditAccess::class)->authorizeJob($actor, $file->shoot()->firstOrFail(), $file, $edit);
             if ($undo ? $edit->undone_at : $edit->published_at) return $edit;
             if ($edit->source_kind === 'ordered') {
                 abort_if($undo, 409);
@@ -80,7 +80,7 @@ class EditPublisher
         $file = ShootFile::findOrFail($edit->shoot_file_id);
         $actor = User::findOrFail($edit->actor_id);
         abort_if(MarketingStudioAccess::rep($actor), 403);
-        app(EditAccess::class)->members($actor, $file->shoot()->firstOrFail(), $file);
+        app(EditAccess::class)->authorizeJob($actor, $file->shoot()->firstOrFail(), $file, $edit);
         abort_unless((int) $file->content_version === $expected, 409, 'The gallery version changed during saving.');
         $metadata = ['origin' => 'ai', 'lightbox_edit_id' => $edit->id, 'lightbox_operation' => $undo ? 'undo' : 'publish'];
         if ($edit->source_kind === 'ordered') {
@@ -113,7 +113,8 @@ class EditPublisher
             $metadata['ai_editing_metadata'] = ['workflow' => $edit->tool, 'lineage' => $edit->lineage,
                 'lightbox_edit_id' => $edit->id, 'disclosure' => in_array('virtual-staging', $edit->lineage ?? [], true) ? 'Virtually staged' : 'AI edited'];
         }
-        if ($actor->role !== 'client' && $file->workflow_stage === 'verified' && app(\App\Services\Shoots\DeliveryPlanService::class)->releasedFile($file)) {
+        if ($edit->source_kind === 'delivered' && $actor->role !== 'client' && $file->workflow_stage === 'verified'
+            && app(\App\Services\Shoots\DeliveryPlanService::class)->releasedFile($file)) {
             $metadata['delivery_review'] = ['actor_id' => $actor->id, 'file_id' => $file->id, 'content_version' => $expected, 'shoot_service_id' => $file->shoot_service_id];
         }
         try {
@@ -137,11 +138,13 @@ class EditPublisher
             || (int) $edit->actor_id !== (int) $actor->id || (int) $edit->shoot_file_id !== (int) $source->id
             || $edit->status !== 'publishing' || (int) $source->content_version !== (int) $version->expected_version) return false;
         try {
+            if ($edit->source_kind === 'review' && ((int) $version->target_file_id !== (int) $source->id
+                || isset($version->metadata['delivery_review']) || isset($version->metadata['ordered_service_id']))) return false;
             if ($edit->source_kind === 'ordered' && ($version->target_file_id
                 || 'ordered-'.($version->metadata['ordered_service_id'] ?? '') !== $edit->quota_bucket)) return false;
             if ($version->metadata['lightbox_operation'] === 'undo') {
                 $prior = ShootFileVersion::find($edit->version_id);
-                app(EditAccess::class)->members($actor, $source->shoot()->firstOrFail(), $source);
+                app(EditAccess::class)->authorizeJob($actor, $source->shoot()->firstOrFail(), $source, $edit);
                 return $edit->phase === 'undoing' && $prior && $prior->status === 'published'
                     && (int) $prior->published_file_id === (int) $source->id && (int) $prior->version === (int) $source->content_version;
             }

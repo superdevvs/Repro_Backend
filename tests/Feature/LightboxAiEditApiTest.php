@@ -3,7 +3,7 @@
 namespace Tests\Feature;
 
 use App\Jobs\{DetectLightboxScene, FinalizeShootJob, ProcessLightboxAiEdit, RenderHolidayVideo};
-use App\Models\{LightboxAiEdit, ListingStudioSubscription, Service, Shoot, ShootFile, StudioHolidayVideo, User};
+use App\Models\{LightboxAiEdit, ListingStudioSubscription, Service, Shoot, ShootFile, ShootFileVersion, StudioHolidayVideo, User};
 use App\Services\LightboxAi\{EditAllowance, EditAreaMasks, EditFiles, EditGeneration, EditRecipes, EditSources, RenderEdit, SkyMask};
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -49,6 +49,105 @@ class LightboxAiEditApiTest extends TestCase
             'scan_status' => 'clean', 'content_version' => 1, 'metadata' => ['width' => 1200, 'height' => 800]])->fresh();
     }
 
+    public function test_staff_can_preview_edited_photos_before_delivery_without_an_editing_order(): void
+    {
+        $this->shoot->update(['status' => 'editing', 'workflow_status' => 'editing', 'payment_status' => 'unpaid']);
+        $line = $this->shoot->serviceItems()->create(['service_id' => Service::factory()->create(['name' => '35 HDR Photos'])->id,
+            'quantity' => 1, 'price' => 199, 'is_deliverable' => true, 'workflow_status' => 'in_progress']);
+        $this->file->update(['workflow_stage' => 'completed', 'shoot_service_id' => $line->id]);
+        foreach (['admin', 'superadmin', 'editing_manager'] as $role) {
+            $actor = User::factory()->create(['role' => $role, 'secondary_roles' => []]);
+            Sanctum::actingAs($actor);
+            $this->getJson($this->url())->assertOk()->assertJsonPath('data.source.kind', 'review')
+                ->assertJsonPath('data.destination', 'edited');
+            $this->correct();
+            $id = $this->postJson($this->url(), $this->request())->assertAccepted()->json('data.id');
+            $this->assertDatabaseHas('lightbox_ai_edits', ['id' => $id, 'source_kind' => 'review',
+                'quota_owner_id' => $actor->id, 'quota_bucket' => app(EditAllowance::class)->period($actor)['bucket']]);
+        }
+        $this->assertDatabaseMissing('lightbox_ai_edits', ['quota_owner_id' => $this->client->id]);
+    }
+
+    public function test_review_mode_does_not_override_role_file_or_shoot_restrictions(): void
+    {
+        $editor = User::factory()->create(['role' => 'editor', 'secondary_roles' => []]);
+        $this->shoot->update(['status' => 'editing', 'workflow_status' => 'editing', 'editor_id' => $editor->id]);
+        $this->file->update(['workflow_stage' => 'completed']);
+        foreach ([$editor, $this->client, User::factory()->photographer()->create()] as $actor) {
+            Sanctum::actingAs($actor);
+            $this->getJson($this->url())->assertForbidden();
+            $this->getJson($this->url().'?source_kind=review')->assertForbidden();
+            $this->postJson($this->url(), $this->request(['source_kind' => 'review']))->assertForbidden();
+        }
+        Sanctum::actingAs($this->manager);
+        foreach ([['is_hidden' => true], ['is_client_hidden' => true], ['scan_status' => 'quarantined'],
+            ['media_type' => 'floorplan'], ['is_extra' => true], ['metadata' => ['reference_only' => true]],
+            ['file_type' => 'video/mp4', 'filename' => 'tour.mp4']] as $change) {
+            $this->getJson($this->url($this->file($change + ['workflow_stage' => 'completed'])).'?source_kind=review')->assertForbidden();
+        }
+        $this->shoot->update(['status' => 'cancelled', 'workflow_status' => 'cancelled']);
+        $this->getJson($this->url().'?source_kind=review')->assertForbidden();
+        $this->assertDatabaseCount('lightbox_ai_edits', 0);
+    }
+
+    public function test_review_save_and_undo_keep_the_photo_private_even_if_an_order_is_added(): void
+    {
+        Sanctum::actingAs($this->manager);
+        $this->shoot->update(['status' => 'editing', 'workflow_status' => 'editing']);
+        $this->file->update(['workflow_stage' => 'completed']);
+        $disk = Storage::fake(config('media.local_disk', 'local'));
+        $original = UploadedFile::fake()->image('original.jpg', 120, 80)->get();
+        $disk->put($this->file->path, $original);
+        $this->correct();
+        $this->postJson($this->url(), $this->request(['source_kind' => 'review']))->assertAccepted();
+        $edit = LightboxAiEdit::sole();
+        $this->readyDraft($edit);
+        $this->shoot->serviceItems()->create(['service_id' => Service::factory()->create(['name' => 'Digital Twilight/Dusk'])->id,
+            'quantity' => 1, 'price' => 50, 'is_deliverable' => true, 'workflow_status' => 'in_progress']);
+        $this->getJson($this->url())->assertOk()->assertJsonPath('data.source.kind', 'ordered')
+            ->assertJsonPath('data.can_switch_mode', true)->assertJsonCount(0, 'data.jobs');
+        $review = $this->url().'?source_kind=review';
+        $this->getJson($review)->assertOk()->assertJsonPath('data.can_switch_mode', true)->assertJsonPath('data.jobs.0.id', $edit->id);
+        $publisher = app(\App\Services\LightboxAi\EditPublisher::class);
+        foreach (['publish' => 1, 'undo' => 2] as $action => $expected) {
+            $this->postJson($this->url().'/'.$edit->id.'/'.$action, ['expected_version' => $expected])->assertAccepted();
+            $publisher->stage($edit->fresh(), $expected, $action === 'undo');
+            $version = ShootFileVersion::findOrFail($action === 'undo' ? $edit->fresh()->undo_version_id : $edit->fresh()->version_id);
+            $this->assertSame($this->file->id, $version->target_file_id);
+            $this->assertSame('published', $this->finishVersion($version)->status);
+            $current = $this->file->fresh();
+            $this->assertSame($expected + 1, $current->content_version);
+            $this->assertSame('completed', $current->workflow_stage);
+            $this->assertNull($current->verified_at);
+            $this->assertSame($action === 'undo' ? $original : EditFiles::disk()->get('draft.jpg'), $disk->get($current->path));
+            $this->assertSame($original, $disk->get($this->file->path));
+            $this->getJson($review)->assertOk()->assertJsonPath('data.jobs.0.can_undo', $action === 'publish');
+            $this->assertDatabaseCount('shoot_files', 1);
+            $this->assertDatabaseCount('shoot_delivery_receipts', 0);
+            $this->assertSame('editing', $this->shoot->fresh()->workflow_status);
+        }
+    }
+
+    public function test_a_queued_correction_cannot_replace_a_photo_released_while_saving(): void
+    {
+        Sanctum::actingAs($this->manager);
+        $this->shoot->update(['status' => 'review', 'workflow_status' => 'review']);
+        $this->correct();
+        $this->postJson($this->url(), $this->request(['source_kind' => 'ordered']))->assertConflict();
+        $this->assertDatabaseCount('lightbox_ai_edits', 0);
+        $this->postJson($this->url(), $this->request(['source_kind' => 'review']))->assertAccepted();
+        $edit = LightboxAiEdit::sole();
+        $this->readyDraft($edit);
+        $this->postJson($this->url().'/'.$edit->id.'/publish', ['expected_version' => 1])->assertAccepted();
+        app(\App\Services\LightboxAi\EditPublisher::class)->stage($edit->fresh(), 1, false);
+        $version = ShootFileVersion::findOrFail($edit->fresh()->version_id);
+        $this->shoot->update(['status' => 'delivered', 'workflow_status' => 'delivered']);
+        $this->getJson($this->url())->assertOk()->assertJsonPath('data.source.kind', 'delivered');
+        $this->assertSame('conflict', $this->finishVersion($version)->status);
+        $this->assertSame(1, $this->file->fresh()->content_version);
+        $this->assertSame($this->file->path, $this->file->fresh()->path);
+    }
+
     public function test_ordered_edits_are_private_limited_and_saved_for_review_without_releasing_source(): void
     {
         $editor = User::factory()->create(['role' => 'editor', 'secondary_roles' => []]);
@@ -66,6 +165,8 @@ class LightboxAiEditApiTest extends TestCase
             $this->getJson($this->url())->assertOk()->assertJsonPath('data.destination', 'review');
         }
         Sanctum::actingAs($editor);
+        $this->getJson($this->url().'?source_kind=review')->assertForbidden();
+        $this->postJson($this->url(), $this->request(['source_kind' => 'review']))->assertForbidden();
         $this->correct();
         $this->getJson($this->url())->assertOk()->assertJsonPath('data.source.kind', 'ordered')
             ->assertJsonCount(1, 'data.tools')->assertJsonPath('data.tools.0.order_label', 'Digital Twilight/Dusk');
@@ -88,24 +189,34 @@ class LightboxAiEditApiTest extends TestCase
         $this->publishOrderedReview($edit, $twilight->id);
     }
 
-    private function publishOrderedReview(LightboxAiEdit $edit, int $serviceId): ShootFile
+    private function readyDraft(LightboxAiEdit $edit): void
     {
         $edit->update(['status' => 'ready', 'result_path' => 'draft.jpg', 'preview_path' => 'draft.jpg']);
         $image = imagecreatetruecolor(500, 400);
         ob_start();
         imagejpeg($image);
         EditFiles::disk()->put('draft.jpg', ob_get_clean());
+    }
+
+    private function finishVersion(ShootFileVersion $version): ShootFileVersion
+    {
+        $version->update(['status' => 'ready', 'snapshot' => $version->snapshot + ['scan_status' => 'clean', 'processed_at' => now()->toISOString(),
+            'thumbnail_path' => 'thumb.jpg', 'grid_path' => 'grid.jpg', 'web_path' => 'web.jpg', 'placeholder_path' => 'placeholder.jpg']]);
+        return app(\App\Services\Shoots\MediaVersionPublisher::class)->publish($version);
+    }
+
+    private function publishOrderedReview(LightboxAiEdit $edit, int $serviceId): ShootFile
+    {
+        $this->readyDraft($edit);
         $this->getJson($this->url())->assertOk()->assertJsonPath('data.jobs.0.has_download', false);
         $this->getJson($this->url().'/'.$edit->id.'/download')->assertForbidden();
         $this->getJson($this->url().'/'.$edit->id.'/video')->assertForbidden();
         $publisher = app(\App\Services\LightboxAi\EditPublisher::class);
         $this->postJson($this->url().'/'.$edit->id.'/publish', ['expected_version' => 1])->assertAccepted();
         $publisher->stage($edit->fresh(), 1, false);
-        $version = \App\Models\ShootFileVersion::findOrFail($edit->fresh()->version_id);
+        $version = ShootFileVersion::findOrFail($edit->fresh()->version_id);
         $this->assertNull($version->target_file_id);
-        $version->update(['status' => 'ready', 'snapshot' => $version->snapshot + ['scan_status' => 'clean', 'processed_at' => now()->toISOString(),
-            'thumbnail_path' => 'thumb.jpg', 'grid_path' => 'grid.jpg', 'web_path' => 'web.jpg', 'placeholder_path' => 'placeholder.jpg']]);
-        $published = app(\App\Services\Shoots\MediaVersionPublisher::class)->publish($version);
+        $published = $this->finishVersion($version);
         $copy = ShootFile::findOrFail($published->published_file_id);
         $this->assertSame('completed', $copy->workflow_stage);
         $this->assertSame($serviceId, $copy->shoot_service_id);
@@ -179,12 +290,36 @@ class LightboxAiEditApiTest extends TestCase
         $this->getJson('/api/shoots/'.$this->shoot->id.'/files/'.$copy->id.'/preview')->assertForbidden();
     }
 
+    public function test_batch_respects_each_photos_review_or_ordered_mode_and_credit_source(): void
+    {
+        [, $twilight] = $this->prepareVerifiedFotelloPhoto();
+        Sanctum::actingAs($this->manager);
+        $other = $this->file(['shoot_service_id' => $this->file->shoot_service_id, 'workflow_stage' => 'completed']);
+        $entries = [];
+        foreach (['review' => $this->file, 'ordered' => $other] as $kind => $photo) {
+            $catalog = $this->postJson($this->url($photo).'/scene', ['source_kind' => $kind, 'scene' => 'exterior',
+                'signals' => ['daylight' => true]])->assertOk()->assertJsonPath('data.source.kind', $kind)->json('data');
+            $entries[] = ['file_id' => $photo->id, 'source_version' => 1, 'source_signature' => $catalog['source']['signature'],
+                'idempotency_key' => (string) Str::uuid(), 'source_kind' => $kind];
+        }
+        $this->postJson('/api/shoots/'.$this->shoot->id.'/ai-edits/batch', ['tool' => 'twilight', 'photos' => $entries])
+            ->assertAccepted()->assertJsonCount(2, 'data');
+        $this->assertDatabaseHas('lightbox_ai_edits', ['shoot_file_id' => $this->file->id, 'source_kind' => 'review',
+            'quota_bucket' => EditAllowance::MANAGER_BUCKET, 'quota_owner_id' => $this->manager->id]);
+        $this->assertDatabaseHas('lightbox_ai_edits', ['shoot_file_id' => $other->id, 'source_kind' => 'ordered',
+            'quota_bucket' => 'ordered-'.$twilight->id]);
+    }
+
     public function test_partial_release_keeps_only_the_unreleased_verified_photo_in_ordered_mode(): void
     {
         [$editor] = $this->prepareVerifiedFotelloPhoto();
         $other = $this->file(['shoot_service_id' => $this->file->shoot_service_id, 'filename' => 'Neighbor.jpg',
             'path' => 'test/neighbor.jpg', 'mime_type' => 'image/jpeg', 'verified_at' => now()]);
         Sanctum::actingAs(User::factory()->create(['role' => 'admin']));
+        $this->correct($other, ['source_kind' => 'review']);
+        $this->postJson($this->url($other), $this->request(['source_kind' => 'review']))->assertAccepted();
+        $draft = LightboxAiEdit::sole();
+        $this->readyDraft($draft);
         $url = '/api/shoots/'.$this->shoot->id.'/media-release';
         $revision = $this->getJson($url)->assertOk()->json('data.revision');
         $this->postJson($url, ['action' => 'release', 'file_ids' => [$other->id], 'revision' => $revision,
@@ -192,7 +327,10 @@ class LightboxAiEditApiTest extends TestCase
         Queue::pushed(FinalizeShootJob::class)->sole()->handle(app(\App\Services\ShootActivityLogger::class));
         $this->assertDatabaseCount('shoot_delivery_receipts', 1);
         $this->getJson($this->url($other))->assertOk()->assertJsonPath('data.source.kind', 'delivered')
-            ->assertJsonPath('data.destination', 'gallery');
+            ->assertJsonPath('data.destination', 'gallery')->assertJsonCount(0, 'data.jobs');
+        $this->postJson($this->url($other).'/'.$draft->id.'/publish', ['expected_version' => 1])->assertConflict();
+        $this->assertSame(1, $other->fresh()->content_version);
+        $this->assertSame('ready', $draft->fresh()->status);
         $this->getJson($this->url())->assertOk()->assertJsonPath('data.destination', 'review');
         Sanctum::actingAs($editor);
         $this->getJson($this->url())->assertOk()->assertJsonPath('data.source.kind', 'ordered');

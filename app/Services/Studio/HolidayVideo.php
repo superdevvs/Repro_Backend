@@ -122,7 +122,7 @@ final class HolidayVideo
     {
         if ($source instanceof LightboxAiEdit) {
             return $source->includesHolidayVideo() && in_array($source->status, ['ready', 'publishing', 'published'], true)
-                && in_array($source->source_kind, ['raw', 'delivered'], true) && $source->quota_state === 'consumed'
+                && in_array($source->source_kind, ['raw', 'delivered', 'review'], true) && $source->quota_state === 'consumed'
                 && ! $source->expired() && ! $source->undone_at && ! $source->private_bytes_deleted_at && $source->result_path;
         }
         return $source->service === 'holiday' && $source->kind === 'ai_edit' && $source->status === 'completed'

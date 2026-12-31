@@ -16,6 +16,7 @@ use Illuminate\Validation\Rule;
 class LightboxAiEditController extends Controller
 {
     private const SOURCE_RULES = [
+        'source_kind' => 'sometimes|string|in:review,ordered,delivered,raw',
         'parent_id' => 'nullable|integer|min:1',
         'stack_file_ids' => 'sometimes|array|min:1|max:7',
         'stack_file_ids.*' => 'required|integer|min:1|distinct',
@@ -45,6 +46,7 @@ class LightboxAiEditController extends Controller
     {
         $actor = $this->actor($request, true);
         $input = $request->validate(['source_signature' => 'required|string|size:64',
+            'source_kind' => self::SOURCE_RULES['source_kind'],
             'stack_file_ids' => self::SOURCE_RULES['stack_file_ids'], 'stack_file_ids.*' => self::SOURCE_RULES['stack_file_ids.*']]);
         [, $canonical, $signature] = $this->edits->source($actor, $shoot, $file, $input);
         abort_unless(hash_equals($signature, $input['source_signature']), 409, 'The photo has changed. Reopen it to mark an area.');
@@ -137,7 +139,8 @@ class LightboxAiEditController extends Controller
         $maxImages = \App\Services\LightboxAi\EditAllowance::batchLimit($tools[$tool]);
         $items = $request->validate([
             'photos' => "required|array|min:1|max:{$maxImages}",
-            'photos.*' => 'required|array:file_id,source_version,source_signature,settings,idempotency_key,stack_file_ids',
+            'photos.*' => 'required|array:file_id,source_kind,source_version,source_signature,settings,idempotency_key,stack_file_ids',
+            'photos.*.source_kind' => self::SOURCE_RULES['source_kind'],
             'photos.*.stack_file_ids' => self::SOURCE_RULES['stack_file_ids'],
             'photos.*.stack_file_ids.*' => 'integer|min:1',
             'photos.*.file_id' => 'required|integer|min:1|distinct',
