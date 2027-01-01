@@ -79,6 +79,76 @@ class CrmMarketingTest extends CrmTestCase
         $this->postJson('/api/crm/campaigns', $draft)->assertUnprocessable();
     }
 
+    public function test_client_account_group_is_admin_only_and_fails_closed(): void
+    {
+        $template = $this->template('Client news', 'campaign');
+        $rep = $this->actAs($this->rep());
+        $draft = ['name' => 'News', 'template_id' => $template->id, 'audience' => ['account_group' => 'client']];
+        $this->getJson('/api/crm/meta')->assertOk()->assertJsonPath('can.select_client_accounts', false);
+        $this->getJson('/api/crm/campaigns/client-audience')->assertForbidden();
+        $this->postJson('/api/crm/campaigns', $draft)->assertForbidden();
+        $this->contactWithMarketingOptIn($rep, ['email' => 'prospect@x.com']);
+        $this->actAs($this->superAdmin());
+        $this->getJson('/api/crm/meta')->assertOk()->assertJsonPath('can.select_client_accounts', true);
+        $this->getJson('/api/crm/campaigns/client-audience')->assertOk()->assertJsonPath('total', 0);
+        $this->postJson('/api/crm/campaigns', $draft)->assertUnprocessable()->assertJsonValidationErrors('audience');
+        foreach ([['account_group' => 'salesRep'], ['account_group' => 'client', 'list_id' => 1],
+            ['account_group' => 'client', 'account_snapshot' => [1]], ['roles' => ['client']], ['contact_ids' => []]] as $bad) {
+            $this->postJson('/api/crm/campaigns', ['audience' => $bad] + $draft)->assertUnprocessable();
+        }
+        $this->assertDatabaseCount('crm_campaigns', 0);
+        User::factory()->create(['email' => 'client@x.com']);
+        $this->contactFor($rep, ['email' => 'client@x.com']);
+        $id = $this->postJson('/api/crm/campaigns', $draft)->assertCreated()
+            ->assertJsonPath('campaign.audience_summary.reachable', 0)
+            ->assertJsonPath('campaign.audience_summary.no_consent', 1)->json('campaign.id');
+        $this->postJson("/api/crm/campaigns/$id/submit")->assertUnprocessable();
+    }
+
+    public function test_client_account_campaign_freezes_matching_accounts_and_rechecks_before_delivery(): void
+    {
+        $this->fakeAcceptedCrmMail();
+        $owner = $this->signed($this->admin());
+        $rep = $this->rep();
+        $template = $this->template('Client news', 'campaign');
+        $accounts = [];
+        foreach (['one' => [], 'two' => [], 'three' => [], 'four' => [], 'five' => [],
+            'locked' => ['locked_at' => now()], 'bad' => ['email_status' => 'bounced'],
+            'sample' => ['name' => 'Test Client'], 'other' => ['role' => 'photographer']] as $key => $extra) {
+            $accounts[$key] = User::factory()->create(['email' => $key.'@x.com'] + $extra);
+            $this->contactWithMarketingOptIn($rep, ['email' => $key.'@x.com']);
+        }
+        $this->contactWithMarketingOptIn($rep, ['email' => 'ONE@x.com']);
+        $this->contactWithMarketingOptIn($rep, ['email' => 'outside@x.com']);
+        User::factory()->create(['email' => 'absent@x.com']);
+        $absent = $this->contactFor($rep, ['email' => 'absent@x.com']);
+        User::factory()->photographer()->create(['account_status' => 'locked']);
+        $this->actAs($owner);
+        $this->getJson('/api/crm/campaigns/client-audience')->assertOk()->assertJsonPath('total', 6)
+            ->assertJsonPath('reachable', 5)->assertJsonMissingPath('account_snapshot');
+        $draft = ['name' => 'News', 'template_id' => $template->id, 'audience' => ['account_group' => 'client']];
+        $id = $this->postJson('/api/crm/campaigns', $draft)->assertCreated()
+            ->assertJsonPath('campaign.audience', ['account_group' => 'client'])
+            ->assertJsonPath('campaign.audience_summary.total', 6)
+            ->assertJsonPath('campaign.audience_summary.reachable', 5)->json('campaign.id');
+        $this->patchJson("/api/crm/campaigns/$id", ['audience' => []])->assertOk()->assertJsonPath('campaign.audience.account_group', 'client');
+        $this->postJson("/api/crm/campaigns/$id/schedule")->assertUnprocessable();
+        $this->postJson("/api/crm/campaigns/$id/submit")->assertOk();
+        $this->postJson("/api/crm/campaigns/$id/approve")->assertOk();
+        $this->postJson("/api/crm/campaigns/$id/schedule")->assertOk();
+
+        $accounts['two']->forceFill(['locked_at' => now()])->save();
+        $accounts['three']->forceFill(['email' => 'changed@x.com'])->save();
+        $accounts['four']->forceFill(['role' => 'photographer'])->save();
+        app(CrmSuppression::class)->suppress('five@x.com', 'unsubscribe', 'link');
+        app(\App\Services\Crm\Email\CrmMarketingConsent::class)->record($absent, true, 'written', $rep);
+        User::factory()->create(['email' => 'outside@x.com']);
+        $this->getJson("/api/crm/campaigns/$id")->assertOk()->assertJsonPath('campaign.audience_summary.reachable', 1);
+        $this->artisan('crm:send-due')->assertSuccessful();
+        $this->assertSame('one@x.com', CrmEmailSend::where('source_type', 'campaign')->sole()->to_email);
+        $this->getJson("/api/crm/campaigns/$id")->assertOk()->assertJsonPath('campaign.delivery_summary.skipped', 4);
+    }
+
     private function liveDrip(): CrmDripCampaign
     {
         $admin = User::query()->where('role', 'admin')->first() ?? $this->admin();

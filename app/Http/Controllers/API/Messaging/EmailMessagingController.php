@@ -14,6 +14,7 @@ use App\Services\Messaging\EmailMessageSearch;
 use App\Services\Messaging\InternalMessageNotificationService;
 use App\Services\Messaging\MessagingService;
 use App\Services\Messaging\PhotographerEmailGuard;
+use App\Services\Messaging\StaffEmailGroups;
 use App\Services\Messaging\TemplateRenderer;
 use App\Services\Messaging\TemplateVariableResolver;
 use Illuminate\Database\Eloquent\Builder;
@@ -23,6 +24,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class EmailMessagingController extends Controller
@@ -263,6 +265,43 @@ class EmailMessagingController extends Controller
         return response()->json($payload);
     }
 
+    public function accountGroups(Request $request, StaffEmailGroups $groups): JsonResponse
+    {
+        $this->authorizeGroups($request, $groups);
+
+        return response()->json($groups->preview())->header('Cache-Control', 'private, no-store');
+    }
+
+    public function scheduleAccountGroups(Request $request, StaffEmailGroups $groups): JsonResponse
+    {
+        $this->authorizeGroups($request, $groups);
+        $rules = [
+            'roles' => ['required', 'array', 'list', 'min:1', 'max:2'],
+            'roles.*' => ['required', 'string', 'distinct', Rule::in(StaffEmailGroups::ROLES)],
+            'request_id' => ['required', 'uuid'],
+            'fingerprint' => ['required', 'string', 'size:64'],
+            'subject' => ['required', 'string', 'max:255', 'not_regex:/[\r\n]/'],
+            'body_html' => ['required', 'string', 'max:250000'],
+            'body_text' => ['nullable', 'string', 'max:100000'],
+            'template_id' => ['nullable', 'integer', Rule::exists('message_templates', 'id')->where('channel', 'EMAIL')->where('is_active', true)],
+            'scheduled_at' => ['nullable', 'date', 'regex:/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/'],
+        ];
+        if (array_diff_key($request->all(), $rules)) {
+            throw ValidationException::withMessages(['roles' => 'Group announcements cannot include individual addresses, attachments or other context.']);
+        }
+        $data = $request->validate($rules);
+        $draft = array_intersect_key($data, array_flip(['subject', 'body_html', 'body_text', 'template_id'])) + ['cc' => [], 'bcc' => []];
+
+        return response()->json($groups->schedule($request->user(), $data,
+            fn (User $recipient, string $address) => $this->outboundPayloadFor($request->user(), $draft, $address, $recipient)));
+    }
+
+    private function authorizeGroups(Request $request, StaffEmailGroups $groups): void
+    {
+        abort_if($request->attributes->get('is_impersonating') || $request->hasHeader('X-Impersonate-User-Id'), 403);
+        abort_unless($groups->canSend($request->user()), 403);
+    }
+
     public function compose(Request $request): JsonResponse
     {
         $user = $request->user();
@@ -288,6 +327,7 @@ class EmailMessagingController extends Controller
         }
         $data['cc'] = $this->mergeShootCcEmails($data);
         $data['bcc'] = $this->normalizeEmailAddresses($data['bcc'] ?? []);
+        $this->validateCopyLimit($data['cc'], $data['bcc']);
         $data = array_merge($data, $this->extractUploadedAttachments($request));
         $addresses = $this->normalizeComposeAddresses($data['to'] ?? null);
         if (count($addresses) > 1) {
@@ -329,6 +369,7 @@ class EmailMessagingController extends Controller
         ]);
         $data['cc'] = $this->mergeShootCcEmails($data);
         $data['bcc'] = $this->normalizeEmailAddresses($data['bcc'] ?? []);
+        $this->validateCopyLimit($data['cc'], $data['bcc']);
         $data = array_merge($data, $this->extractUploadedAttachments($request));
         $addresses = $this->normalizeComposeAddresses($data['to'] ?? null);
         if (count($addresses) > 1) {
@@ -355,6 +396,8 @@ class EmailMessagingController extends Controller
             abort(400, 'Can only retry email messages.');
         }
 
+        abort_if($message->send_source === StaffEmailGroups::SOURCE, 422, 'Review staff announcement recipients before scheduling another message.');
+        $this->validateCopyLimit($message->cc_addresses_json ?? [], $message->bcc_addresses_json ?? []);
         PhotographerEmailGuard::check($message->to_address, $message->cc_addresses_json ?? [], $message->bcc_addresses_json ?? []);
         $newMessage = $this->messaging->sendEmail([
             'to' => $message->to_address,
@@ -417,6 +460,13 @@ class EmailMessagingController extends Controller
         $message->update(['status' => 'CANCELLED']);
 
         return response()->json($message->fresh());
+    }
+
+    private function validateCopyLimit(array $cc, array $bcc): void
+    {
+        if (count($cc) + count($bcc) > MessagingService::MAX_MANUAL_COPIES) {
+            throw ValidationException::withMessages(['cc' => 'Use no more than 49 CC and BCC addresses combined. Send larger announcements through account groups.']);
+        }
     }
 
     private function emailRecipientRule(bool $required, bool $allowMany): array
@@ -559,10 +609,12 @@ class EmailMessagingController extends Controller
      * @param  array<string, mixed>  $data
      * @return array<string, mixed>
      */
-    private function outboundPayloadFor(User $user, array $data, string $address): array
+    private function outboundPayloadFor(User $user, array $data, string $address, ?User $recipient = null): array
     {
-        PhotographerEmailGuard::check($address, $data['cc'] ?? [], $data['bcc'] ?? []);
-        $recipient = User::query()->whereRaw('lower(email) = ?', [$address])->first();
+        if (! $recipient) {
+            PhotographerEmailGuard::check($address, $data['cc'] ?? [], $data['bcc'] ?? []);
+            $recipient = User::query()->whereRaw('lower(email) = ?', [$address])->first();
+        }
         $payload = array_merge($data, [
             'to' => $address,
             'cc' => array_values(array_filter($data['cc'] ?? [], fn ($email) => $email !== $address)),

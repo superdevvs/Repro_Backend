@@ -1489,6 +1489,8 @@ Route::middleware(['auth:sanctum'])->prefix('messaging')->group(function () {
 
     // Email (available to all authenticated users; controller enforces sender policy)
     Route::get('/email/recipients', [EmailMessagingController::class, 'recipients']);
+    Route::get('/email/account-groups', [EmailMessagingController::class, 'accountGroups']);
+    Route::post('/email/account-groups/schedule', [EmailMessagingController::class, 'scheduleAccountGroups'])->middleware('throttle:10,1');
     Route::get('/email/messages', [EmailMessagingController::class, 'messages']);
     Route::get('/email/messages/{message}', [EmailMessagingController::class, 'show']);
     Route::get('/email/messages/{message}/activity', [EmailMessagingController::class, 'activity'])->middleware('throttle:60,1');

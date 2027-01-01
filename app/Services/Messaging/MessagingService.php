@@ -31,6 +31,9 @@ use Illuminate\Support\Str;
 
 class MessagingService
 {
+    // A manual envelope has one private To and at most 49 copied addresses.
+    public const MAX_MANUAL_COPIES = 49;
+
     /**
      * Resolved on first email use, never at construction.
      *
@@ -655,7 +658,7 @@ class MessagingService
         }
 
         // Dispatch email events for real-time notifications
-        if ($channelType === 'EMAIL') {
+        if ($channelType === 'EMAIL' && $message->send_source !== StaffEmailGroups::SOURCE) {
             $message->loadMissing(['channelConfig', 'shoot', 'creator']);
 
             if ($direction === 'OUTBOUND') {
@@ -1248,6 +1251,11 @@ class MessagingService
     {
         // Recipients may have been locked since a manual message was scheduled or deferred.
         if ($message->channel === 'EMAIL' && $message->send_source === 'MANUAL') {
+            if (count($message->cc_addresses_json ?? []) + count($message->bcc_addresses_json ?? []) > self::MAX_MANUAL_COPIES) {
+                $message->update(['status' => 'CANCELLED', 'error_message' => 'Too many copied email recipients.']);
+
+                return $message->refresh();
+            }
             try {
                 PhotographerEmailGuard::check($message->to_address, $message->cc_addresses_json ?? [], $message->bcc_addresses_json ?? []);
             } catch (ValidationException $exception) {
@@ -1302,6 +1310,18 @@ class MessagingService
             'user_id' => $message->created_by,
         ]);
 
+        if ($message->send_source === StaffEmailGroups::SOURCE) {
+            if (! app(StaffEmailGroups::class)->mayDispatch($message)) {
+                $message->update(['status' => 'CANCELLED', 'error_message' => 'Staff announcement eligibility changed.']);
+
+                return $message->refresh();
+            }
+            // If the worker disappears during handoff, never blindly retry a potentially accepted copy.
+            if (! Message::query()->whereKey($message->id)->where('status', 'SCHEDULED')->update(['status' => 'SENDING'])) {
+                return $message->refresh();
+            }
+        }
+
         try {
             $provider = $this->getEmailProvider($channel);
             $providerName = $this->emailProviderName($channel);
@@ -1347,6 +1367,9 @@ class MessagingService
             throw $exception;
         }
 
+        if ($message->send_source === StaffEmailGroups::SOURCE) {
+            EmailMessageSent::dispatch($message->refresh());
+        }
         $this->completeDeferredClientNotification($message->refresh());
 
         return $message->refresh();

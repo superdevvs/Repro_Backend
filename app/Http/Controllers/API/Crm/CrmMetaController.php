@@ -7,6 +7,7 @@ use App\Models\Crm\CrmNotice;
 use App\Services\Crm\CrmBoardStats;
 use App\Services\Crm\CrmPresenter;
 use App\Services\Crm\CrmRepSuggester;
+use App\Services\Crm\Email\CrmClientAudience;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -44,6 +45,7 @@ class CrmMetaController extends CrmController
                 'enrol_drips' => $access->can($user, 'crm-drips', 'enrol'),
                 'manage_drips' => $access->can($user, 'crm-drips', 'manage'),
                 'create_campaigns' => $access->can($user, 'crm-campaigns', 'create'),
+                'select_client_accounts' => app(CrmClientAudience::class)->allowed($user),
                 'approve_campaigns' => $access->can($user, 'crm-campaigns', 'approve'),
                 'approve_templates' => $access->can($user, 'crm-templates', 'approve'),
                 'approve_signatures' => $access->can($user, 'crm-signatures', 'approve'),

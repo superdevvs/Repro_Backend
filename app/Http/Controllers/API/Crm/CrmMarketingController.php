@@ -152,6 +152,11 @@ class CrmMarketingController extends CrmController
         return response()->json(['data' => $items->map(fn ($c) => $this->campaignPayload($c))->all(), 'can_approve' => $approver]);
     }
 
+    public function clientAudience(Request $request): JsonResponse
+    {
+        return response()->json($this->campaigns->clientPreview($this->actor($request)));
+    }
+
     public function campaign(Request $request, CrmCampaign $campaign): JsonResponse
     {
         $this->assertCanSee($request, $campaign);
@@ -169,7 +174,8 @@ class CrmMarketingController extends CrmController
             'subject' => ['sometimes', 'string', 'max:200'],
             'body_html' => ['sometimes', 'string', 'max:50000'],
             'image_url' => ['nullable', 'string', 'max:500', 'regex:#^(https?://|/storage/)#'],
-            'audience' => ['sometimes', 'array'],
+            'audience' => ['sometimes', 'array:account_group,list_id,list_name,list_group,segment,client_type,stage,market_state,rep_id,contact_ids'],
+            'audience.account_group' => ['sometimes', 'required', 'in:client', 'prohibits:audience.list_id,audience.list_group,audience.contact_ids'],
             'audience.list_id' => ['sometimes', 'required', 'integer', 'min:1'],
             'audience.list_group' => ['nullable', 'in:prospects,clients'],
             'audience.segment' => ['nullable', 'string'],
@@ -177,7 +183,7 @@ class CrmMarketingController extends CrmController
             'audience.stage' => ['nullable', 'string'],
             'audience.market_state' => ['nullable', 'string', 'max:40'],
             'audience.rep_id' => ['nullable', 'integer'],
-            'audience.contact_ids' => ['nullable', 'array', 'max:2000'],
+            'audience.contact_ids' => ['sometimes', 'required', 'array', 'min:1', 'max:2000'],
             'audience.contact_ids.*' => ['integer'],
         ];
     }
@@ -236,7 +242,7 @@ class CrmMarketingController extends CrmController
             'status' => $c->status,
             'owner' => $this->presenter()->user($c->owner_id),
             'subject' => $c->subject,
-            'audience' => array_diff_key($c->audience ?? [], ['list_snapshot' => true]),
+            'audience' => array_diff_key($c->audience ?? [], ['list_snapshot' => true, 'account_snapshot' => true]),
             'submitted_at' => $c->submitted_at?->toIso8601String(),
             'scheduled_at' => $c->scheduled_at?->toIso8601String(),
             'sent_at' => $c->sent_at?->toIso8601String(),

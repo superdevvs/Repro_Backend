@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Services\Crm\CrmAccess;
 use App\Services\Crm\CrmContactLists;
 use App\Services\Crm\CrmNoticeService;
+use App\Services\Messaging\AccountEmailEligibility;
 use App\Support\LockedWrite;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
@@ -31,6 +32,7 @@ class CrmCampaignService
         private readonly CrmContentCheck $check,
         private readonly CrmEmailSender $sender,
         private readonly CrmNoticeService $notices,
+        private readonly CrmClientAudience $clients,
     ) {}
 
     public function create(array $data, User $owner): CrmCampaign
@@ -45,6 +47,10 @@ class CrmCampaignService
         $selection = isset($audience['list_id'])
             ? app(CrmContactLists::class)->snapshot($owner, (int) $audience['list_id'], $audience['list_group'] ?? null)
             : [];
+        if (isset($audience['account_group'])) {
+            $selection = $this->clients->snapshot($owner);
+        }
+
         return CrmCampaign::create([
             'name' => $data['name'],
             'owner_id' => $owner->id,
@@ -76,7 +82,10 @@ class CrmCampaignService
         if (array_key_exists('audience', $data)) {
             $before = $campaign->audience ?? [];
             // Never let an older client, a modified draft or a deleted list broaden a frozen selection.
-            $frozen = array_intersect_key($before, array_flip(['list_id', 'list_name', 'list_group', 'list_snapshot']));
+            $frozen = array_intersect_key($before, array_flip(['list_id', 'list_name', 'list_group', 'list_snapshot', 'account_group', 'account_snapshot']));
+            if (isset($data['audience']['account_group']) && ($before['account_group'] ?? null) !== $data['audience']['account_group']) {
+                throw ValidationException::withMessages(['audience' => 'Create a new campaign to change the account group.']);
+            }
             if (isset($data['audience']['list_id']) && (int) $data['audience']['list_id'] !== (int) ($before['list_id'] ?? 0)) {
                 throw ValidationException::withMessages(['audience' => 'Create a new campaign to change the contact list.']);
             }
@@ -102,6 +111,9 @@ class CrmCampaignService
         }
         if ($this->audienceQuery($campaign)->count() === 0) {
             throw ValidationException::withMessages(['audience' => 'The audience is empty.']);
+        }
+        if (isset($campaign->audience['account_group']) && ! $this->audienceSummary($campaign)['reachable']) {
+            throw ValidationException::withMessages(['audience' => 'No eligible clients. Check marketing consent and the selected filters.']);
         }
         $campaign->forceFill(['status' => 'submitted', 'submitted_at' => now(), 'content_check' => $this->runCheck($campaign)])->save();
 
@@ -142,7 +154,17 @@ class CrmCampaignService
         if (! in_array($campaign->status, ['approved', 'scheduled'], true)) {
             throw ValidationException::withMessages(['status' => 'Only approved campaigns can be scheduled.']);
         }
-        $when = $at ? \Illuminate\Support\Carbon::parse($at) : now();
+        if (isset($campaign->audience['account_group'])) {
+            // Never add a new opt-in after the sender has confirmed the recipient count.
+            $audience = $campaign->audience;
+            [, , $reachable] = $this->audienceRecipients($campaign);
+            if ($reachable->isEmpty()) {
+                throw ValidationException::withMessages(['audience' => 'No eligible clients remain.']);
+            }
+            $audience['account_snapshot'] = array_intersect_key($audience['account_snapshot'], $reachable->keyBy('id')->all());
+            $campaign->audience = $audience;
+        }
+        $when = $at ? \Illuminate\Support\Carbon::parse($at)->utc() : now();
         $campaign->forceFill(['status' => 'scheduled', 'scheduled_at' => $when->lt(now()) ? now() : $when])->save();
 
         return $campaign;
@@ -157,6 +179,12 @@ class CrmCampaignService
             $query->where('assigned_rep_id', $owner?->id ?? 0);
         }
         $audience = $campaign->audience ?? [];
+        if (isset($audience['account_group'])) {
+            $members = $audience['account_group'] === 'client'
+                ? $this->clients->members($owner, $audience['account_snapshot'] ?? [])
+                : [];
+            $query->whereIntegerInRaw('id', array_keys($members));
+        }
         if (isset($audience['list_id'])) {
             $lists = app(CrmContactLists::class);
             if (! $owner || ! $owner->isAccountEligibleForAuthentication()
@@ -184,20 +212,43 @@ class CrmCampaignService
         return $query->whereNotNull('email_normalized');
     }
 
-    /** @return array{total: int, reachable: int, opted_out: int, bounced: int} */
-    public function audienceSummary(CrmCampaign $campaign): array
+    public function clientPreview(User $owner): array
+    {
+        if (! $this->clients->allowed($owner)) {
+            throw new AuthorizationException('You cannot select client accounts.');
+        }
+
+        return $this->audienceSummary(new CrmCampaign([
+            'owner_id' => $owner->id,
+            'audience' => ['account_group' => 'client', 'account_snapshot' => $this->clients->members($owner)],
+        ]));
+    }
+
+    private function audienceRecipients(CrmCampaign $campaign): array
     {
         $all = $this->audienceQuery($campaign)->get(['id', 'email_normalized', 'email_opt_out_at', 'email_status', 'marketing_consent_email', 'marketing_consent_at']);
-        if (isset($campaign->audience['list_id'])) $all = $all->sortBy('id')->unique('email_normalized');
+        if (isset($campaign->audience['list_id']) || isset($campaign->audience['account_group'])) {
+            $all = $all->sortBy('id')->unique('email_normalized');
+        }
         $suppressed = \App\Models\Crm\EmailSuppression::query()->whereIn('email_normalized', $all->pluck('email_normalized'))->pluck('email_normalized')->flip();
-        $optedOut = $all->filter(fn ($c) => $c->email_opt_out_at || isset($suppressed[$c->email_normalized]))->count();
-        $bounced = $all->filter(fn ($c) => in_array($c->email_status, ['bounced', 'complained'], true))->count();
+        $blocked = isset($campaign->audience['account_group']) ? AccountEmailEligibility::blockedAddresses($all->pluck('email_normalized')->all()) : [];
 
         $consent = app(CrmMarketingConsent::class);
         $reachable = $all->filter(fn ($c) => $consent->allows($c) && ! $c->email_opt_out_at
-            && ! isset($suppressed[$c->email_normalized]) && ! in_array($c->email_status, ['bounced', 'complained'], true))->count();
+            && ! isset($suppressed[$c->email_normalized]) && ! isset($blocked[$c->email_normalized])
+            && ! in_array($c->email_status, ['bounced', 'complained'], true));
 
-        return ['total' => $all->count(), 'reachable' => $reachable, 'opted_out' => $optedOut, 'bounced' => $bounced,
+        return [$all, $suppressed, $reachable];
+    }
+
+    public function audienceSummary(CrmCampaign $campaign): array
+    {
+        [$all, $suppressed, $reachable] = $this->audienceRecipients($campaign);
+        $optedOut = $all->filter(fn ($c) => $c->email_opt_out_at || isset($suppressed[$c->email_normalized]))->count();
+        $bounced = $all->filter(fn ($c) => in_array($c->email_status, ['bounced', 'complained'], true))->count();
+        $consent = app(CrmMarketingConsent::class);
+
+        return ['total' => $all->count(), 'reachable' => $reachable->count(), 'opted_out' => $optedOut, 'bounced' => $bounced,
             'no_consent' => $all->reject(fn ($c) => $consent->allows($c))->count()];
     }
 
@@ -226,6 +277,31 @@ class CrmCampaignService
         return $counts;
     }
 
+    /** Recheck each scheduled identity, without holding a SQLite read snapshot during provider calls. */
+    private function scheduledClients(CrmCampaign $campaign): \Generator
+    {
+        $audience = $campaign->audience;
+        foreach ($audience['account_snapshot'] ?? [] as $contactId => $pair) {
+            $single = clone $campaign;
+            $single->audience = ['account_snapshot' => [$contactId => $pair]] + $audience;
+            $contact = $this->audienceQuery($single)->first();
+            if (! $contact || $contact->email_normalized !== $pair[1]
+                || isset(AccountEmailEligibility::blockedAddresses([$contact->email_normalized])[$contact->email_normalized])) {
+                $recipient = CrmCampaignRecipient::query()->firstOrCreate(
+                    ['campaign_id' => $campaign->id, 'contact_id' => $contactId],
+                    ['status' => 'pending'],
+                );
+                if ($recipient->status === 'pending') {
+                    $recipient->forceFill(['status' => 'skipped', 'reason' => 'This account or address is no longer eligible.'])->save();
+                }
+
+                continue;
+            }
+
+            yield $contact;
+        }
+    }
+
     public function sendNow(CrmCampaign $campaign): array
     {
         $owner = User::query()->find($campaign->owner_id);
@@ -233,8 +309,10 @@ class CrmCampaignService
         $version = $template?->versions()->whereKey($campaign->template_version_id)->first();
 
         $seen = [];
-        foreach ($this->audienceQuery($campaign)->orderBy('id')->cursor() as $contact) {
-            if (isset($campaign->audience['list_id'])) {
+        $clientGroup = isset($campaign->audience['account_group']);
+        $contacts = $clientGroup ? $this->scheduledClients($campaign) : $this->audienceQuery($campaign)->orderBy('id')->cursor();
+        foreach ($contacts as $contact) {
+            if ($clientGroup || isset($campaign->audience['list_id'])) {
                 if (isset($seen[$contact->email_normalized])) continue;
                 $seen[$contact->email_normalized] = true;
             }
