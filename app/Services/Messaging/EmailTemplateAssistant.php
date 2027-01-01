@@ -19,11 +19,14 @@ class EmailTemplateAssistant
     private array $media = [];
     public string $message = '';
     public array $needsInput = [];
+    public bool $localStyling = false;
     public function __construct(private readonly LlmClient $llm) {}
 
     public function suggest(array $draft, string $instruction, string $scope, ?string $sectionId, ?MessageTemplate $template, array $knowledge = [], array $media = []): array
     {
         $this->suggested = 0; $this->media = $media;
+        $this->localStyling = false;
+        $this->needsInput = [];
         $blocks = $template ? app(EditableEmailContent::class)->blocks($template) : [];
         $document = $draft['editor_document_json'] ?? ['version' => 1, 'format' => 'legacy', 'preheader' => '', 'sections' => []];
         $sections = $document['sections'] ?? [];
@@ -32,7 +35,34 @@ class EmailTemplateAssistant
         if ($scope === 'section' && ! in_array($sectionId, $ids, true)) {
             throw ValidationException::withMessages(['section_id' => 'Select an editable section first.']);
         }
+        $handwriting = EmailHandwritingRequest::parse($instruction);
+        if ($scope === 'subject' && ! $handwriting?->styleOnly) {
+            $handwriting = null;
+        }
+        $html = $document['format'] === 'html' && $scope === 'email';
+        if ($handwriting && ($scope === 'subject' || $blocks !== [] || (! $html && $document['format'] !== 'sections'))) {
+            throw ValidationException::withMessages(['instruction' => 'Select an editable email or a text section to change its handwriting style.']);
+        }
+        $selected = $scope === 'section' ? $sectionId : null;
+        if ($handwriting?->styleOnly) {
+            // A font change must not rewrite the copy, personalize a greeting or regenerate artwork.
+            $this->localStyling = true;
+            $this->message = match ($handwriting->style) {
+                'natural' => 'Preview natural handwriting with your original wording and layout.',
+                'cursive' => 'Preview elegant cursive with your original wording and layout.',
+                'preserve' => 'Your existing handwriting is unchanged.',
+                default => 'Preview the regular font with your original wording and layout.',
+            };
+            if ($html) {
+                $draft['body_html'] = $handwriting->applyHtml((string) ($draft['body_html'] ?? ''));
+            } else {
+                $draft['editor_document_json']['sections'] = $handwriting->apply($sections, $selected);
+            }
+
+            return app(EmailTemplateDocument::class)->prepare($draft, $template, true);
+        }
         $context = ['instruction' => $instruction, 'scope' => $scope, 'selected_section' => $sectionId,
+            'requested_handwriting' => $handwriting?->style,
             'design_brief' => $this->designBrief($instruction), 'new_custom_email' => $template === null && $scope === 'email' && $document['format'] === 'sections' && empty($draft['override_enabled']),
             'selected_media' => $media, 'draft' => $draft, 'editable_blocks' => $blocks, 'dashboard_guides' => $knowledge,
             'available_artwork' => array_values(array_filter(EmailTemplateSectionRenderer::ARTWORK))];
@@ -47,6 +77,7 @@ Use a hero with a short eyebrow, a clear headline and a concise introduction; im
 For a new or redesigned version 2 email, follow design_brief as a composition guide: sales and offer emails should use editable multi-column service/package cards, a visually distinct offer or benefit section and a clear action. Portfolio emails should be photo-led when the user supplies photographs; newsletters should use story hierarchy. Avoid producing the same hero-plus-paragraph layout for every purpose. For copy-only edits, preserve the existing design.
 For version 2 documents, also use columns (two or three columns of leaf sections; no nested columns), video (video_url plus a thumbnail image_url), quote, offer, faq, signature and spacer. Inside columns, feature blocks must use stacked layout and icons 80–120px wide. Use columns for service cards, packages, galleries and comparisons. Vary composition for sales, newsletter, onboarding, portfolio, offer, event follow-up and personal messages. A personal letter can stay text-only. Do not fill pricing, testimonial or case-study blocks with invented facts.
 Use styles for new layouts, redesigns and requested visual changes: bounded six-digit hex colors, body text size, padding, rounded corners and image fit/crop. Set styles to null to preserve a section's existing design. An explicit styles object replaces its style choices; use null for unused properties, or all null properties to reset its design. For layout or visual changes only, preserve the current subject, preheader, wording, links and media. Body text size does not replace heading sizes or inline text colors.
+When requested_handwriting is natural (option A) or cursive (option B), set styles.handwriting on editable text sections in scope, including individual cards inside columns. Standard removes handwriting. Otherwise preserve the existing font. Use real editable text. Keep buttons, artwork, the branded frame and footer in their usual style. Never fake handwriting with an image, Unicode lookalikes, inline CSS or HTML. A topic like handwriting recognition does not request a visual change.
 Use selected_media only when the user asks to use it, preserving its exact IDs and URLs; images are otherwise generated by default. A supplied video URL belongs in video_url, never iframe/embed HTML. Do not invent videos or thumbnails. Preserve media_id and video_url when unchanged. Keep columns empty for non-column blocks.
 Supported types: hero, feature, steps (one step per line), details (Label | Value on each line), text, tips (one item per line), notice, image, button, divider.
 Use **bold**, *italic*, and [link text](https://...) selectively in body text. Headings and eyebrow stay plain text.
@@ -118,6 +149,11 @@ PROMPT],
             $document['sections'] = $this->artwork($document['sections'], $sections, $scope, $sectionId);
         }
         if (($document['format'] ?? '') === 'sections') $document['sections'] = $this->v2Sections($document['sections'] ?? [], $sections);
+        if ($handwriting && $html) {
+            $result['body_html'] = $handwriting->applyHtml($result['body_html']);
+        } elseif ($handwriting) {
+            $document['sections'] = $handwriting->apply($document['sections'], $selected);
+        }
         if (($document['version'] ?? 1) === 2 && ($document['format'] ?? '') === 'sections') {
             preg_match_all('~https://[^\s<>"\']+~', $instruction, $matches);
             $allowedVideos = array_merge(array_column($allSections, 'video_url'), array_column($media, 'video_url'), $matches[0]);
@@ -133,6 +169,9 @@ PROMPT],
 
     public function context(string $instruction, array $draft, ?User $user): array
     {
+        if (EmailHandwritingRequest::parse($instruction)?->styleOnly) {
+            return [];
+        }
         $query = $instruction.' '.($draft['subject'] ?? '');
         $articles = app(SupportKnowledgeBase::class)->search($query, $user);
         if (preg_match('/photograph|payout|weekly/i', $query) && preg_match('/invoice|submit|earn|payout/i', $query)) {
@@ -213,6 +252,11 @@ PROMPT],
                 if (isset($before['styles'])) $section['styles'] = $before['styles'];
                 else unset($section['styles']);
             }
+            // A generated redesign cannot opt in or silently reset the author's font choice.
+            unset($section['styles']['handwriting']);
+            if (isset($before['styles']['handwriting']) && EmailHandwritingRequest::supports($section)) {
+                $section['styles']['handwriting'] = $before['styles']['handwriting'];
+            }
             if ($before) {
                 if (($before['body'] ?? '') === ($section['body'] ?? '') && isset($before['rich_text'])) $section['rich_text'] = $before['rich_text'];
                 if (($before['image_url'] ?? '') === ($section['image_url'] ?? '') && empty($section['image_prompt']) && empty($section['artwork_id']) && ! empty($before['artwork_id'])) { $section['artwork_id'] = $before['artwork_id']; $section['image_prompt'] = $before['image_prompt'] ?? ''; }
@@ -276,6 +320,7 @@ PROMPT],
         foreach (['font_size' => [12,48], 'padding' => [0,48], 'radius' => [0,24], 'focal_x' => [0,100], 'focal_y' => [0,100]] as $field => [$min, $max]) $styleProperties[$field] = ['type' => ['integer','null'], 'minimum' => $min, 'maximum' => $max];
         $styleProperties['fit'] = ['type' => ['string','null'], 'enum' => ['contain','cover',null]];
         $styleProperties['aspect'] = ['type' => ['string','null'], 'enum' => ['auto','1:1','3:2','16:9','12:5',null]];
+        $styleProperties['handwriting'] = ['type' => ['string', 'null'], 'enum' => ['natural', 'cursive', null]];
         $section['styles'] = ['type' => ['object','null'], 'properties' => $styleProperties, 'required' => array_keys($styleProperties), 'additionalProperties' => false];
         $leaf = $section; $leaf['type'] = ['type' => 'string', 'enum' => ['text','hero','feature','steps','details','tips','notice','image','button','divider','video','quote','spacer','signature','faq','offer']];
         $section['columns'] = ['type' => 'array', 'maxItems' => 3, 'items' => ['type' => 'array', 'maxItems' => 8, 'items' => ['type' => 'object', 'properties' => $leaf, 'required' => array_keys($leaf), 'additionalProperties' => false]]];

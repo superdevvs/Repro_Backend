@@ -252,8 +252,16 @@ class TemplateRenderer
     protected function wrapWithLayout(MessageTemplate $template, string $bodyHtml, string $subject, array $variables, ?string $previewTheme = null): string
     {
         if (($template->editor_document_json['format'] ?? null) === 'sections') {
+            $letter = $template->editor_document_json['letter_audience'] ?? null;
             return view('emails.messaging.workspace', [
                 'subject' => $subject, 'bodyHtml' => $bodyHtml, 'branding' => $this->branding(),
+                'emailLetterAudience' => $letter,
+                'emailPostalAddress' => $letter === 'clients' ? (config('crm.email.company_address') ?: config('mail.company_address')) : null,
+                // Direct messages can lack a resolved recipient. Never publish a
+                // preview token or another person's unsubscribe URL in a shared draft.
+                'emailUnsubscribeUrl' => $letter === 'clients'
+                    ? ($template->workspacePreview ? '#preview' : 'mailto:'.$this->branding()['support_email'].'?subject=Unsubscribe%20from%20marketing%20emails')
+                    : null,
                 'preheaderText' => $this->replacePlaceholders($this->buildPreheaderText($bodyHtml, $template), $variables),
                 'emailAtelier' => ['kind' => 'none'], 'emailWorkspaceLayout' => true,
                 'emailPreviewTheme' => in_array($previewTheme, ['light', 'dark'], true) ? $previewTheme : null,

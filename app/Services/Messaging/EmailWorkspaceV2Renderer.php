@@ -17,7 +17,8 @@ class EmailWorkspaceV2Renderer
             $columns = $section['columns'] ?? [];
             $width = (int) floor(100 / max(1, count($columns)));
             $columnPixels = max(1, (int) floor((520 - 2 * ($section['styles']['padding'] ?? 0)) / max(1, count($columns))) - 20);
-            $content = '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="table-layout:fixed;"><tr>';
+            $pair = count($columns) === 2 && collect($columns)->every(fn ($column) => count($column) === 1 && ($column[0]['type'] ?? '') === 'image' && isset($column[0]['styles']['handwriting']));
+            $content = '<table '.($pair ? 'class="ews-photo-pair" ' : '').'role="presentation" width="100%" cellspacing="0" cellpadding="0" style="table-layout:fixed;"><tr>';
             foreach ($columns as $column) {
                 $columnHtml = '';
                 foreach ($column as $child) {
@@ -36,7 +37,9 @@ class EmailWorkspaceV2Renderer
         } elseif ($type === 'video') {
             $url = $document->url($section['video_url'] ?? '');
             $poster = filled($section['image_url'] ?? '') ? '<img src="'.e($document->url($section['image_url'], true)).'" alt="'.e($section['alt'] ?? 'Watch video').'" width="520" style="width:100%;max-width:520px;height:auto;border:0;border-radius:12px;display:block;">' : '';
-            $content = $heading.'<a href="'.e($url).'">'.$poster.'</a><p style="margin:12px 0;"><a href="'.e($url).'" class="atelier-link">Watch video'.(! empty($section['duration']) ? ' · '.e($section['duration']) : '').'</a></p>'.$body;
+            $handwritten = isset($section['styles']['handwriting']);
+            $caption = $handwritten && filled($section['caption'] ?? '') ? '<p class="ews-caption">'.e($section['caption']).'</p>' : '';
+            $content = $heading.'<a href="'.e($url).'">'.$poster.'</a>'.$caption.'<p '.($handwritten ? 'class="ews-video-action" ' : '').'style="margin:12px 0;"><a href="'.e($url).'" class="atelier-link">Watch video'.(! empty($section['duration']) ? ' · '.e($section['duration']) : '').'</a></p>'.$body;
         } elseif ($type === 'quote') {
             $content = '<blockquote class="section-card-bg" style="margin:0;padding:24px;border-left:3px solid #195fe6;border-radius:8px;">'.$body.'<p class="dark-heading" style="margin:16px 0 0;font-weight:600;">'.e($section['heading'] ?? '').'</p></blockquote>';
         } elseif ($type === 'spacer') {
@@ -45,7 +48,7 @@ class EmailWorkspaceV2Renderer
             $content = '<div class="ws-accent" style="background:#09223c;color:#fff;padding:28px;border-radius:12px;">'.$content.'</div>';
         }
         $styles = $design->bounded($section['styles'] ?? []);
-        $content = $design->typography($content, $styles);
+        $content = $design->typography($content, $styles, $type);
         $css = 'text-align:'.($section['alignment'] ?? 'left').';'.$design->wrapper($styles);
         if ($css !== '') $content = '<div style="'.e($css).'">'.$content.'</div>';
         return '<div data-email-section="'.e($section['id']).'" style="padding-bottom:'.max(8, min(48, $section['spacing'] ?? 24)).'px;">'.$content.'</div>';

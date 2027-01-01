@@ -24,6 +24,9 @@
     <title>@yield('title', $productName)</title>
     <!--[if mso]><noscript><xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml></noscript><![endif]-->
     @include('emails.partials.atelier-styles')
+    @if(($emailWorkspaceLayout ?? false) && (!empty($emailLetterAudience) || str_contains($contentHtml, 'ews-ink-')))
+        @include('emails.partials.handwriting-styles')
+    @endif
 </head>
 <body class="body-bg" data-email-design="atelier-v6" style="margin:0;padding:0;width:100%;background-color:{{ $colors['canvas'] }};font-family:Inter,Arial,Helvetica,sans-serif;color:{{ $colors['body'] }};">
     <div style="display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all;">@yield('preheader')</div>
@@ -47,7 +50,11 @@
                 @if(trim($heroHtml) !== '')
                     <tr><td class="email-inset email-intro" style="padding:0 48px 32px;">{!! $heroHtml !!}</td></tr>
                 @endif
-                <tr><td class="email-inset content-pad body-inner" data-email-content="true" style="padding:0 48px 32px;color:{{ $colors['body'] }};font-size:14px;line-height:24px;overflow-wrap:anywhere;word-wrap:break-word;">{!! $contentHtml !!}</td></tr>
+                @if(!empty($emailLetterAudience))
+                    <tr><td class="body-inner ews-letter" data-email-content="true" style="padding:0;background-color:{{ $theme === 'dark' ? '#11243a' : '#fffdf8' }};color:{{ $colors['body'] }};font-size:14px;line-height:24px;overflow-wrap:anywhere;word-wrap:break-word;">{!! $contentHtml !!}</td></tr>
+                @else
+                    <tr><td class="email-inset content-pad body-inner" data-email-content="true" style="padding:0 48px 32px;color:{{ $colors['body'] }};font-size:14px;line-height:24px;overflow-wrap:anywhere;word-wrap:break-word;">{!! $contentHtml !!}</td></tr>
+                @endif
                 @include('emails.partials.atelier-footer')
             </table>
             <!--[if mso]></td></tr></table><![endif]-->

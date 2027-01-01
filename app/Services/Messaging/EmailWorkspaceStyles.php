@@ -14,6 +14,9 @@ class EmailWorkspaceStyles
     public function bounded(array $styles): array
     {
         $result = [];
+        if (in_array($styles['handwriting'] ?? null, array_keys(EmailHandwriting::FONTS), true)) {
+            $result['handwriting'] = $styles['handwriting'];
+        }
         foreach (['color', 'background'] as $key) if (is_string($styles[$key] ?? null) && preg_match('/^#[a-f0-9]{6}$/iD', $styles[$key])) $result[$key] = $styles[$key];
         foreach (['font_size' => [12,48], 'padding' => [0,48], 'radius' => [0,24], 'focal_x' => [0,100], 'focal_y' => [0,100]] as $key => [$min, $max]) {
             if (isset($styles[$key]) && filter_var($styles[$key], FILTER_VALIDATE_INT) !== false && $styles[$key] >= $min && $styles[$key] <= $max) $result[$key] = (int) $styles[$key];
@@ -31,10 +34,12 @@ class EmailWorkspaceStyles
         return $css;
     }
 
-    public function typography(string $html, array $styles): string
+    public function typography(string $html, array $styles, string $type = 'text'): string
     {
         $styles = $this->bounded($styles);
-        if (! isset($styles['color']) && ! isset($styles['font_size'])) return $html;
+        $pen = $styles['handwriting'] ?? null;
+        if (in_array($type, ['columns', 'button', 'spacer', 'divider'], true)) $pen = null;
+        if (!$pen && ! isset($styles['color']) && ! isset($styles['font_size'])) return $html;
         $document = new DOMDocument('1.0', 'UTF-8');
         $errors = libxml_use_internal_errors(true);
         $document->loadHTML('<?xml encoding="UTF-8"><div id="email-workspace-style-root">'.$html.'</div>', LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD | LIBXML_NONET);
@@ -42,7 +47,7 @@ class EmailWorkspaceStyles
         libxml_use_internal_errors($errors);
         $root = $document->getElementById('email-workspace-style-root');
         if (! $root) return $html;
-        $visit = function (DOMElement $node, bool $ownColor = false, bool $ownSize = false) use (&$visit, $styles): void {
+        $visit = function (DOMElement $node, bool $ownColor = false, bool $ownSize = false) use (&$visit, $styles, $type, $pen): void {
             $classes = array_values(array_filter(preg_split('/\s+/', trim($node->getAttribute('class'))) ?: []));
             $headingTag = preg_match('/^h[1-6]$/D', $node->tagName);
             $heading = $headingTag || array_intersect($classes, ['dark-title','dark-heading']);
@@ -73,6 +78,26 @@ class EmailWorkspaceStyles
                 $node->setAttribute('data-email-style-size', (string) $styles['font_size']);
                 // The presentation pass otherwise replaces dark-body size.
                 $classes = array_values(array_diff($classes, ['dark-body']));
+            }
+            if ($pen && in_array($node->tagName, ['p','li','h1','h2','h3','h4','h5','h6','td','blockquote'], true)) {
+                $date = in_array('ews-date', $classes, true);
+                $caption = in_array('ews-caption', $classes, true);
+                $role = match (true) {
+                    $date => 'date',
+                    $caption => 'caption',
+                    $label, in_array('ews-video-action', $classes, true) => null,
+                    $node->tagName === 'td' && !$adaptiveBody => null,
+                    $heading => $type === 'signature' ? 'signature' : 'heading',
+                    $type === 'signature' => 'title',
+                    default => 'copy',
+                };
+                if ($role) {
+                    $classes = array_values(array_diff($classes, self::ADAPTIVE_TEXT, ['ws-headline']));
+                    $classes[] = 'ews-'.$pen;
+                    $classes[] = 'ews-ink-'.$role;
+                    $changes = array_replace($changes, EmailHandwriting::typography($pen, $role, $styles));
+                    if (isset($styles['font_size']) && !$heading && !$date) $node->setAttribute('data-email-style-size', (string) $styles['font_size']);
+                }
             }
             if ($changes) {
                 if ($classes) $node->setAttribute('class', implode(' ', $classes)); else $node->removeAttribute('class');

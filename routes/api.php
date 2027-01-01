@@ -114,6 +114,9 @@ use App\Http\Middleware\EnsureStudioVideoGeneration;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
+Route::get('email-fonts/{font}', \App\Http\Controllers\API\Messaging\EmailFontController::class)
+    ->whereIn('font', array_column(\App\Services\Messaging\EmailHandwriting::FONTS, 'asset'));
+
 Route::middleware(['auth:sanctum', 'throttle:120,1'])->prefix('search')->group(function () {
     Route::get('/scopes', [\App\Http\Controllers\API\ContextualSearchController::class, 'scopes']);
     Route::get('/', [\App\Http\Controllers\API\ContextualSearchController::class, 'index']);

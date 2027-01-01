@@ -19,7 +19,8 @@ class EmailTemplateDocument
         $key = $prefix.'editor_document_json';
 
         $rules = [
-            $key => ['nullable', 'array:version,format,preheader,sections'],
+            $key => ['nullable', 'array:version,format,preheader,sections,letter_audience'],
+            $key.'.letter_audience' => ['sometimes', 'string', Rule::in(['clients', 'photographers', 'sales-reps'])],
             $key.'.version' => ['required_with:'.$key, 'integer', 'in:1,2'],
             $key.'.format' => ['required_with:'.$key, Rule::in(['sections', 'html', 'legacy'])],
             $key.'.preheader' => ['nullable', 'string', 'max:255'],
@@ -50,7 +51,8 @@ class EmailTemplateDocument
             'duration' => ['nullable', 'string', 'max:30'],
             'caption' => ['nullable', 'string', 'max:500'],
             'image_link' => ['nullable', 'string', 'max:2000'],
-            'styles' => ['nullable', 'array:color,background,font_size,padding,radius,fit,aspect,focal_x,focal_y'],
+            'styles' => ['nullable', 'array:color,background,font_size,padding,radius,fit,aspect,focal_x,focal_y,handwriting'],
+            'styles.handwriting' => ['nullable', 'string', Rule::in(array_keys(EmailHandwriting::FONTS))],
             'styles.color' => ['nullable', 'regex:/^#[a-f0-9]{6}$/i'],
             'styles.background' => ['nullable', 'regex:/^#[a-f0-9]{6}$/i'],
             'styles.font_size' => ['nullable', 'integer', 'min:12', 'max:48'],
@@ -90,7 +92,20 @@ class EmailTemplateDocument
                 throw ValidationException::withMessages(['editor_document_json' => 'Edit the connected message sections; the automated layout must stay connected.']);
             }
             $this->preview = $preview;
-            try { $data['body_html'] = $this->html($document['sections'] ?? []); } finally { $this->preview = false; }
+            try {
+                $sections = $document['sections'] ?? [];
+                $cover = '';
+                if (isset($document['letter_audience'])) {
+                    if (($sections[0]['type'] ?? null) === 'image') {
+                        $cover = app(EmailTemplateSectionRenderer::class)->render([array_shift($sections)], $this, true);
+                    }
+                    $data['body_html'] = $cover.'<div class="ews-letter-inset" style="padding:'.($cover ? 0 : 30).'px 47px 12px;">'.$this->html($sections).'</div>';
+                } else {
+                    $data['body_html'] = $this->html($sections);
+                }
+            } finally {
+                $this->preview = false;
+            }
             $data['body_text'] = EditableEmailContent::plainText($data['body_html']);
         }
         if ($original && app(EditableEmailContent::class)->blocks($original) !== [] && isset($data['body_html'])) {

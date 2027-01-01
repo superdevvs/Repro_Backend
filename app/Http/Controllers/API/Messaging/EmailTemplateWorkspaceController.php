@@ -59,7 +59,7 @@ class EmailTemplateWorkspaceController extends Controller
             return response()->json(['message' => 'Robbie could not prepare that revision. Your draft is unchanged. Try again.'], 502);
         }
 
-        return response()->json(['draft' => $proposal, 'context' => ['message' => $assistant->message, 'needs_input' => $assistant->needsInput, 'model' => config('services.openai.email_model', 'gpt-6-astra'),
+        return response()->json(['draft' => $proposal, 'context' => ['message' => $assistant->message, 'needs_input' => $assistant->needsInput, 'model' => $assistant->localStyling ? 'Robbie · local styling' : config('services.openai.email_model', 'gpt-6-astra'),
             'sources' => array_map(fn ($article) => ['id' => $article['id'], 'title' => $article['title'], 'url' => $article['url']], $context)]]);
     }
 

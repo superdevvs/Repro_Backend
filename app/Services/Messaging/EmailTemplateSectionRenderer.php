@@ -9,7 +9,7 @@ class EmailTemplateSectionRenderer
 {
     public const ARTWORK = ['', 'editing', 'invoice', 'invoice_pending_approval', 'invoice_approved', 'payment', 'schedule', 'delivery_access', 'welcome'];
 
-    public function render(array $sections, EmailTemplateDocument $document): string
+    public function render(array $sections, EmailTemplateDocument $document, bool $cover = false): string
     {
         $html = '';
         foreach ($sections as $section) {
@@ -23,7 +23,8 @@ class EmailTemplateSectionRenderer
             $body = isset($section['rich_text']) ? app(EmailWorkspaceRichText::class)->render($section['rich_text']) : $this->paragraphs((string) ($section['body'] ?? ''));
             $width = max(80, min(280, (int) ($section['image_width'] ?? 160)));
             $hasImage = filled($section['image_url'] ?? '');
-            $image = $hasImage ? '<img src="'.e($document->url($section['image_url'], true)).'" alt="'.e($section['alt'] ?? '').'" width="'.($type === 'feature' ? $width : 520).'" style="display:block;width:100%;max-width:'.($type === 'feature' ? $width : 520).'px;height:auto;margin:0 auto;border:0;">' : '';
+            $imageWidth = $type === 'feature' ? $width : ($cover ? 638 : 520);
+            $image = $hasImage ? '<img src="'.e($document->url($section['image_url'], true)).'" alt="'.e($section['alt'] ?? '').'" width="'.$imageWidth.'" style="display:block;width:100%;max-width:'.$imageWidth.'px;height:auto;margin:0 auto;border:0;">' : '';
             if ($hasImage && ! empty($section['styles'])) {
                 $style = $section['styles'];
                 $css = 'object-fit:'.($style['fit'] ?? 'contain').';border-radius:'.($style['radius'] ?? 0).'px;';
@@ -31,7 +32,14 @@ class EmailTemplateSectionRenderer
                 $image = str_replace('border:0;', 'border:0;'.$css, $image);
             }
             if ($hasImage && ! empty($section['image_link'])) $image = '<a href="'.e($document->url($section['image_link'])).'">'.$image.'</a>';
-            if (! empty($section['caption'])) $image .= '<p class="dark-muted" style="font-size:12px;line-height:1.5;margin:8px 0;">'.e($section['caption']).'</p>';
+            $handwritten = isset($section['styles']['handwriting']);
+            if (! empty($section['caption'])) $image .= '<p class="dark-muted'.($handwritten ? ' ews-caption' : '').'" style="font-size:12px;line-height:1.5;margin:8px 0;">'.e($section['caption']).'</p>';
+            if ($handwritten && $type === 'text' && $heading !== '' && preg_match('/^(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2},\s+\d{4}$/i', trim($section['eyebrow'] ?? ''))) {
+                $heading = '<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="table-layout:fixed;"><tr>'
+                    .'<td width="56%" valign="middle">'.str_replace('0 0 16px', '0 0 11px', $heading).'</td>'
+                    .'<td width="44%" valign="middle" align="right" style="padding-bottom:11px"><p class="ews-date">'.e($section['eyebrow']).'</p></td></tr></table>';
+                $eyebrow = '';
+            }
             $copy = $eyebrow.$heading.$body;
             if ($type === 'image' && ! $hasImage && empty($section['media_id'])) {
                 if ($document->previewing()) $image = '<div style="padding:28px;border:1px dashed #b9cee9;border-radius:10px;color:#6080a0;text-align:center;">Add an image</div>';
@@ -55,8 +63,9 @@ class EmailTemplateSectionRenderer
             $design = app(EmailWorkspaceStyles::class);
             $styles = $design->bounded($section['styles'] ?? []);
             if ($styles !== []) {
-                $content = $design->typography($content, $styles);
-                $content = '<div style="'.e($design->wrapper($styles)).'">'.$content.'</div>';
+                $content = $design->typography($content, $styles, $type);
+                $wrapper = $design->wrapper($styles);
+                if ($wrapper !== '') $content = '<div style="'.e($wrapper).'">'.$content.'</div>';
             }
             $html .= '<div data-email-section="'.e($section['id']).'" data-email-layout="'.e($section['layout'] ?? 'stacked').'" style="text-align:'.$align.';padding-bottom:'.$spacing.'px;">'.$content.'</div>';
         }
